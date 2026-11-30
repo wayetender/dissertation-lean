@@ -215,13 +215,20 @@
   its indistinguishability lemmas, Step 1; low equivalence
   preservation for the full step relation, Step 2; and the
   step-metafunction indistinguishability, Step 3) can only be built
-  once the two remaining points above are in place.
+  once the two remaining points above are in place. §15 (2026-11-30)
+  takes the first step in that direction: it restates Thm 5.3 for
+  `lioModel` in concrete bounds, with the CPA wrapper defined and
+  the EUF wrapper's obstruction recorded — the target is now precise,
+  but Steps 1 and 3 themselves, and the ppt model, remain open.
 
   Conventions: plain Lean 4.10.0 core, no Mathlib, no `sorry` / `admit` /
   `axiom`. Parts 4–10 are definitions only; Parts 1–3 prove the
   probability plumbing; Part 11 contains the audit's proved theorems
   (refutations, no `sorry`) plus the repaired positive results
-  (`cpa_secure_const`). A toy cryptosystem and a
+  (`cpa_secure_const`). §15 restates the main theorem for `lioModel`
+  in concrete bounds (`ctaBound_lio`, stated, not proved), with the
+  CPA wrapper defined (§15.3) and the EUF wrapper's obstruction
+  recorded (§15.4). A toy cryptosystem and a
   toy model at the end of Part 10 show the structures are inhabited
   (i.e. the definitions are not vacuous).
 -/
@@ -7236,3 +7243,496 @@ theorem realInv_stepP {Msg Signature PubKey PrivKey : Type}
     (fun rc hrc => by rw [mem_dist_pure] at hrc; subst hrc; exact hInv)
     rc' hrc'
   exact hInv'.2 R hR c l k hmem
+
+/-! #### §15 — The restated main theorem for `lioModel` (concrete bounds)
+
+    The target, stated precisely. The audit (Part 11) showed the
+    "secure implies secure" statement `ctaSecurityTheorem` is false
+    for arbitrary models, and the ppt discussion (README, "Proof
+    status") showed the all-adversaries quantification makes even a
+    repaired implication vacuous for real schemes. The way out, as
+    the README already said, is concrete bounds: for every CTA
+    adversary `A` against the *concrete* model `lioModel`,
+
+        Adv_CTA(A) ≤ Σ_{i < q} Adv_CPA(B_i(A)) + Adv_EUF(C(A)),
+
+    with the wrapper adversaries exhibited explicitly. This section
+    defines that bound (`ctaBound_lio`, §15.5) and everything it
+    needs. What is DONE here, and what is NOT:
+
+    * §15.1 — the EUF advantage function (`eufAdvantage`).
+    * §15.2 — the CTA trace distribution (`ctaTraceDist`) and the
+      hybrid count `q` (`hybridCount`): the maximum number of
+      (put, layer) hybrid positions over the support of either trace
+      distribution, with the bound `hybridPositions_le_hybridCount`
+      proved.
+    * §15.3 — the CPA wrapper `B(A, P0, p̃, j, n, i)` IS defined
+      (`cpaWrapper`), as a real function: a trace-splice hybrid
+      reduction. It runs `A` against a simulated keystore, runs the
+      program twice (once per input), decrypts the `i`-th secret
+      encryption's two candidate plaintexts from the two traces, and
+      returns them with a continuation that splices the challenge
+      ciphertext into the hybrid trace and runs `A`'s guess.
+    * §15.4 — the EUF wrapper `C(A)` is NOT definable in the current
+      framework. The precise obstruction is recorded there (three
+      independent gaps), together with the exact type the wrapper
+      would have to have (`EUFWrapperFamily`). The bound therefore
+      quantifies `C` existentially — a weakening, stated explicitly
+      in §15.5, not hidden.
+    * §15.5 — the bound itself (`ctaBound_lio`) is STATED, NOT
+      PROVED. Steps 1 and 3 of the paper's proof (the ≍ relation and
+      its hybrid argument; step-metafunction indistinguishability)
+      are still open, as is the ppt model.
+
+    How the bound maps to the paper's three steps (Thm 5.3, §5.1):
+    Step 1 (the ≍ relation, hybrid argument) is the sum over
+    `i < q`: each hybrid step replaces one secret encryption, and
+    `B_i` is the reduction for that step. Step 2 (low-equivalence
+    preservation) is what the bound *relies on* but does not prove:
+    the two runs must store the same sequence of keys and labels so
+    that the hybrid positions line up (`cpaWrapper` falls back to a
+    trivial adversary where they do not), and the stored values must
+    have the same type, hence the same serialized length, so that
+    the wrapper's two messages satisfy the CPA game's equal-length
+    condition — that last point needs a length assumption on the
+    codec, which the framework does not currently state (see §15.3).
+    Step 3 (step-metafunction indistinguishability, "trace
+    probabilities equal with all but negligible probability") is the
+    EUF term: the only way the two runs' trace probabilities can
+    differ, given low equivalence and CPA security, is a forgery —
+    an injected ciphertext that deserializes to a fresh valid
+    labeled value — which is exactly the event Thm 5.4 bounds.
+
+    Deviations from the paper, stated plainly. The paper states no
+    numeric bound for Thm 5.3 ("if Π is CPA Secure, then Clio using
+    Π is CTA Secure"); this bound is the quantitative form of its
+    three-step proof. The EUF term is the explicit form of Step 3's
+    "with all but negligible probability", which the paper does not
+    attribute to a named assumption. The hybrid count `q` counts
+    (put, layer) pairs — one hybrid step per encryption *layer* of
+    each secret store — because `serialize` layers encryption per
+    confidentiality category, so one store is several CPA
+    encryptions; the paper's Step 1 hybrid is likewise over
+    individual encryptions (`Enc(pk_i, m_i)`, `1 ≤ i ≤ k`).
+
+    The diagonal / non-uniformity point. The wrappers take the
+    security parameter `n` as an explicit parameter (families
+    indexed by `n`): the CPA adversary type `PubKey → Dist …`
+    carries no `n`, so a wrapper that must generate a simulated
+    keystore at parameter `n` cannot be a single adversary — it is
+    one adversary per `n`. That matches the paper's *non-uniform*
+    adversaries (a family of circuits indexed by `n`), and it is
+    the honest shape in this framework. But it means the step from
+    "the bound holds" to "`CTA_secure (lioModel cs codec)`" needs
+    the *diagonal* negligibility — `fun n => cpaAdvantage cs
+    (cpaWrapper … n) n` negligible — which does NOT follow from
+    `CPA_secure cs` (which controls each fixed adversary
+    separately, with a threshold that may depend on the adversary).
+    Controlling the diagonal is exactly the ppt / uniformity
+    hypothesis, still open; the bound is stated per-`n` and does
+    not pretend to imply the asymptotic statement.
+-/
+
+/-! ##### §15.1 — Advantages for `lioModel` -/
+
+/-- The EUF-CMA advantage of `A` at security parameter `n`: the
+    probability that the EUF-CMA experiment outputs `true` (a
+    successful forgery). Unlike the CPA/CTA advantages, which are
+    absolute differences of two experiments' win probabilities, the
+    EUF advantage is a single win probability, as in the textbook
+    game (Part 7). -/
+def eufAdvantage {Msg Signature PubKey PrivKey : Type} [DecidableEq Msg]
+    (cs : Cryptosystem Msg Cipher Signature PubKey PrivKey)
+    (A : EUFAdversary Msg Signature) (n : Nat) : Frac :=
+  Dist.prob (eufExperiment cs A n) (fun b => b)
+
+/-! ##### §15.2 — The CTA trace distribution and the hybrid count -/
+
+/-- The CTA experiment's trace distribution: everything in
+    `ctaExperiment` before sampling the trace `R` and guessing —
+    the distribution over interaction distributions `ℛ`. The hybrid
+    count below ranges over its support, so the trace distribution
+    is exposed here as its own definition. -/
+def ctaTraceDist {cs : Cryptosystem Msg Cipher Signature PubKey PrivKey}
+    (M : ClioModel Msg Cipher Signature PubKey PrivKey cs) (P0 : M.Keystore)
+    (A : CTAAdversary M) (ps : List String) (j n : Nat) (b : Bool) :
+    Dist (Dist M.Trace) := do
+  let P' ← M.genKeystore ps n
+  let P := M.combine P0 P'
+  let (t, v0, v1, S, _A2) ← A (M.pub P)
+  M.step P (M.startLabel P) (M.authorityOf P0)
+    (M.applyTerm t (if b then v1 else v0)) S j
+
+/-- Is a `putBits` entry *secret* with respect to the store level `ℓ`:
+    its label's confidentiality does not imply `ℓ`'s, so the adversary
+    at level `ℓ` cannot read the stored value (cf. `lowEquivC`: values
+    whose confidentiality flows to `ℓ` must agree between the two
+    runs, so they need no hybrid step). The paper's Step 1 hybrid is
+    over the secret encryptions; readable encryptions — whose values
+    are the same in both runs — are carried over unchanged. `skip`
+    entries are never secret. -/
+def RealInt.isSecret {Msg : Type} (ell : Label) : RealInt Msg → Bool
+  | .skip => false
+  | .putBits _ l _ => !impDec l.C ell.C
+
+/-- The secret `putBits` entries of a trace, in order, as
+    `(label, key, ciphertext)` triples. -/
+def secretPuts {Msg : Type} (ell : Label) (R : List (RealInt Msg)) :
+    List (Label × Val × Msg) :=
+  R.filterMap fun i => match i with
+    | .skip => none
+    | .putBits c l k => if impDec l.C ell.C then none else some (l, k, c)
+
+/-- The number of (put, layer) hybrid positions in a trace: for each
+    secret `putBits` with label `l`, the number of confidentiality
+    clauses of `l`. That is an upper bound on the number of encryption
+    layers `serialize` actually applies — `catKeys P l.C` is a
+    `filterMap` of `l.C`, so it can only be shorter — and it is stated
+    with the clause count so the hybrid count below does not depend on
+    the sampled keystore. -/
+def hybridPositions {Msg : Type} (ell : Label) (R : List (RealInt Msg)) : Nat :=
+  R.foldr (fun i acc => match i with
+    | .skip => acc
+    | .putBits _ l _ => if impDec l.C ell.C then acc else acc + l.C.length) 0
+
+/-- The maximum number of hybrid positions over all traces in the
+    support of a distribution over interaction distributions. -/
+def maxHybridPositions {Msg : Type} (ell : Label)
+    (D : Dist (Dist (List (RealInt Msg)))) : Nat :=
+  D.foldr (fun (Rd, _) acc =>
+    max acc (Rd.foldr (fun (R, _) acc2 => max acc2 (hybridPositions ell R)) 0)) 0
+
+/-- The hybrid count `q(A, P0, p̃, j, n)`: the maximum number of
+    (put, layer) hybrid positions over all traces in the support of
+    either CTA trace distribution (the `b = false` run and the
+    `b = true` run). The bound of §15.5 sums one CPA advantage per
+    hybrid position, so `q` is the number of hybrid steps. -/
+def hybridCount {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature)
+    (A : CTAAdversary (lioModel cs codec)) (P0 : Keystore PubKey PrivKey)
+    (ps : List String) (j n : Nat) : Nat :=
+  max (maxHybridPositions ((lioModel cs codec).authorityOf P0)
+        (ctaTraceDist (lioModel cs codec) P0 A ps j n false))
+    (maxHybridPositions ((lioModel cs codec).authorityOf P0)
+        (ctaTraceDist (lioModel cs codec) P0 A ps j n true))
+
+/-- An outcome's value is at most the `max`-fold over the whole
+    distribution: the fold starts at `0` and takes the max with each
+    outcome's value, so no outcome's value is missed. -/
+theorem le_foldr_max {α : Type} (f : α → Nat) (l : Dist α) (a : α) :
+    a ∈ l.map Prod.fst →
+    f a ≤ l.foldr (fun (x, _) acc => max acc (f x)) 0 := by
+  induction l with
+  | nil => intro h; simp at h
+  | cons p rest ih =>
+      obtain ⟨x, w⟩ := p
+      intro h
+      have h' : a = x ∨ a ∈ rest.map Prod.fst := by simpa using h
+      simp only [List.foldr]
+      rcases h' with rfl | hmem
+      · exact Nat.le_max_right _ _
+      · exact Nat.le_trans (ih hmem) (Nat.le_max_left _ _)
+
+/-- Every trace in the support of a distribution over interaction
+    distributions has at most `maxHybridPositions` hybrid positions. -/
+theorem hybridPositions_le_maxHybridPositions {Msg : Type} (ell : Label)
+    (D : Dist (Dist (List (RealInt Msg)))) (Rd : Dist (List (RealInt Msg)))
+    (hRd : Rd ∈ D.map Prod.fst) (R : List (RealInt Msg)) (hR : R ∈ Rd.map Prod.fst) :
+    hybridPositions ell R ≤ maxHybridPositions ell D := by
+  have h1 : hybridPositions ell R ≤
+      Rd.foldr (fun (R, _) acc2 => max acc2 (hybridPositions ell R)) 0 :=
+    le_foldr_max (hybridPositions ell) Rd R hR
+  have h2 : Rd.foldr (fun (R, _) acc2 => max acc2 (hybridPositions ell R)) 0 ≤
+      maxHybridPositions ell D := by
+    show Rd.foldr (fun (R, _) acc2 => max acc2 (hybridPositions ell R)) 0 ≤
+      D.foldr (fun (Rd, _) acc => max acc
+        (Rd.foldr (fun (R, _) acc2 => max acc2 (hybridPositions ell R)) 0)) 0
+    exact le_foldr_max
+      (fun Rd => Rd.foldr (fun (R, _) acc2 => max acc2 (hybridPositions ell R)) 0)
+      D Rd hRd
+  exact Nat.le_trans h1 h2
+
+/-- Every trace in the support of either CTA trace distribution has
+    at most `hybridCount` hybrid positions: `hybridCount` is the max
+    over exactly those traces. -/
+theorem hybridPositions_le_hybridCount {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature)
+    (A : CTAAdversary (lioModel cs codec)) (P0 : Keystore PubKey PrivKey)
+    (ps : List String) (j n : Nat) (b : Bool)
+    (Rd : Dist (List (RealInt Msg)))
+    (hRd : Rd ∈ (ctaTraceDist (lioModel cs codec) P0 A ps j n b).map Prod.fst)
+    (R : List (RealInt Msg)) (hR : R ∈ Rd.map Prod.fst) :
+    hybridPositions ((lioModel cs codec).authorityOf P0) R ≤
+      hybridCount cs codec A P0 ps j n := by
+  show hybridPositions ((lioModel cs codec).authorityOf P0) R ≤
+    max (maxHybridPositions ((lioModel cs codec).authorityOf P0)
+          (ctaTraceDist (lioModel cs codec) P0 A ps j n false))
+      (maxHybridPositions ((lioModel cs codec).authorityOf P0)
+          (ctaTraceDist (lioModel cs codec) P0 A ps j n true))
+  cases b with
+  | false =>
+      exact Nat.le_trans
+        (hybridPositions_le_maxHybridPositions _ _ _ hRd _ hR)
+        (Nat.le_max_left _ _)
+  | true =>
+      exact Nat.le_trans
+        (hybridPositions_le_maxHybridPositions _ _ _ hRd _ hR)
+        (Nat.le_max_right _ _)
+
+/-! ##### §15.3 — The CPA wrapper `B(A, …)` (defined) -/
+
+/-- The `(put-index, layer, label, key, ciphertext)` of the `i`-th
+    hybrid position in a trace, walking the secret puts in order and
+    counting encryption layers (`catKeys P l.C` per put). The layer
+    is 1-based: layer 1 is the innermost encryption. `none` if `i`
+    is out of range (fewer (put, layer) pairs than `i + 1`). -/
+def nthHybridPositionGo {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (P : Keystore PubKey PrivKey)
+    (puts : List (Label × Val × Msg)) (i : Nat) :
+    Option (Nat × Nat × Label × Val × Msg) :=
+  match puts with
+  | [] => none
+  | (l, k, c) :: rest =>
+      let layers := (catKeys P l.C).length
+      if i < layers then some (0, i + 1, l, k, c)
+      else match nthHybridPositionGo cs P rest (i - layers) with
+        | none => none
+        | some (p, layer, l', k', c') => some (p + 1, layer, l', k', c')
+
+/-- The `i`-th hybrid position of a trace, as
+    `(put-index, layer, label, key, ciphertext)`. -/
+def nthHybridPosition {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (P : Keystore PubKey PrivKey) (ell : Label) (R : List (RealInt Msg))
+    (i : Nat) : Option (Nat × Nat × Label × Val × Msg) :=
+  nthHybridPositionGo cs P (secretPuts ell R) i
+
+/-- The input to layer `layer` (1-based, innermost first) of a
+    layered encryption: strip the outer layers — layer `layer` and
+    above — off the ciphertext with the known private keys.
+    Layer 1's input is the bundled plaintext itself (`decLayers`
+    over all keys); layer `ℓ`'s input is the output of layers
+    `1 .. ℓ - 1`. -/
+def layerInput {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (P : Keystore PubKey PrivKey) (l : Label) (c : Msg) (layer : Nat) : Msg :=
+  decLayers cs (List.drop (layer - 1) (catKeys P l.C)) c
+
+/-- Splice the challenge ciphertext `c` into the hybrid trace: walk
+    `R0` (the `v0`-run's trace), taking secret puts before position
+    `p` from `R1` (the `v1`-run's trace), replacing put `p`'s
+    ciphertext by `c` re-encrypted under the outer layers (layers
+    after `layer`), and keeping secret puts after `p` — and all
+    readable puts and `skip`s — from `R0`. The `i`-th hybrid position
+    is `(p, layer)`; layers before `layer` of put `p` are already
+    inside `c` (it encrypts the layer input, which is the output of
+    the earlier layers). If the traces misalign (different secret-put
+    sequences, or `R1` runs out of secret puts), the splice falls
+    back to `R0`'s entry at the offending position — the bound's
+    truth relies on alignment (Step 2: low-equivalent runs store the
+    same sequence of keys and labels), which is not proved here. -/
+def spliceTracesGo {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (P : Keystore PubKey PrivKey) (ell : Label)
+    (r0 : List (RealInt Msg)) (r1secrets : List (Label × Val × Msg))
+    (idx p layer : Nat) (c : Msg) (acc : List (RealInt Msg)) :
+    Dist (List (RealInt Msg)) :=
+  match r0 with
+  | [] => Dist.pure acc.reverse
+  | .skip :: rest =>
+      spliceTracesGo cs P ell rest r1secrets idx p layer c (.skip :: acc)
+  | .putBits c0 l0 k0 :: rest =>
+      if impDec l0.C ell.C then
+        spliceTracesGo cs P ell rest r1secrets idx p layer c
+          (.putBits c0 l0 k0 :: acc)
+      else if idx < p then
+        match r1secrets with
+        | [] => spliceTracesGo cs P ell rest [] (idx + 1) p layer c
+            (.putBits c0 l0 k0 :: acc)
+        | (l1, k1, c1) :: r1rest =>
+            spliceTracesGo cs P ell rest r1rest (idx + 1) p layer c
+              (.putBits c1 l1 k1 :: acc)
+      else if idx = p then
+        Dist.bind (encLayers cs (List.drop layer (catKeys P l0.C)) c) fun c' =>
+          spliceTracesGo cs P ell rest r1secrets (idx + 1) p layer c
+            (.putBits c' l0 k0 :: acc)
+      else
+        spliceTracesGo cs P ell rest r1secrets (idx + 1) p layer c
+          (.putBits c0 l0 k0 :: acc)
+
+/-- The hybrid trace for hybrid position `(p, layer)`: `R0` with its
+    first `p` secret puts replaced by `R1`'s, put `p`'s ciphertext
+    replaced by the challenge `c` (re-encrypted under the outer
+    layers), the rest from `R0`. -/
+def spliceTraces {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (P : Keystore PubKey PrivKey) (ell : Label)
+    (R0 R1 : List (RealInt Msg)) (p layer : Nat) (c : Msg) :
+    Dist (List (RealInt Msg)) :=
+  spliceTracesGo cs P ell R0 (secretPuts ell R1) 0 p layer c []
+
+/-- The CPA wrapper `B(A, P0, p̃, j, n, i)` (paper §5.1, Step 1):
+    the CPA adversary built from a CTA adversary `A` against
+    `lioModel`, targeting hybrid position `i` — the `i`-th
+    (put, layer) pair in flattened order over the two runs' secret
+    encryptions. It generates a simulated keystore at parameter `n`,
+    runs `A` on its public keys, runs the program twice (with `v0`
+    and with `v1`) under `A`'s strategy, decrypts the `i`-th secret
+    encryption's two candidate plaintexts from the two traces — this
+    is possible because every key of the simulated keystore is known
+    to the wrapper — and returns them with the continuation that
+    splices the challenge ciphertext into the hybrid trace
+    (`spliceTraces`) and runs `A`'s guess on it. The challenge public
+    key `pk` is never used: it is not embedded in the simulated
+    keystore, because the challenge ciphertext is spliced into the
+    trace directly, and the other positions' ciphertexts are
+    distributed identically whether encrypted under `pk` or under a
+    fresh key of the simulated keystore (both are `cs.gen n`
+    outcomes) — so the wrapper's two cases are distributed as the
+    adjacent hybrids `H_{i-1}` and `H_i`. If the two runs misalign
+    at position `i` (different (put, layer) positions, or `i` out of
+    range), the wrapper returns a trivial adversary (equal messages,
+    always guesses `false`) whose advantage is `0`; the bound's truth
+    relies on alignment (Step 2) and on the hybrid count covering
+    all positions (§15.2). The wrapper takes `n` as a parameter —
+    see the §15 header on the diagonal / non-uniformity point. One
+    more point the bound relies on but does not prove: the wrapper's
+    two messages must have equal length for `CPA_secure` to apply
+    to it — the paper's Step 2 argument (stored values have the same
+    type by type soundness, hence the same serialized length) — but
+    the framework states no length property of the codec's `encode`,
+    so that step needs a codec assumption added later. -/
+def cpaWrapper {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature)
+    (A : CTAAdversary (lioModel cs codec)) (P0 : Keystore PubKey PrivKey)
+    (ps : List String) (j n i : Nat) :
+    CPAAdversary Msg Msg PubKey :=
+  fun _pk => do
+    let P' ← genKeystoreOf cs ps n
+    let P := P0 ++ P'
+    let M := lioModel cs codec
+    let (t, v0, v1, S, A2) ← A (M.pub P)
+    let ell := M.authorityOf P0
+    let D0 ← M.step P (M.startLabel P) ell (M.applyTerm t v0) S j
+    let D1 ← M.step P (M.startLabel P) ell (M.applyTerm t v1) S j
+    let R0 ← D0
+    let R1 ← D1
+    let dummy : Msg × Msg × (Msg → Dist Bool) :=
+      (codec.encode (Val.unit, Val.unit, 0), codec.encode (Val.unit, Val.unit, 0),
+        fun _ => Dist.pure false)
+    match nthHybridPosition cs P ell R0 i, nthHybridPosition cs P ell R1 i with
+    | some (p, layer, l0, _, c0), some (p', layer', l1, _, c1) =>
+        if p == p' && layer == layer' then
+          pure (layerInput cs P l0 c0 layer, layerInput cs P l1 c1 layer,
+            fun c => Dist.bind (spliceTraces cs P ell R0 R1 p layer c) A2)
+        else pure dummy
+    | _, _ => pure dummy
+
+/-! ##### §15.4 — The EUF wrapper `C(A, …)` (not definable: the obstruction)
+
+    Unlike `B`, the EUF wrapper cannot be defined in the current
+    framework. Three independent gaps, each precise:
+
+    (1) The EUF adversary type does not carry the challenge public
+    key. `EUFAdversary Msg Signature` is
+    `(Msg → Dist Signature) → Dist (Msg × Signature × List Msg)`:
+    the adversary receives the signing oracle but not `pk`. A
+    wrapper that is to forge under the challenge key must embed
+    `pk` in its simulated keystore (as some principal's public key)
+    and route that principal's signing through the oracle — it
+    cannot embed a key it never receives. (The standard textbook
+    EUF-CMA game *does* give the adversary `pk`; the framework's
+    type omits it. Fixing that is a small framework change — it
+    touches `eufExperiment` and the audit's `euf_cma_secure_empty`
+    — but it is a framework change, not part of this restatement.)
+
+    (2) The store layer has no hook for an external signing oracle.
+    `stepP` / `realStepFn` hard-wire `serialize cs codec P`, which
+    signs with the keystore's own private keys (`signForLabel` over
+    `catKeys P l.I`). There is no variant that signs one integrity
+    category with an externally supplied oracle while signing the
+    rest with keystore keys. The wrapper would need an instrumented
+    store layer — a `stepP` variant threading a signing oracle
+    through `serialize` — which does not exist.
+
+    (3) A fresh forgery cannot be told from a replay from the trace
+    alone. The forgery event is: the strategy injects a `putBits`
+    that deserializes to a valid labeled value the program never
+    stored. The trace records ciphertexts, not who put them there
+    and not which (message, signature) pairs the program's own
+    `serialize` calls produced, so the wrapper cannot identify an
+    injected fresh value — it would need the program's signed-message
+    set, i.e. origin-tagged puts or a recording `serialize`, neither
+    of which exists. (Contrast `B`: the CPA wrapper never needs to
+    tell program puts from strategy puts — it splices whole traces.)
+
+    Note the asymmetry with `B`, which is definable: a CPA challenge
+    is a *ciphertext* (data, spliceable into a trace), while an EUF
+    challenge is a *key* (it must be embedded in the signing
+    machinery). That is why the trace-splice construction works for
+    `B` and has no analogue for `C`.
+
+    The deliverable for `C` in this section is therefore the precise
+    type the wrapper would have to have (`EUFWrapperFamily` below:
+    a family indexed by the target principal `p` — whose integrity
+    key is the challenge key — and by the challenge public key `pk`,
+    as well as by the CTA adversary and the game parameters), plus
+    the bound in §15.5, which quantifies `C` existentially. That
+    existential is a weakening, stated explicitly in §15.5.
+-/
+
+/-- The type the EUF wrapper `C(A, P0, p̃, j, n, p, pk)` would have
+    to have: a family indexed by the target principal `p` (whose
+    integrity key is the challenge key) and by the challenge public
+    key `pk` (to embed in the simulated keystore), as well as by the
+    CTA adversary and the game parameters. It is a *type*, not a
+    definition: no term of this type is constructed here, for the
+    reasons in §15.4 — the next step is the instrumented store layer
+    and the `pk`-carrying EUF game, after which this family is the
+    first thing to define. -/
+abbrev EUFWrapperFamily {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature) :=
+  CTAAdversary (lioModel cs codec) → Keystore PubKey PrivKey →
+    List String → Nat → Nat → String → PubKey → EUFAdversary Msg Signature
+
+/-! ##### §15.5 — The restated theorem (`ctaBound_lio`), stated, not proved -/
+
+/-- The restated main theorem for `lioModel` (Theorem 5.3, concrete
+    bounds), STATED, NOT PROVED: for every CTA adversary `A` against
+    `lioModel` whose choices are low-equivalent (the same validity
+    side condition as `CTA_secure`), the CTA advantage at security
+    parameter `n` is at most the sum, over the `q = hybridCount`
+    hybrid positions, of the CPA advantages of the wrapper
+    adversaries `B_i(A)` of §15.3, plus the EUF-CMA advantage of
+    *some* EUF adversary `C`. The `∃ C` is a weakening, stated
+    explicitly: `C` is not exhibited here (see §15.4 — the framework
+    cannot yet define it), so the bound as stated is substantive
+    only for schemes where no trivial high-advantage forger exists,
+    i.e. EUF-secure ones; exhibiting `C` is the next step, after the
+    instrumented store layer and the `pk`-carrying EUF game. What is
+    NOT claimed: the asymptotic implication `CPA_secure → CTA_secure`
+    (see the §15 header on the diagonal), nor anything about Steps
+    1 and 3 themselves — the ≍ relation, the hybrid argument, and
+    step-metafunction indistinguishability are still open, and the
+    bound's truth relies on them (alignment of the two runs, and the
+    wrapper messages' equal length). -/
+def ctaBound_lio {Msg Signature PubKey PrivKey : Type} [DecidableEq Msg]
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature) : Prop :=
+  ∀ (A : CTAAdversary (lioModel cs codec)) (P0 : Keystore PubKey PrivKey)
+    (ps : List String) (j n : Nat),
+    (∀ (pubs : List PubKey) (c : CTAChoice (lioModel cs codec)),
+      c ∈ (A pubs).map Prod.fst →
+        CTAChoice.valid (lioModel cs codec)
+          ((lioModel cs codec).authorityOf P0) c) →
+    ∃ C : EUFAdversary Msg Signature,
+      ctaAdvantage (lioModel cs codec) P0 A ps j n ≤
+        Frac.add
+          (Frac.sum ((List.range (hybridCount cs codec A P0 ps j n)).map
+            fun i => cpaAdvantage cs (cpaWrapper cs codec A P0 ps j n i) n))
+          (eufAdvantage cs C n)
