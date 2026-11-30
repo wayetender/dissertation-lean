@@ -1,0 +1,12 @@
+# Lean build outputs
+.lake/
+build/
+*.olean
+*.ilean
+*.c
+*.o
+# Source PDFs / extracted text kept locally, not in the repo
+*.pdf
+!Whip-formalisation-one-pager.pdf
+whip.txt
+whip-app.txt
