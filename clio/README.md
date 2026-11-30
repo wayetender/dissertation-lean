@@ -38,6 +38,7 @@ In `Clio.lean` (Lean 4.10, core Lean only — no Mathlib, no
 | **Lemma B.9, literal reading — see Notes on the statements** | `starting_label_floor_syn_false` |
 | **Thm 5.4 / B.11 — Leveraged Forgery, deterministic core (App. B.5)** | `no_forged_store`, `max_not_imp_outside` |
 | Abstract crypto; layered enc/dec, concatenated signatures (§4.1, App. A.7) | `decFor_encFor`, `verifyFor_signFor`, `deserialize_serialize`, `toyCrypto` |
+| LIO semantics as the step function (§3, §4, App. A.4–A.8; `CTAGame.lean` Part 12) | `LIOStep`, `LIOReach`, `lio_inv_step`, `lio_inv_reachable`, `IdealStep`, `inv_idealStep`, `deserialize_serialize` (sketch version), `labelLeDec_iff`, `realStepFn`, `runUntilLow`, `lowStepFn`, `stepP`, `lioModel`, `pureStep_sound`, `findRedex_ok`, `findRedex_plug`, `toyRealStore`, `toyRealStoreNested`, `lioToyCryptoCorrect` |
 
 Formulas are modelled concretely as CNF (`Principal := String`,
 a clause is `List Principal`, a formula is `List Clause`),
@@ -49,15 +50,30 @@ provable: a conjunction of distinct principals does not imply
 a principal outside it (witness assignment: exactly the
 private-key principals true).
 
-Terms are abstracted away: Part 4 models only the label effects
-of the LIO/store rules. The step relation is a sound
-abstraction of the paper's rules in the label dimension — every
-rule's label premises and label effects are reproduced exactly
-(unlabel joins, toLabeled/reset restores a previously held
-label, store requires `lcur ⊑ l1` and `lcur ⊑ ℓ`, adversary put
-requires `I(ℓ) ⊑I I(l1)`) — but it does not model evaluation of
-terms. The store level is ℓ = authorityOf(P0), as in the paper's
-CTA game setup (§5: "ℓ = authorityOf(P0)").
+Terms are abstracted away in `Clio.lean` Part 4, which models
+only the label effects of the LIO/store rules. The step relation
+is a sound abstraction of the paper's rules in the label
+dimension — every rule's label premises and label effects are
+reproduced exactly (unlabel joins, toLabeled/reset restores a
+previously held label, store requires `lcur ⊑ l1` and `lcur ⊑ ℓ`,
+adversary put requires `I(ℓ) ⊑I I(l1)`) — but it does not model
+evaluation of terms. The store level is ℓ = authorityOf(P0), as
+in the paper's CTA game setup (§5: "ℓ = authorityOf(P0)").
+
+In `CTAGame.lean` Part 12 the term language is concrete: a
+de Bruijn term language (`Term`, `Val`, evaluation contexts
+`ECtx`) with the paper's small-step rules as the inductive
+`LIOStep` (β, fix, if, return/bind, label, labelOf, unlabel,
+getLabel, getClearance, lowerClearance, join/meet,
+toLabeled/reset, store, fetch-valid/invalid, congruence), the
+ideal store layer (`IdealStep`, `IdealInv`), serialization
+through the sketch's `Cryptosystem` with a `Codec`
+(`serialize`/`deserialize`, `deserialize_serialize`), and the
+real layer (`RealCfg`, `realStepFn`, `runUntilLow`, `lowStepFn`,
+`stepP` = `step^ℓ_P`), wired into a concrete `ClioModel`
+(`lioModel`) on which the CTA game now runs. See "The LIO
+semantics as the step function" below for the rules table,
+the deviations, and what is still open.
 
 Cryptographic correctness is carried by a `Crypto` structure's
 fields (decryption inverts encryption, signatures verify, a
@@ -71,7 +87,15 @@ Be clear about the scope: the headline results of this chapter —
 **Theorem 5.3 (CTA Security)** and the full **Theorem 5.4 / B.11
 (Leveraged Forgery)** — are *not* proved here. They are the point
 of the chapter, and what is formalised here is the deterministic
-core they rest on, not the theorems themselves.
+core they rest on, not the theorems themselves. And the status is
+now stronger than "not proved": the feasibility audit (see "Proof
+status" below) shows the theorems *as stated in `CTAGame.lean`*
+are false in this framework, with an explicit counterexample —
+so there is no proof of them to find here, and the work stops at
+the audit rather than forcing one. That is a finding about the
+Lean sketch, not about the paper: the paper's theorems are about
+the real Clio semantics, and the sketch abstracts away exactly the
+content their proofs use.
 
 The reason is a real limitation of the tool, not a shortcut. Both
 theorems are statements about computational cryptographic games:
@@ -102,6 +126,367 @@ probability — is stated as the explicit `verify_key` field of
 the `Crypto` structure, not as a theorem. So the gap is exactly
 one step, but it is the cryptographic step, and it is the whole
 content of Theorems 5.3 and 5.4.
+
+One thing has changed since that paragraph was first written: the
+games themselves are now *defined*, in `CTAGame.lean` (see "The CTA
+game, sketched in Lean" below). Defining the game is not proving the
+theorem — the definitions state what CTA security *means*, and the
+proofs are still missing — but the statement is now precise Lean
+instead of prose.
+
+## The CTA game, sketched in Lean
+
+`CTAGame.lean` is definitions only — there is not a single `theorem`
+in it — and it exists to make Theorem 5.3 legible: what the game is,
+what the adversary can do, and what the proof has to show. Read it
+alongside paper §5.
+
+**The setup.** A cryptosystem Π = (Gen, Enc, Dec, Sign, Verify)
+(`Cryptosystem`) and a security parameter `n`. The challenger
+generates fresh keys for the principals Clio is protecting, `P′ ←
+Gen(p̃, 1^n)`, and combines them with a fixed keystore the adversary
+already partly knows, `P = P0 ⊎ P′` (`ClioModel.genKeystore`,
+`combine`). The store level is fixed to `ℓ = authorityOf(P0)` — the
+adversary is that trusted, and no more.
+
+**What the adversary does.** The adversary receives *all* public
+keys, `pub(P)`, and returns a program `t`, two inputs `v0` and `v1`,
+and a strategy `S` (`CTAAdversary`, `CTAChoice`). The two inputs must
+be low-equivalent, `v0 =Cℓ v1` — they may differ only on secret
+values — which is the game's way of saying "the adversary picks the
+secret, but fairly". The strategy `S` is how the adversary interferes
+with the store *while the program runs*: it sees store interactions
+and issues new ones adaptively. There is no separate decryption
+oracle, as there would be in a CCA game — the store itself, driven
+through `S`, is the oracle.
+
+**The run and the guess.** The challenger runs `(t v_b)` for `j` low
+steps under store level `ℓ` with strategy `S` (`ClioModel.step`,
+mirroring the paper's `step^ℓ_P`), where `b ∈ {0, 1}` is the hidden
+bit choosing which input runs. The adversary then receives the full
+trace `R_b` of store interactions — including its own — and its
+continuation `A2` guesses the bit (`ctaExperiment`).
+
+**Winning and advantage.** The adversary wins if it guesses right.
+CTA security (Def. 5.2, `CTA_secure`) says the two experiments are
+computationally indistinguishable, `{IND_0} ≈ {IND_1}`: for every
+distinguisher, the difference in winning probability is negligible
+in `n` (`CompIndist`, `Negligible`, `ctaAdvantage`). In other words,
+despite choosing the program, knowing some keys, and actively
+interfering with the store throughout, the adversary learns nothing
+efficiently extractable about which secret input ran.
+
+**What the proof has to do (Theorem 5.3).** The theorem,
+`ctaSecurityTheorem`, states that CPA security of Π implies CTA
+security — stated, not proved. The paper's proof has three steps,
+and the sketch is organised so you can see where each one lives:
+Step 1 is about the *interactions relation* ≍ — a syntactic
+condition on distributions of interaction traces under which CPA
+security already gives indistinguishability, proved by a hybrid
+argument like multi-message CPA security; Step 2 is preservation of
+low equivalence under the low-step relation, which is where the
+deterministic core in `Clio.lean` (the floor invariant,
+`starting_label_floor`, the store-label bound behind
+`no_forged_store`) does its work; Step 3 is indistinguishability of
+the step metafunction itself. The two reduction targets are sketched
+in the same style: the CPA game (`cpaExperiment`, `CPA_secure`,
+Def. 5.1) and the EUF-CMA game for the signatures
+(`eufExperiment`, `EUF_CMA_secure`, §5.2), plus the leveraged-forgery
+game and Theorem 5.4 (`leveragedForgeryExperiment`,
+`leveragedForgeryTheorem`).
+
+**What the sketch abstracts.** Distributions are finite lists of
+(outcome, weight) pairs with explicit-fraction weights — the PMF
+do-notation pattern from cryptolib, without Mathlib (this toolchain
+has no `Rat`, so weights are an explicit `Frac` type). The adversary
+is an arbitrary probabilistic program: polynomial time is *not*
+modelled, so the security definitions quantify over all adversaries,
+not just ppt ones — stronger than the paper, and flagged in the
+file. The run and the store used to be an oracle in the model
+(`ClioModel.step` was an arbitrary function); Part 12 now provides
+the concrete semantics as `lioModel` (see "The LIO semantics as
+the step function" below), so the game can run on the real runtime
+instead of an oracle — but the theorems in Parts 5–9 still quantify
+over *all* models, so they remain false as stated (Part 11), and a
+restated theorem for `lioModel` is the next step. Well-typedness of
+the adversary's terms is not modelled. See the file header for the
+full list, and for what a proof would need: a real probability
+library, a PPT adversary model, and the game-hopping argument
+itself.
+
+## The LIO semantics as the step function
+
+`CTAGame.lean` Part 12 replaces the oracle `ClioModel.step` with
+the actual LIO / Clio semantics of the paper (§3, Fig. 3–7;
+App. A.4–A.8) and builds a concrete model, `lioModel`, on which
+the CTA game runs. The audit's first obstruction — `step` an
+arbitrary function with no connection to the cryptosystem — is
+addressed for this model; the other two obstructions (broken
+`Frac`, unmodelled ppt) are still open, and the abstract theorems
+remain false as stated (see "Proof status" below).
+
+**The term language** (`Term`, `Val`, `ECtx`). De Bruijn terms:
+`var`, `lam`, `app`, `fix`, `if_`, monadic `ret`/`done`/`bind`,
+`label`, `labelOf`, `unlabel`, `getLabel`, `getClearance`,
+`lowerClearance`, `toLabeled`, the compartment form `comp`
+(saved current label, saved clearance, target label, inner
+term), `store`, `fetch`, label literals `labLit`, `joinOp`/
+`meetOp`, and `val`. Values are `unit`, `bool`, `str`, `pair`,
+and `labeled` values. The term-level label-comparison operator
+`l₁ ⊑ l₂` of App. A.4 is omitted (with semantic implication it
+is not computable as stated; the join/meet operators, which are
+computable list operations, are included). Evaluation contexts
+follow App. A.4; `toLabeled` has only the first-arg context, so
+its second argument never steps before the rule fires.
+
+**The step rules** (`LIOStep`, §12.3; `IdealStep`, §12.4;
+`realStepFn`, §12.7). The configuration is `⟨lcur, lclr, t⟩`
+(no history field — the invariant's history clause is about
+the saved labels in the term). The rules:
+
+| Rule (paper) | Lean |
+|---|---|
+| β, fix, if-true/false, return, bind (Fig. 3, App. A.4) | `LIOStep.beta`, `.fix`, `.ifTrue`, `.ifFalse`, `.retStep`, `.bind` |
+| label (premises `lcur ⊑ l₁`, `l₁ ⊑ lclr`) | `LIOStep.label` |
+| labelOf, getLabel, getClearance | `LIOStep.labelOf`, `.getLabel`, `.getClearance` |
+| unlabel (join, premise `lcur ⊔ l ⊑ lclr`) | `LIOStep.unlabel` |
+| lowerClearance | `LIOStep.lowerClearance` |
+| label join/meet on literals | `LIOStep.labelJoinOp`, `.labelMeetOp` |
+| toLabeled / reset (compartment, restores saved labels) | `LIOStep.toLabeled`, `.reset` |
+| store (premises `lcur ⊑ ℓ`, `lcur ⊑ l₁`; event `put`) | `LIOStep.store`; ideal `IdealStep.store`; real `realStepFn` (serializes, appends `putBits`, bumps the version) |
+| fetch-valid (premise `A(ℓ) ⊑ A(ld)`, `l ⊑ ld`; event `got`) | `LIOStep.fetchValid`; ideal `IdealStep.fetchValid`; real `realStepFn` (decrypts, verifies, checks key + version) |
+| fetch-invalid, missing (event `nothing`) | `LIOStep.fetchInvalidNothing`; ideal `IdealStep.fetchInvalidNothing`; real `realStepFn` (returns the default) |
+| fetch-invalid, label (event `got`, returns default) | `LIOStep.fetchInvalidLabel`; ideal `IdealStep.fetchInvalidLabel`; real `realStepFn` (returns the default) |
+| congruence (inner step under a well-formed context) | `LIOStep.ctx` (requires `E.ok = true`) |
+| adversary put (premise `I(ℓ) ⊑I I(l₁)`) | `advValid`, `applyAdv` (§12.4) |
+| low step ↷ (apply strategy, one step, run until low) | `lowStepFn`; `stepP` is `step^ℓ_P` (j low steps) |
+
+Probabilistic rules: key generation (`cs.gen`) and encryption /
+signing (`cs.enc` / `cs.sign` return distributions); everything
+else in the semantics is deterministic. `step^ℓ_P` returns a
+distribution over interaction distributions — the shape the
+sketch's `step` already had — with the initial configuration
+`⟨Start(P), Clr(P) | t⟩`, the empty interaction history, and all
+versions at 0.
+
+**Serialization** (§12.5). Category keys are identified with a
+member principal's key pair from the keystore (`catKey` /
+`catKeys`; the paper's lazy `create_ck`/`fetch_ck` machinery is
+abstracted away). Encryption is layered per confidentiality
+category (`encLayers` / `decLayers`, first key innermost) and
+signatures are concatenated per integrity category
+(`signLayers` / `verifyLayers`), with
+`decLayers_encLayers` and `verifyLayers_signLayers` proved.
+A `Codec` carries serialization of values into `Msg`
+(`encode`/`decode`) and signature bundling
+(`bundle`/`unbundle`); `serialize` signs the encoded payload
+(value, key, version), bundles, and encrypts;
+`deserialize` decrypts, unbundles, decodes, checks the
+embedded key, the version (≥ last seen), and the signatures,
+returning `none` on any failure; `deserialize_serialize` is
+the round trip. The layer is stated for cryptosystems with
+`Cipher = Msg` (layered encryption needs to encrypt a
+ciphertext again — the paper's encryption is
+bitstring-to-bitstring). `CryptoCorrect` (dec ∘ enc = id,
+verify ∘ sign = true) is a predicate, not a structure field:
+adding a field would break the audit's `emptyCryptosystem` /
+`constCryptosystem`.
+
+**Decidable implication** (§12.6). `imp` / `labelLe` quantify
+over all valuations, so they are not decidable in general —
+but a CNF only depends on the valuation at its own principals,
+so implication is decidable by checking every assignment over
+the finitely many principals in the two formulas
+(`impDec`, `impDec_sound`, `impDec_complete`, `labelLeDec`,
+`labelLeDec_iff`). The real-step function uses the decidable
+versions for its premise checks.
+
+**The model wiring** (`lioModel`, §12.7). `Label` is the concrete
+DC-label triple, `Term` is `Term`, `LabeledValue` is `Val × Label`,
+`Strategy` is a distribution transformer on interaction histories,
+`Trace` is `List (RealInt Msg)`, `Keystore` is the key-pair
+keystore. `genKeystore` folds `cs.gen` over the principals;
+`combine` appends; `pub` lists the public keys; `authorityOf`
+/ `startLabel` are the concrete functions; `lowEquiv` is App.
+A.5's `=Cℓ` (same label; equal values when the confidentiality
+is below ℓ's, equal types otherwise); `applyTerm` applies the
+program to the labeled input; `step` is `stepP`; `freshHighValue`
+checks whether the adversary's trace contains a valid high value
+for `p` that the earlier trace does not, where validity is by
+deserialization (`valuesOf`, version floor 0 — replay protection
+via the version map is not tracked there).
+
+**Sanity properties proved.** `pureStep_sound`: every step the
+pure-step function takes is a `LIOStep`. `findRedex_ok` /
+`findRedex_plug`: the redex search returns a well-formed
+context that really decomposes the term. The floor invariant
+is preserved by every pure step (`lio_inv_step`) and every
+reachable configuration (`lio_inv_reachable`); the ideal layer
+preserves its invariant (`inv_idealStep`, `inv_highSteps`,
+`inv_lowStep`). The model is inhabited and computes: a store
+step (`toyStoreStep`, `toyIdealStore`, `toyIdealFetch`), a real
+store step computed by `rfl` (`toyRealStore`), a nested store
+under a `bind` found and stepped (`toyRealStoreNested`), and a
+correct toy cryptosystem (`lioToyCryptoCorrect`).
+
+**What is still abstract or open.** `realStepFn_sound` — each
+real step's outcome reachable by `LIOReach` — is now proved
+(§13.1 of `CTAGame.lean`), case by case over the pure, store,
+and fetch branches, through `lioReach_of_redex_step`,
+`lioReach_store`, `lioReach_fetchValid` /
+`lioReach_fetchNothing` / `lioReach_fetchInvalidLabel`, and
+`lioReach_pureStep`. Low-equivalence preservation (Lemma B.6)
+is now proved for the low clause (§13.2): `lowEquiv_step` — two
+configurations with equal labels and low-equivalent terms,
+stepping with low-equivalent events, step to low-equivalent
+configurations — via the canonical step decomposition
+(`step_decomp`), the plug inversion (`plug_inv`), and the
+direct-rule lock-step lemma (`directStep_lowEquiv`). The
+both-high clause does *not* lock-step-preserve for arbitrary
+terms: `reset` restores saved labels the reset premise does not
+constrain, so a both-high configuration whose `.comp` term
+carries low saved labels steps to a low configuration
+(`reset_breaks_bothHigh`); the corrected both-high statement,
+excluding resets, is proved as `lowEquiv_step_bothHigh` (via
+`directStep_bothHigh`). The probability representation and
+the ppt restriction are still open (see "Proof status"). Two
+deviations from the paper: a stuck
+configuration self-loops in `realStepFn` instead of returning
+the empty distribution, and `runUntilLow` / `stepP` carry a
+fuel bound of 1024 per low step — the paper assumes programs
+always take `j` low steps and gives no such bound. One bug
+found and fixed while proving the redex lemmas: the first
+`findRedexInner` descended into subterms but never checked
+whether a subterm was itself a redex, so nested redexes were
+never found — it now checks `isRedex` at each descent point,
+pinned by `toyRealStoreNested`.
+
+**Preliminary assessment: can the reduction go through on this
+model?** The model is now rich enough to *state* the reduction's
+key lemmas — the semantics is concrete, traces contain only
+serialized ciphertexts, the floor invariant holds for the
+concrete semantics, and `CryptoCorrect` is expressible as a
+predicate. What is still missing before the reduction itself:
+(1) the real layer's invariant preservation (the ideal-layer
+analogue is proved; `realStepFn_sound` now connects each real
+step to `LIOReach`), (2) the ≍ relation and its hybrid argument
+(Step 1) and step-metafunction indistinguishability (Step 3),
+which need the probability machinery — Lemma B.6, Step 2's
+deterministic core, is now proved for the low clause, with the
+both-high clause corrected as above — and (3) the two still-open
+audit obstructions: a sound probability representation and a
+ppt adversary model, without which the security definitions
+remain unsatisfiable or vacuous for real schemes. So: the
+first obstruction is addressed, the deterministic core is now
+in place, but the reduction itself is still several substantial
+pieces away.
+
+## Proof status: the theorems are false as stated (audit)
+
+The sketch was an attempt to prove Theorems 5.3 and 5.4, and the
+attempt ended in an audit, not a proof: the statements as defined
+in `CTAGame.lean` are **false**, proved in Part 11 of that file
+with no `sorry` and no extra assumptions (axioms `[propext]` only).
+The paper's theorems are not impugned — they are about the real
+Clio semantics, where `step` is the actual LIO/store semantics.
+What is false is the sketch's formal statement of them, because
+the sketch abstracts away exactly the content their proofs use.
+
+**The counterexample** (`ctaSecurityTheorem_false`,
+`leveragedForgeryTheorem_false`): a cryptosystem and a model over
+it for which the hypothesis holds and the conclusion fails.
+- `emptyCryptosystem` never generates keys, so the CPA and EUF-CMA
+  experiments are the empty distribution, their advantages are the
+  zero weight, and `CPA_secure` / `EUF_CMA_secure` hold — vacuously
+  (`cpa_secure_empty`, `euf_cma_secure_empty`).
+- `hostileModel`'s `step` returns the applied term itself as the
+  interaction trace, its `lowEquiv` is trivially true, and its
+  `freshHighValue` is always true — so the leaking adversary guesses
+  the hidden bit perfectly and the forging adversary always
+  "forges", both with advantage the constant weight `1`
+  (`not_cta_secure_hostile`, `not_lf_secure_hostile`).
+
+**Why the structural-reduction intuition fails.** The paper's proof
+works because `step` is the real semantics: traces contain only
+serialized, encrypted and signed bitstrings, low equivalence is
+preserved by stepping, and the ≍ relation (Step 1) and the
+step-metafunction indistinguishability (Step 3) are facts about
+that semantics. In the sketch `ClioModel.step` is an arbitrary
+function with no connection to the cryptosystem at all — it need
+not encrypt, sign, or preserve anything. The model is too thin to
+carry the reduction: the theorem's content was abstracted away
+together with the semantics. No proof can exist until the model
+says what `step` does.
+
+**A second, independent obstruction: the probability representation
+is broken.** `Frac` admits junk weights with `den = 0`, and
+`⟨0, 0⟩` is `<` nothing, so `CompIndist` is not even reflexive —
+a distribution can fail to be indistinguishable from itself
+(`compIndist_not_refl`). Consequence: `CPA_secure` is unsatisfiable
+for every scheme with non-empty key generation, proved for the
+constant scheme (`not_cpa_secure_const`) — the one scheme that
+*should* be CPA secure, since its ciphertext carries no information
+at all. A junk-weight adversary makes the advantage the junk weight
+`⟨0, 0⟩`, which is negligible for no `c`. So the hypothesis of
+Theorem 5.3 is unsatisfiable for non-degenerate schemes even before
+the model-thinness issue. The two obstructions are independent:
+fixing the fractions would make constant encryption CPA secure,
+but the leaking model would still refute the implication, and
+constraining the model would not fix the fractions.
+
+**A third point: the all-adversaries quantification is load-bearing
+— the ppt strengthening, and the brute-force adversary.**
+The sketch quantifies security over *all* adversaries (ppt is not
+modelled), and that strengthening is load-bearing, not incidental.
+Why: distributions are finite lists, so key generation has finite
+support — the keyspace is finite. An adversary in the model is a
+Lean function, so an unbounded adversary can enumerate every
+possible key, try each until a decryption succeeds, and recover
+the hidden bit. So `CPA_secure` over all adversaries is
+unsatisfiable for every real scheme.
+
+The shape of the damage: this does not make the implication
+false, it makes it vacuous — if no real scheme satisfies the
+hypothesis, "CPA-secure implies CTA-secure" holds for no
+interesting reason. (The audit proved the other two obstructions
+as theorems — the leaking model and the junk `Frac` weights;
+this one is flagged as an argument, not a proved refutation.)
+
+The way out, for when the theorem is restated for `lioModel`:
+concrete bounds instead of the asymptotic statement — for every
+adversary A, A's CTA advantage is at most the CPA advantage of an
+explicitly constructed wrapper adversary B(A) plus the EUF-CMA
+advantage of C(A). That is meaningful for all adversaries
+including unbounded ones because it is structural, and the ppt
+part becomes the observation that B and C just run A plus a bit
+of extra work, so they are efficient whenever A is. This is
+roughly how the Lean crypto frameworks handle it. The current
+"secure implies secure" shape cannot survive the strengthening
+and will need that restatement.
+
+Note also that `Cryptosystem` has no correctness field (no
+`dec ∘ enc = id`), so "a correct scheme" is not even expressible
+in the sketch.
+
+**What would have to change**, in order: (a) a sound probability
+representation — well-formed fractions (`den ≠ 0`) or a real
+rational type, a total-weight-1 invariant on distributions, and
+the `Dist` monad/probability lemmas (or Mathlib's `PMF`); (b) a
+model that says what `step` does — **now addressed for the
+concrete model**: Part 12 provides the real LIO/store semantics
+as `lioModel`, with `step = stepP`, traces built only from
+`serialize` outputs, and the floor invariant proved for the
+concrete semantics. The key lemmas *for* that semantics are now
+proved in §13: `realStepFn_sound` and Lemma B.6
+(low-equivalence preservation, low clause; both-high clause
+corrected — see above). What remains under this heading is the
+≍ relation and the step-metafunction indistinguishability
+(Steps 1 and 3) — and restating the theorems for `lioModel`
+instead of quantifying over all models, in the concrete-bounds
+form described above; (c) a ppt adversary model, so the quantifier
+matches the paper's — without it, any repaired implication is
+vacuous for real schemes. Only once all three are in place can
+the game-hopping argument itself be built.
 
 ## Two small notes on the statements
 
@@ -161,7 +546,9 @@ Install Lean 4.10.0 (e.g. via [elan](https://lean-lang.org/)), then
 from this directory:
 
 ```sh
-lean Clio.lean   # exits 0, no errors
+lean Clio.lean     # exits 0, no errors
+lean CTAGame.lean  # exits 0, no errors (Parts 1–10 definitions only;
+                   # Part 11 is the audit's proved refutation theorems)
 ```
 
 There is no `sorry` anywhere. Axioms, checked with
@@ -176,22 +563,62 @@ There is no `sorry` anywhere. Axioms, checked with
   `Bool`-equality lemmas used for formula evaluation.)
 - `deserialize_serialize`, `decFor_encFor`: no axioms.
 - `verifyFor_signFor`: `[propext]`.
+- The audit theorems in `CTAGame.lean` (`ctaSecurityTheorem_false`,
+  `leveragedForgeryTheorem_false`, `not_cta_secure_hostile`,
+  `not_lf_secure_hostile`, `cpa_secure_empty`, `euf_cma_secure_empty`,
+  `compIndist_not_refl`, `not_cpa_secure_const`, `negligible_zero`):
+  `[propext]`.
+- Part 12 (`CTAGame.lean`): `lio_inv_step`, `lio_inv_reachable`,
+  `inv_idealStep`, `inv_highSteps`, `inv_lowStep`,
+  `deserialize_serialize` (sketch version), `decLayers_encLayers`,
+  `verifyLayers_signLayers`, `labelLeDec_iff`, `impDec_sound`,
+  `impDec_complete`, `pureStep_sound`, `findRedex_ok`,
+  `findRedex_plug`, `findRedexInner_ok`, `findRedexInner_plug`:
+  `[propext, Quot.sound]` (the `Quot.sound` comes from the core
+  `List` lemmas used for formula evaluation, as in `Clio.lean`).
+  `lioToyCryptoCorrect`, `inv_applyAdv`: `[propext]`.
+  `lio_inv_start`: no axioms.
 
 ## What is *not* formalised (yet)
 
 - Theorem 5.3 (CTA Security) and the full Theorem 5.4 / B.11:
-  see "The main theorems are not (yet) proved" above. In short,
-  they are computational crypto games and core Lean has no
-  probability theory; the pilot proves the deterministic core
-  they rest on.
+  see "The main theorems are not (yet) proved" above, and "Proof
+  status" — the audit shows the theorems *as stated in
+  `CTAGame.lean`* are false in this framework (explicit
+  counterexample in Part 11 of that file), so they are not merely
+  unproved: the statement itself needs the three fixes listed in
+  the audit (sound probability representation, a model that says
+  what `step` does, a ppt adversary model) before a proof can even
+  be attempted. The games themselves are *defined* in
+  `CTAGame.lean` (see "The CTA game, sketched in Lean"), but
+  defining a game is not proving the theorem about it.
 - Low equivalence (App. A.5) and its preservation (Lemma B.6):
-  these need the full LIO term language; the pilot abstracts
-  terms away and keeps only the label effects of the rules.
+  low equivalence itself is now encoded (`lowEquivC`, App. A.5)
+  in Part 12, and its preservation under steps is now proved
+  in §13.2 — `lowEquiv_step` for the low clause, with the
+  both-high clause corrected (`lowEquiv_step_bothHigh`) after
+  the `reset` counterexample (`reset_breaks_bothHigh`) showed
+  the uncorrected both-high statement is false for arbitrary
+  terms. Two deviations from the printed App. A.5 definition
+  were forced by the proof: the labeled-value rule must be
+  recursive when the label is low (the printed syntactic rule
+  breaks lock-step preservation — `label_breaks_printed_lowEquiv`),
+  and term equivalence is componentwise rather than the printed
+  asymmetric pair/application rules (which break the `bind` case).
+  What is still open here is the *probabilistic* part of Lemma
+  B.6 (distributions over low steps under independently generated
+  keystores), which needs the probability machinery.
 - The real (probabilistic) store semantics (Fig. 6–7,
-  App. A.8): distributions over interaction sequences, the
-  version map's increment rule and the fetch replay/missing
-  cases are modelled only through the label-level store/fetch
-  rules of Part 4.
+  App. A.8): now encoded in Part 12 (`RealCfg`, `realStepFn`,
+  `runUntilLow`, `lowStepFn`, `stepP`) — and `realStepFn_sound`
+  (each real step reachable by `LIOReach`) is now proved in
+  §13.1, so the real layer is connected to the ideal step
+  relation. The real layer's *invariant* preservation is still
+  future work. The version map's increment rule and the fetch
+  replay/missing cases are in the encoding; the paper's
+  assumption that programs always take `j` low steps is
+  replaced by a fuel bound of 1024 per low step and a
+  self-loop on stuck configurations.
 - The dissertation PDF's text is garbled (custom font
   encoding), so the definitions and theorems were verified
   against the CCS 2017 / arXiv paper instead; the
@@ -209,6 +636,23 @@ There is no `sorry` anywhere. Axioms, checked with
   invariant and Lemma B.9 (Part 5), the deterministic core of
   Theorem 5.4 / B.11 (Part 6), and abstract cryptography with
   the serialize/deserialize round trip (Part 7).
+- `CTAGame.lean` — the CTA security game (§5) as definitions only
+  (Parts 1–10): finite distributions, negligibility, computational
+  indistinguishability, the CTA/CPA/EUF-CMA games, the
+  leveraged-forgery game, and Theorems 5.3/5.4 stated, not proved.
+  Part 11 is the feasibility audit: proved refutations showing the
+  statements as defined are false, with the exact obstructions.
+  Part 12 is the LIO semantics as the step function: the concrete
+  term language, small-step rules, ideal and real store layers,
+  serialization, decidable implication, and the concrete model
+  `lioModel` on which the game runs. §13 proves the two key
+  lemmas for that semantics: §13.1 `realStepFn_sound` (each real
+  step reachable by `LIOReach`), and §13.2 Lemma B.6
+  (low-equivalence preservation — `lowEquiv_step` for the low
+  clause, `lowEquiv_step_bothHigh` for the corrected both-high
+  clause, `reset_breaks_bothHigh` for the counterexample).
+  See "The CTA game, sketched in Lean", "The LIO semantics as
+  the step function", and "Proof status" above.
 - `lean-toolchain` — pins Lean 4.10.0.
 
 Sources: the dissertation and the CCS 2017 paper are at

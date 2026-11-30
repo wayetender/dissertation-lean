@@ -1,0 +1,6266 @@
+/-
+  The CTA security game (Clio, §5) — a SKETCH in Lean 4
+  ========================================================
+  Parts 1–10 are definitions only: they state what Theorem 5.3
+  (CTA Security) is *about* — the game, the advantage, and what it
+  reduces to — before the (much larger) work of proving it. Part 11
+  is the feasibility audit, and its conclusion is that the theorems
+  as stated here are FALSE, proved below (`ctaSecurityTheorem_false`,
+  `leveragedForgeryTheorem_false`): a cryptosystem and a model over
+  it for which the hypothesis holds and the conclusion fails. Two
+  independent obstructions: the model is too thin (`ClioModel.step`
+  is an unconstrained oracle with no connection to the cryptosystem,
+  so a model can leak the secret input straight through the trace),
+  and the probability representation is broken (`Frac` admits junk
+  weights with `den = 0`, so `CompIndist` is not even reflexive and
+  `CPA_secure` is unsatisfiable for every scheme with non-empty key
+  generation — proved for the constant scheme in
+  `not_cpa_secure_const`). The paper's theorems are not impugned:
+  they are about the real Clio semantics, and what is false is this
+  sketch's formal statement of them. See Part 11 and the README's
+  "Proof status" section for the full audit and what would have to
+  change.
+
+  Source: Chapter 4 of Lucas Waye's PhD dissertation
+  "Composable Enhancements for Gradual Assurances" (Harvard, June 2017),
+  and the standalone paper on which the chapter is based:
+  Waye, Buiras, Arden, Russo & Chong,
+  "Cryptographically Secure Information Flow Control on Key-Value Stores",
+  Proc. ACM CCS 2017, pp. 1893–1907, DOI 10.1145/3133956.3134036,
+  arXiv:1708.08895 (https://arxiv.org/pdf/1708.08895).
+
+  The CTA game (paper §5.1, Definitions 5.1–5.2, Theorem 5.3)
+  ------------------------------------------------------------
+  A cryptosystem Π = (Gen, Enc, Dec, Sign, Verify) is CPA secure
+  (Def. 5.1) if no non-uniform ppt adversary can distinguish encryptions
+  of two equal-length messages it chose:
+      IND_b(A, n) = (pk, sk) ← Gen(1^n);
+                    m0, m1, A2 ← A(pk) s.t. |m0| = |m1|;
+                    c ← Enc(pk, m_b); output A2(c),
+  and Π is CPA secure iff {IND_0(A,n)} ≈ {IND_1(A,n)} for all
+  non-uniform ppt A, where ≈ is computational indistinguishability:
+  for all non-uniform ppt distinguishers D,
+  |Pr[D(x) = 1 | x ← X_n] − Pr[D(y) = 1 | y ← Y_n]| is negligible in n.
+
+  CTA — indistinguishability under *chosen-term* attack — is the same
+  idea lifted from messages to programs (Def. 5.2). The game
+  IND_b(P, A, p̃, j, n), where A is non-uniform ppt, n ∈ ℕ is the
+  security parameter, b ∈ {0, 1}, P0 is a fixed keystore, p̃ is the set
+  of principals Clio is protecting, and j is the number of low steps:
+      P' ← Gen(p̃, 1^n); P = P0 ⊎ P';
+      t, v0, v1, S, A2 ← A(pub(P)) such that v0 =Cℓ v1
+          and ⊢ t : Labeled τ → LIO τ′ and ⊢ v0, v1 : Labeled τ
+          and ℓ = authorityOf(P0);
+      ⟨c, ℛ_b, V′⟩ ← step^ℓ_P(⟨Start(P), Clr(P) | (t v_b)⟩, S, j);
+      R_b ← ℛ_b; output A2(R_b).
+  Clio using Π is CTA secure iff for all non-uniform ppt A, j ∈ ℕ,
+  keystores P and principals p̃:
+      {IND_0(P, A, p̃, j, n)}_n ≈ {IND_1(P, A, p̃, j, n)}_n.
+
+  In words: the adversary knows some part of the keystore (P0) and all
+  public keys, picks a program t and two low-equivalent inputs v0, v1
+  (they may differ only on secret values), and a *strategy* S modelling
+  how it will interfere with the store while the program runs. The
+  program runs for j low steps under the store level ℓ = authorityOf(P0);
+  the adversary sees the full trace R_b of store interactions — including
+  its own — and must guess which input the program ran with. CTA security
+  says the two traces are computationally indistinguishable: the adversary
+  learns nothing efficiently extractable about the secret input, despite
+  actively interacting with the store while the program runs. (Paper §5.1:
+  "the adversary receives the full trace of interactions on the store ...
+  this gives it enough information to reconstruct the final state of the
+  store and any intermediate state.")
+
+  Why CPA is not enough, and why the game is novel (paper §5.1): CPA
+  gives guarantees only for individually chosen plaintext messages, while
+  here the adversary chooses *terms*; there are many principals and many
+  keys; the adversary may already hold some keys; and it is *active* — it
+  sees store interactions and issues new ones adaptively while the program
+  runs, and can try to leverage a Clio computation to produce a value it
+  should not have. The paper notes that noninterference does not permit
+  computationally secure mechanisms, CPA considers only the crypto
+  algorithms and not the system they are embedded in, and CCA/CCA2 model
+  system behaviour through oracles whose connection to an actual system
+  is too abstract. CTA is a new game invented for this paper — there is
+  no existing CTA formalisation to copy. The pattern followed here is the
+  standard IND-CPA game pattern as formalised in Lean by cryptolib
+  (Lean 3; games as PMFs in do-notation, semantic-security game for
+  ElGamal via DDH, its own `negligible.lean` — github.com/Loops7/cryptolib,
+  drawing on the Coq Foundational Cryptography Framework) and, in Lean 4,
+  HOPSCOTCH (Dziembowski, Fabiański, Micciancio & Stefański,
+  arXiv:2608.06261 — security as indistinguishability between stateful
+  probabilistic oracles, game-hopping proofs as explicit objects, oracles
+  and reductions as ordinary Lean definitions).
+
+  Theorem 5.3 (CTA Security). If Π is CPA Secure, then Clio using Π is
+  CTA Secure. Its proof (paper §5.1) has three steps:
+    Step 1 — Interactions relation: a syntactic relation ≍ on families
+      of distributions of interaction sequences preserves computational
+      indistinguishability given CPA security (if ℛ1 ≍ ℛ2 and Π is CPA
+      secure, then ℛ1 ≈ ℛ2), proved by a hybrid argument like
+      multi-message CPA security. The ≍ lemmas deliberately do not refer
+      to the Clio store semantics.
+    Step 2 — Preservation of low equivalence: as two low-equivalent
+      configurations step under the low-step relation ↷_P, low
+      equivalence is preserved and the interactions they produce satisfy
+      ≍. (This is where the deterministic core formalised in `Clio.lean`
+      — the floor invariant, `starting_label_floor`, and the store-label
+      bound behind `no_forged_store` — does its work.)
+    Step 3 — Indistinguishability of the step metafunction: the
+      distributions over interaction sequences produced by `step^ℓ_P`
+      on two low-equivalent configurations are computationally
+      indistinguishable, with trace probabilities equal with all but
+      negligible probability.
+  The leveraged-forgery game of §5.2 / Theorem 5.4 is sketched below in
+  the same style: the adversary first runs a high-integrity computation
+  (starting from Start(P), where P has p's authority) and learns its
+  interactions R, then builds a new term t′ and strategy S′ and runs a
+  low-integrity computation (starting from Start(P0)); it wins if the low
+  run produces a *new* valid labeled bitstring ⟨b : l1⟩ with
+  I(l1) ⊑I p that did not appear in the first run. Theorem 5.4 says the
+  winning probability is negligible if Π is secure against existential
+  forgery under chosen-message attack (EUF-CMA). (The theorem's
+  probability bound as extracted from the paper is garbled across the two
+  columns; the conclusion recorded here is reconstructed from the §5.2
+  prose: "The adversary succeeds if it produces a new valid labeled
+  bitstring ⟨b : l1⟩ that did not exist in the first run.")
+
+  What is faithful to §5, and what is abstracted
+  -----------------------------------------------
+  Faithful: the phases of both games in order (keystore setup, adversary's
+  choice, the run under a strategy for j low steps, the guess / win
+  check); the adversary's inputs (all public keys) and outputs (program,
+  two low-equivalent inputs, strategy, continuation); the store level
+  ℓ = authorityOf(P0); the advantage as |Pr[win with b=0] − Pr[win with
+  b=1]|; negligibility as "eventually smaller than every inverse
+  polynomial"; the reduction targets (CPA, EUF-CMA) as games in the same
+  style. The cryptosystem Π is used implicitly by the CTA game to
+  generate keys, encrypt, decrypt, sign and verify — exactly as the paper
+  does (footnote 9: "IND_b, A, and the semantics are also parameterized
+  on Π ... we elide their explicit usage in our notation for clarity");
+  here Π is an explicit parameter of `ClioModel`, so the dependence is
+  visible rather than elided.
+  Abstracted (stated in the file, not hidden):
+  * Distributions are finite lists of (outcome, weight) pairs, with
+    weights as explicit fractions (see `Frac` below). This mirrors
+    Mathlib's `PMF` do-notation pattern from cryptolib, but it is a
+    sketch: no laws are proved (e.g. that `bind` preserves total weight
+    1), and sampling is over finite support only.
+  * The adversary is an arbitrary probabilistic program in the model:
+    a function from public keys to a distribution over choices, with the
+    guess phase a function from traces to a distribution over bits.
+    Polynomial time is NOT modelled — there is no model of computation
+    and no complexity class in core Lean — so `CompIndist` and the
+    security definitions quantify over *all* adversaries/distinguishers
+    in the model, not just ppt ones. That makes the stated properties
+    stronger than the paper's (they must hold against a larger class);
+    the PPT restriction is an unmodelled assumption, flagged here.
+  * Well-typedness of the adversary's terms (⊢ t : Labeled τ → LIO τ′)
+    is not modelled: it is a judgment of the full LIO term language,
+    which `Clio.lean` also abstracts away. Only the statable constraint
+    (v0 =Cℓ v1, as `lowEquiv`) is enforced, in `CTA_secure`.
+  * The run itself — `step^ℓ_P`, the low-step relation, serialization,
+    and the store — is an oracle in the model (`ClioModel.step`): it
+    takes a keystore, a starting current label, a store level, a term, a
+    strategy and a step count, and returns a distribution over
+    distributions over interaction traces, exactly as the paper's
+    `step^ℓ_P` returns ⟨c, ℛ, V′⟩ and the game then samples R ← ℛ.
+    Clearance is not tracked (the label-level `Clio.lean` tracks label
+    effects; this sketch tracks only the game structure). The concrete
+    interaction datatype (Fig. 5: `put ⟨v : l1⟩ at v′`, `get v`, ...)
+    is abstracted to an opaque `Trace` type, and `Values_P` (the set of
+    valid labeled bitstrings extractable from a trace) is abstracted to
+    the Boolean model field `freshHighValue`.
+  * The security parameter n is a `Nat` and keys are generated by
+    `genKeystore`/`gen`; key *sizes* growing with n are not modelled.
+
+  What turning this into a proof would need — and what the audit found
+  ----------------------------------------------------------------------
+  The audit (Part 11) shows the statements as defined here are FALSE,
+  so "what a proof would need" starts with fixing the statement, not
+  with the proof. Three things would have to change, in this order:
+  * A sound probability representation: well-formed fractions
+    (`den ≠ 0`) or a real rational type, a total-weight-1 invariant
+    on distributions, and the `Dist` monad/probability lemmas (or
+    Mathlib's `PMF` in place of the `Dist` list-of-pairs sketch).
+    As it stands, junk weights make `CompIndist` non-reflexive and
+    `CPA_secure` unsatisfiable for every scheme with non-empty key
+    generation.
+  * A model that says what `step` does: assumption fields on
+    `ClioModel` linking `step` to `cs` — traces built only from
+    `enc`/`sign` outputs, low-equivalence preservation by `step`,
+    the floor invariant connecting `Clio.lean`'s label-level steps —
+    i.e. the content of Steps 1–3 as hypotheses. But assuming the key
+    lemmas makes the theorem nearly tautological; the real work is
+    proving those lemmas for the actual semantics, which needs the
+    full LIO term language and the low-equivalence relation itself
+    (App. A.5) and its preservation (Lemma B.6).
+  * A PPT adversary model: a model of computation with a polynomial-time
+    class, and reductions (adversary wrappers) that provably preserve
+    polynomial time — the part no existing Lean library provides
+    out of the box (see the README's "main theorems" section).
+    Without it, any repaired implication is vacuous for real schemes,
+    since an unbounded adversary can brute-force keys.
+  The game-hopping / reduction argument itself (the ≍ relation and
+  its indistinguishability lemmas, Step 1; low equivalence
+  preservation for the full step relation, Step 2; and the
+  step-metafunction indistinguishability, Step 3) can only be built
+  once the three points above are in place.
+
+  Conventions: plain Lean 4.10.0 core, no Mathlib, no `sorry` / `admit` /
+  `axiom`. Parts 1–10 are definitions only; Part 11 contains the audit's
+  proved theorems (refutations, no `sorry`). A toy cryptosystem and a
+  toy model at the end of Part 10 show the structures are inhabited
+  (i.e. the definitions are not vacuous).
+-/
+
+/-! ### Part 1 — Fractions as probability weights -/
+
+/-- A probability weight as an explicit fraction `num / den` of naturals,
+    kept unreduced. Core Lean 4.10 as installed here has no `Rat`
+    (there is no `Init/Data/Rat.olean` and `#check Rat` fails in a bare
+    file), so weights are explicit fractions instead. Only the operations
+    the sketch needs are defined: `add`, `mul`, a truncated `sub` (used
+    only through `absDiff`, which calls it in the right order), and `<`
+    by cross-multiplication. No arithmetic lemmas are proved — this is a
+    definitions-only sketch. -/
+structure Frac where
+  num : Nat
+  den : Nat
+  deriving DecidableEq, Repr
+
+namespace Frac
+
+/-- The weight `0`. -/
+def zero : Frac := ⟨0, 1⟩
+
+/-- The weight `1`. -/
+def one : Frac := ⟨1, 1⟩
+
+/-- The weight `1 / 2`. -/
+def half : Frac := ⟨1, 2⟩
+
+/-- Addition of fractions (unnormalised). -/
+def add (a b : Frac) : Frac :=
+  ⟨a.num * b.den + b.num * a.den, a.den * b.den⟩
+
+/-- Multiplication of fractions (unnormalised). -/
+def mul (a b : Frac) : Frac :=
+  ⟨a.num * b.num, a.den * b.den⟩
+
+/-- Truncated subtraction: correct when `a ≥ b`, junk (`⟨0, _⟩`)
+    otherwise. Only ever used through `absDiff`. -/
+def sub (a b : Frac) : Frac :=
+  ⟨a.num * b.den - b.num * a.den, a.den * b.den⟩
+
+/-- `|a − b|`, by subtracting in the right order. -/
+def absDiff (a b : Frac) : Frac :=
+  if a.num * b.den ≤ b.num * a.den then sub b a else sub a b
+
+/-- `a < b` by cross-multiplication. -/
+instance : LT Frac where
+  lt a b := a.num * b.den < b.num * a.den
+
+end Frac
+
+/-! ### Part 2 — Finite distributions (the `PMF` pattern, without Mathlib) -/
+
+/-- A finite distribution over `α`: an explicit list of
+    `(outcome, weight)` pairs, in the style of Mathlib's `PMF` as used
+    by cryptolib — but with no Mathlib, so the "distribution" is just
+    this list, and `pure` / `bind` below are its monad operations.
+    Weights are intended to sum to 1 (as they do for every distribution
+    the games below construct: `pure`, `uniformBit`, and `bind` of
+    weight-1 distributions), but that invariant is not enforced or
+    proved here — it is part of what a real proof would need. -/
+abbrev Dist (α : Type) : Type := List (α × Frac)
+
+namespace Dist
+
+/-- The point mass at `a`. -/
+def pure (a : α) : Dist α := [(a, Frac.one)]
+
+/-- Sequential composition: run `d`, then `f` on the outcome, multiplying
+    weights. This is the `bind` of cryptolib's PMF do-notation. -/
+def bind (d : Dist α) (f : α → Dist β) : Dist β :=
+  List.bind d fun (a, w) => List.map (fun (b, w') => (b, Frac.mul w w')) (f a)
+
+/-- The uniform distribution on a bit. -/
+def uniformBit : Dist Bool := [(false, Frac.half), (true, Frac.half)]
+
+/-- The probability (total weight) of the event `p` under `d`: the sum of
+    the weights of the outcomes satisfying `p`. -/
+def prob (d : Dist α) (p : α → Bool) : Frac :=
+  (List.filter (fun (a, _) => p a) d).foldr (fun (_, w) acc => Frac.add w acc) Frac.zero
+
+end Dist
+
+/-- The monad instance that makes `do`-notation work for `Dist`, so the
+    games below read like cryptolib's PMF do-blocks. Only `pure`/`bind`
+    are given; the other operations take their defaults. (No monad *laws*
+    are proved — again, definitions only.) -/
+instance : Monad Dist where
+  pure := Dist.pure
+  bind := Dist.bind
+
+/-! ### Part 3 — Negligibility and computational indistinguishability -/
+
+/-- A function `f : ℕ → Frac` is *negligible* if it is eventually smaller
+    than every inverse polynomial: for every `c` there is an `N` such that
+    `f n < 1 / n^c` for all `n ≥ N`. This is the textbook definition
+    (cryptolib's `negligible.lean` proves the basic closure lemmas for
+    its own version of it); `⟨1, n ^ c⟩` is the fraction `1 / n^c`. -/
+def Negligible (f : Nat → Frac) : Prop :=
+  ∀ c : Nat, ∃ N : Nat, ∀ n : Nat, N ≤ n → f n < ⟨1, n ^ c⟩
+
+/-- Two families of distributions over `Bool` are *computationally
+    indistinguishable* (`{X_n} ≈ {Y_n}` in the paper, §5.1) if no
+    distinguisher can tell them apart except negligibly often: for every
+    distinguisher `D` (a probabilistic program from a sample to a bit),
+    the function `n ↦ |Pr[D(x) = 1 | x ← X_n] − Pr[D(y) = 1 | y ← Y_n]|`
+    is negligible. Note the abstraction flagged in the header: the paper
+    quantifies over non-uniform *ppt* distinguishers; here, since
+    polynomial time is not modelled, the quantifier ranges over *all*
+    distinguishers in the model. -/
+def CompIndist (X Y : Nat → Dist Bool) : Prop :=
+  ∀ D : Bool → Dist Bool,
+    Negligible fun n => Frac.absDiff
+      (Dist.prob (Dist.bind (X n) D) (fun b => b))
+      (Dist.prob (Dist.bind (Y n) D) (fun b => b))
+
+/-! ### Part 4 — The cryptosystem and the Clio model (the game's parameters) -/
+
+variable {Msg Cipher Signature PubKey PrivKey : Type}
+variable [DecidableEq Msg]
+
+/-- A cryptosystem `Π = (Gen, Enc, Dec, Sign, Verify)` (paper §5: the
+    tuple is `(Gen, Enc, Dec, Sign, Verify)`; `Gen` generates one key
+    pair here, while the keystore generator `Gen(p̃, 1^n)` of the CTA
+    game lives in `ClioModel` below and calls this `gen` once per
+    principal). `len` is the message-length function the CPA game's
+    equal-length condition needs; the paper writes it `|m|`. -/
+structure Cryptosystem (Msg Cipher Signature PubKey PrivKey : Type) where
+  gen : Nat → Dist (PubKey × PrivKey)
+  enc : PubKey → Msg → Dist Cipher
+  dec : PrivKey → Cipher → Msg
+  sign : PrivKey → Msg → Dist Signature
+  verify : PubKey → Msg → Signature → Bool
+  len : Msg → Nat
+
+variable {cs : Cryptosystem Msg Cipher Signature PubKey PrivKey}
+
+/-- Everything the games need from the Clio language and store,
+    packaged as one structure parameterised by the cryptosystem Π —
+    the paper's footnote 9 made explicit: the games and the semantics
+    are parameterised on Π, and Π is used implicitly to generate keys,
+    encrypt, decrypt, sign and verify. The fields are the paper's
+    operations with their computational content abstracted:
+    * `genKeystore p̃ n` is `Gen(p̃, 1^n)` (§5.1): a fresh keystore with
+      private keys for each principal in `p̃`, built with Π's `gen`.
+    * `combine` is the keystore union `P0 ⊎ P′`.
+    * `pub` is `pub(P)`: all public keys of a keystore.
+    * `authorityOf` is `authorityOf(P0)`: the store level ℓ.
+    * `startLabel` is `Start(P)`: the starting current label.
+    * `lowEquiv` is confidentiality-only low equivalence `=Cℓ`
+      (App. A.5): two labeled values that may differ only on secrets,
+      relative to the store level `ℓ` — the paper's `=Cℓ` is
+      ℓ-parameterized, so the field takes `ℓ` as its first argument.
+    * `applyTerm` is application `(t v)`.
+    * `step` is the step metafunction `step^ℓ_P` (§4.2, Fig. 7): run
+      the term for `j` low steps under store level `ℓ`, with the
+      adversary's strategy `S` driving the store. It returns a
+      distribution over *distributions* over interaction traces —
+      exactly as the paper's step returns `⟨c, ℛ, V′⟩` and the game
+      then samples `R ← ℛ`. The configuration's clearance `Clr(P)` is
+      not tracked (see header). The concrete interaction datatype
+      (Fig. 5) is abstracted to the opaque type `Trace`.
+    * `freshHighValue` abbreviates the §5.2 win check for principal
+      `p`: `Values_P(R′)` contains a valid labeled bitstring
+      `⟨b : l1⟩` with `I(l1) ⊑I p` that is not in `Values_P(R)`.
+      (`Values_P` extracts the set of valid — correctly deserialisable
+      — labeled bitstrings from a trace, using the keystore's category
+      keys.) -/
+structure ClioModel (Msg Cipher Signature PubKey PrivKey : Type)
+    (cs : Cryptosystem Msg Cipher Signature PubKey PrivKey) where
+  Label : Type
+  Term : Type
+  LabeledValue : Type
+  Strategy : Type
+  Trace : Type
+  Keystore : Type
+  genKeystore : List String → Nat → Dist Keystore
+  combine : Keystore → Keystore → Keystore
+  pub : Keystore → List PubKey
+  authorityOf : Keystore → Label
+  startLabel : Keystore → Label
+  lowEquiv : Label → LabeledValue → LabeledValue → Prop
+  applyTerm : Term → LabeledValue → Term
+  step : Keystore → Label → Label → Term → Strategy → Nat → Dist (Dist Trace)
+  freshHighValue : Keystore → String → Trace → Trace → Bool
+
+/-! ### Part 5 — The CTA game (Definition 5.2) -/
+
+/-- One adversary choice in the CTA game: the program `t`, the two
+    low-equivalent inputs `v0`, `v1`, the store strategy `S`, and the
+    guess continuation `A2`, which maps the observed interaction trace
+    to a distribution over the guessed bit. (Paper §5.1: the adversary
+    "returns three well-typed Clio terms: a function `t`, and two program
+    inputs to the function `v0` and `v1` ... It also returns a strategy
+    `S` that models the behavior of the adversary on the store while the
+    computation is running" — and the continuation `A2` that guesses
+    from the trace `R_b`.) -/
+abbrev CTAChoice {cs : Cryptosystem Msg Cipher Signature PubKey PrivKey} (M : ClioModel Msg Cipher Signature PubKey PrivKey cs) :=
+  M.Term × M.LabeledValue × M.LabeledValue × M.Strategy × (M.Trace → Dist Bool)
+
+/-- The statable part of the paper's side conditions on the adversary's
+    choice: `v0 =Cℓ v1` (Def. 5.2). The typing conditions
+    (`⊢ t : Labeled τ → LIO τ′`, `⊢ v0, v1 : Labeled τ`) are judgments
+    of the full LIO term language and are not modelled here; the store
+    level condition `ℓ = authorityOf(P0)` is not a check on the choice
+    at all — it is how the game *sets* ℓ, in `ctaExperiment` below. -/
+def CTAChoice.valid {cs : Cryptosystem Msg Cipher Signature PubKey PrivKey} (M : ClioModel Msg Cipher Signature PubKey PrivKey cs) (ell : M.Label) (c : CTAChoice M) : Prop :=
+  M.lowEquiv ell c.2.1 c.2.2.1
+
+/-- A CTA adversary: given all public keys of the (combined) keystore,
+    it returns a distribution over choices. The adversary is a
+    probabilistic program in the model; polynomial time is not modelled
+    (see header). -/
+abbrev CTAAdversary {cs : Cryptosystem Msg Cipher Signature PubKey PrivKey} (M : ClioModel Msg Cipher Signature PubKey PrivKey cs) :=
+  List PubKey → Dist (CTAChoice M)
+
+/-- The CTA experiment `IND_b(P, A, p̃, j, n)` (Definition 5.2), as a
+    distribution over the adversary's guessed bit. The phases, in the
+    paper's order: fresh keys for the protected principals; the combined
+    keystore; the adversary's choice from the public keys; the run of
+    `(t v_b)` for `j` low steps under the store level
+    `ℓ = authorityOf(P0)` with strategy `S`; sampling the interaction
+    trace `R` from the resulting distribution `ℛ`; the guess `A2(R)`.
+    Note that the adversary's choice is *not* checked for validity
+    inside the experiment — the validity side condition lives in
+    `CTA_secure`, where the quantifier over adversaries is restricted
+    to those whose every possible choice is low-equivalent, exactly as
+    Def. 5.2 restricts the adversary's return. -/
+def ctaExperiment {cs : Cryptosystem Msg Cipher Signature PubKey PrivKey} (M : ClioModel Msg Cipher Signature PubKey PrivKey cs) (P0 : M.Keystore)
+    (A : CTAAdversary M) (ps : List String) (j n : Nat) (b : Bool) : Dist Bool := do
+  let P' ← M.genKeystore ps n
+  let P := M.combine P0 P'
+  let (t, v0, v1, S, A2) ← A (M.pub P)
+  let Rdist ← M.step P (M.startLabel P) (M.authorityOf P0)
+    (M.applyTerm t (if b then v1 else v0)) S j
+  let R ← Rdist
+  A2 R
+
+/-- The CTA advantage of `A` at security parameter `n`:
+    `|Pr[IND_0 = 1] − Pr[IND_1 = 1]|`. -/
+def ctaAdvantage {cs : Cryptosystem Msg Cipher Signature PubKey PrivKey} (M : ClioModel Msg Cipher Signature PubKey PrivKey cs) (P0 : M.Keystore)
+    (A : CTAAdversary M) (ps : List String) (j : Nat) (n : Nat) : Frac :=
+  Frac.absDiff
+    (Dist.prob (ctaExperiment M P0 A ps j n false) (fun b => b))
+    (Dist.prob (ctaExperiment M P0 A ps j n true) (fun b => b))
+
+/-- CTA security (Definition 5.2): for all adversaries `A`, keystores
+    `P0`, protected principals `p̃` and step counts `j`, if every choice
+    `A` can return is low-equivalent, then the two experiments are
+    computationally indistinguishable:
+    `{IND_0(P, A, p̃, j, n)}_n ≈ {IND_1(P, A, p̃, j, n)}_n`.
+    This is a `def`, not a theorem: it *states* the security property.
+    (Stated here via `CompIndist`, the paper's `≈`; the equivalent
+    advantage formulation is `ctaAdvantage`, whose negligibility is the
+    same statement in the usual `|Pr[win] − 1/2|` form up to the
+    standard factor of 2.) -/
+def CTA_secure {cs : Cryptosystem Msg Cipher Signature PubKey PrivKey} (M : ClioModel Msg Cipher Signature PubKey PrivKey cs) : Prop :=
+  ∀ (A : CTAAdversary M) (P0 : M.Keystore) (ps : List String) (j : Nat),
+    (∀ (pubs : List PubKey) (c : CTAChoice M),
+      c ∈ (A pubs).map Prod.fst → CTAChoice.valid M (M.authorityOf P0) c) →
+    CompIndist (fun n => ctaExperiment M P0 A ps j n false)
+      (fun n => ctaExperiment M P0 A ps j n true)
+
+/-! ### Part 6 — The CPA game (Definition 5.1), the reduction target -/
+
+/-- A CPA adversary: given the public key, it returns a distribution over
+    two messages and a guess continuation that maps the challenge
+    ciphertext to a distribution over the guessed bit. -/
+abbrev CPAAdversary (Msg Cipher PubKey : Type) :=
+  PubKey → Dist (Msg × Msg × (Cipher → Dist Bool))
+
+/-- The CPA experiment `IND_b(A, n)` (Definition 5.1): generate a key
+    pair, let the adversary choose two messages, encrypt one of them
+    under the hidden bit `b`, and let the continuation guess. -/
+def cpaExperiment (cs : Cryptosystem Msg Cipher Signature PubKey PrivKey) (A : CPAAdversary Msg Cipher PubKey) (n : Nat) (b : Bool) :
+    Dist Bool := do
+  let (pk, _sk) ← cs.gen n
+  let (m0, m1, A2) ← A pk
+  let c ← cs.enc pk (if b then m1 else m0)
+  A2 c
+
+/-- The CPA advantage of `A` at security parameter `n`:
+    `|Pr[IND_0 = 1] − Pr[IND_1 = 1]|`. -/
+def cpaAdvantage (cs : Cryptosystem Msg Cipher Signature PubKey PrivKey) (A : CPAAdversary Msg Cipher PubKey) (n : Nat) : Frac :=
+  Frac.absDiff
+    (Dist.prob (cpaExperiment cs A n false) (fun b => b))
+    (Dist.prob (cpaExperiment cs A n true) (fun b => b))
+
+/-- CPA security (Definition 5.1): for all adversaries `A`, if every
+    pair of messages `A` can return has equal length, then the two
+    experiments are computationally indistinguishable:
+    `{IND_0(A, n)}_n ≈ {IND_1(A, n)}_n`. A `def`, not a theorem. -/
+def CPA_secure (cs : Cryptosystem Msg Cipher Signature PubKey PrivKey) : Prop :=
+  ∀ A : CPAAdversary Msg Cipher PubKey,
+    (∀ (pk : PubKey) (m0 m1 : Msg) (A2 : Cipher → Dist Bool),
+      (m0, m1, A2) ∈ (A pk).map Prod.fst → cs.len m0 = cs.len m1) →
+    CompIndist (fun n => cpaExperiment cs A n false)
+      (fun n => cpaExperiment cs A n true)
+
+/-! ### Part 7 — The EUF-CMA game (signature security), the other reduction target -/
+
+/-- An EUF-CMA adversary: given a *signing oracle* (a probabilistic
+    program that signs any message of the adversary's choice with the
+    secret key), it returns a distribution over a forgery attempt — a
+    message, a signature, and the list of messages it asked the oracle
+    to sign. The adaptivity (the choice of each query may depend on
+    previous signatures) is inside the adversary function itself: it
+    receives the oracle as an argument and may call it as it likes
+    while computing its answer. -/
+abbrev EUFAdversary (Msg Signature : Type) :=
+  (Msg → Dist Signature) → Dist (Msg × Signature × List Msg)
+
+/-- The EUF-CMA experiment: generate a key pair, run the adversary with
+    the signing oracle, and output `true` iff the adversary's signature
+    verifies *and* the message was never queried to the oracle. -/
+def eufExperiment (cs : Cryptosystem Msg Cipher Signature PubKey PrivKey) (A : EUFAdversary Msg Signature) (n : Nat) : Dist Bool := do
+  let (pk, sk) ← cs.gen n
+  let (m, σ, queried) ← A (cs.sign sk)
+  pure (cs.verify pk m σ && decide (m ∉ queried))
+
+/-- EUF-CMA security (paper §5.2, informally: "a digital signature
+    scheme is secure against existential forgery if no adversary can
+    succeed in forging the signature of one message ... under a
+    chosen-message attack ... the adversary is allowed to ask the signer
+    to sign a number of messages of the adversary's choice"): for all
+    adversaries `A`, the probability that the experiment outputs `true`
+    is negligible in `n`. A `def`, not a theorem. The paper does not give
+    a fully formal EUF-CMA game definition, so this is the standard
+    textbook game in the paper's notation, not a transcription. -/
+def EUF_CMA_secure (cs : Cryptosystem Msg Cipher Signature PubKey PrivKey) : Prop :=
+  ∀ A : EUFAdversary Msg Signature,
+    Negligible fun n => Dist.prob (eufExperiment cs A n) (fun b => b)
+
+/-! ### Part 8 — The leveraged-forgery game (Theorem 5.4) -/
+
+/-- A leveraged-forgery adversary: given all public keys, it returns a
+    distribution over a first-phase term `t`, a strategy `S`, and a
+    second-phase continuation `A2` that maps the first run's trace to a
+    distribution over a new term `t′` and strategy `S′`. (Paper §5.2:
+    "an adversary chooses a term `t` and strategy `S` that will be run
+    with high integrity ... With that information, the adversary
+    constructs a new term `t′` and new strategy `S′` that will be run
+    with low integrity.") -/
+abbrev LFAdversary {cs : Cryptosystem Msg Cipher Signature PubKey PrivKey} (M : ClioModel Msg Cipher Signature PubKey PrivKey cs) :=
+  List PubKey → Dist (M.Term × M.Strategy × (M.Trace → Dist (M.Term × M.Strategy)))
+
+/-- The leveraged-forgery experiment (§5.2): fresh keys for the principal
+    `p` whose authority is at stake; the adversary's first phase; the
+    *high* run of `t` starting from `Start(P)` (note: the run is under
+    the combined keystore `P` — the paper's `step^ℓ_P` — with the
+    starting label `Start(P)`); the adversary's second phase from the
+    observed trace `R`; the *low* run of `t′` starting from `Start(P0)`
+    (again under keystore `P`, per the paper's `step^ℓ_P`, with the
+    starting label `Start(P0)`); output `true` iff the low run's trace
+    `R′` contains a fresh high-integrity value relative to `R`
+    (`freshHighValue`, which abbreviates the `Values_P` check — see
+    `ClioModel`). -/
+def leveragedForgeryExperiment {cs : Cryptosystem Msg Cipher Signature PubKey PrivKey} (M : ClioModel Msg Cipher Signature PubKey PrivKey cs)
+    (P0 : M.Keystore) (A : LFAdversary M) (p : String) (j j' n : Nat) : Dist Bool := do
+  let P' ← M.genKeystore [p] n
+  let P := M.combine P0 P'
+  let (t, S, A2) ← A (M.pub P)
+  let Rdist ← M.step P (M.startLabel P) (M.authorityOf P0) t S j
+  let R ← Rdist
+  let (t', S') ← A2 R
+  let R'dist ← M.step P (M.startLabel P0) (M.authorityOf P0) t' S' j'
+  let R' ← R'dist
+  pure (M.freshHighValue P p R R')
+
+/-- Leveraged-forgery security: for all adversaries, keystores,
+    principals and step counts, the probability that the experiment
+    outputs `true` is negligible. A `def`, not a theorem. (The label
+    `l1` in the paper's statement — the win is about a value whose label
+    `l1` satisfies `I(l1) ⊑I p` — is inside `freshHighValue` here.) -/
+def LF_secure {cs : Cryptosystem Msg Cipher Signature PubKey PrivKey} (M : ClioModel Msg Cipher Signature PubKey PrivKey cs) : Prop :=
+  ∀ (A : LFAdversary M) (P0 : M.Keystore) (p : String) (j j' : Nat),
+    Negligible fun n => Dist.prob (leveragedForgeryExperiment M P0 A p j j' n) (fun b => b)
+
+/-- Theorem 5.4 (Leveraged Forgery), STATED, NOT PROVED: if Π is secure
+    against existential forgery under chosen-message attack, then the
+    leveraged-forgery game is secure. The paper's proof is in two parts
+    — the label of a stored value is no more trustworthy than the current
+    label, and the current label never becomes more trustworthy than the
+    starting label (the second part is `starting_label_floor` in
+    `Clio.lean`). -/
+def leveragedForgeryTheorem {cs : Cryptosystem Msg Cipher Signature PubKey PrivKey} (M : ClioModel Msg Cipher Signature PubKey PrivKey cs) : Prop :=
+  EUF_CMA_secure cs → LF_secure M
+
+/-! ### Part 9 — Theorem 5.3 (CTA Security), stated, not proved -/
+
+/-- Theorem 5.3 (CTA Security), STATED, NOT PROVED: if Π is CPA Secure,
+    then Clio using Π is CTA Secure. This is the whole content of the
+    chapter's main theorem, as a `Prop`-valued definition — there is no
+    proof here, and the three-step argument outlined in the header
+    (the ≍ relation, low-equivalence preservation, step-metafunction
+    indistinguishability) is what a proof would have to build. -/
+def ctaSecurityTheorem {cs : Cryptosystem Msg Cipher Signature PubKey PrivKey} (M : ClioModel Msg Cipher Signature PubKey PrivKey cs) : Prop :=
+  CPA_secure cs → CTA_secure M
+
+/-! ### Part 10 — Toy instances: the definitions are not vacuous -/
+
+/-- A toy cryptosystem (identity encryption, trivial signatures) showing
+    `Cryptosystem` is inhabited. It is deliberately *not* secure — it is
+    only a witness that the structures can be instantiated. -/
+def toyCryptosystem : Cryptosystem String String String String String where
+  gen := fun _ => Dist.pure ("pk", "sk")
+  enc := fun _ m => Dist.pure m
+  dec := fun _ c => c
+  sign := fun _ m => Dist.pure m
+  verify := fun _ _ _ => true
+  len := String.length
+
+/-- A toy model over the toy cryptosystem: unit labels, terms, values,
+    strategies and keystores, traces as lists of strings, and a step
+    function that returns the empty trace. Again only a witness that
+    `ClioModel` is inhabited. -/
+def toyModel : ClioModel String String String String String toyCryptosystem where
+  Label := Unit
+  Term := Unit
+  LabeledValue := Unit
+  Strategy := Unit
+  Trace := List String
+  Keystore := Unit
+  genKeystore := fun _ _ => Dist.pure ()
+  combine := fun _ _ => ()
+  pub := fun _ => []
+  authorityOf := fun _ => ()
+  startLabel := fun _ => ()
+  lowEquiv := fun _ _ _ => True
+  applyTerm := fun _ _ => ()
+  step := fun _ _ _ _ _ _ => Dist.pure (Dist.pure [])
+  freshHighValue := fun _ _ _ _ => false
+
+#check @ctaExperiment
+#check @CTA_secure
+#check @ctaSecurityTheorem
+#check @CPA_secure
+#check @EUF_CMA_secure
+#check @leveragedForgeryTheorem
+#check @toyModel
+
+/-! ### Part 11 — Feasibility audit: the theorems as stated are FALSE
+
+  This part is the audit, not a proof attempt. Its conclusion, proved
+  below with no `sorry` and no extra assumptions, is that the two
+  statements as defined in this file are FALSE — so there is no proof
+  of them to find in this framework, and the work stops here rather
+  than forcing one.
+
+  The precise findings (see also the README's "Proof status" section):
+
+  (1) The implication is false. `ctaSecurityTheorem_false` and
+  `leveragedForgeryTheorem_false` exhibit a cryptosystem and a model
+  over it with `CPA_secure` / `EUF_CMA_secure` holding and `CTA_secure`
+  / `LF_secure` failing. The cryptosystem is `emptyCryptosystem`: it
+  never generates keys, so the CPA and EUF-CMA experiments are the
+  empty distribution, their advantages are the zero weight, and
+  security holds — vacuously. The model is `hostileModel`: its `step`
+  returns the applied term itself as the interaction trace, its
+  `lowEquiv` is trivially true, and its `freshHighValue` is always
+  true — so the leaking adversary guesses the hidden bit perfectly
+  and the forging adversary always "forges", both with advantage the
+  constant weight `1` (`not_cta_secure_hostile`,
+  `not_lf_secure_hostile`).
+
+  (2) Why the structural-reduction intuition fails. The paper's proof
+  works because `step` is the real LIO/store semantics: traces contain
+  only serialized, encrypted and signed bitstrings, low equivalence is
+  preserved by stepping, and the ≍ relation (Step 1) plus the
+  step-metafunction indistinguishability (Step 3) are facts about that
+  semantics. In this sketch `ClioModel.step` is an arbitrary function
+  with no connection to `cs` at all — it need not encrypt, sign, or
+  preserve anything. The model is too thin to carry the reduction: the
+  theorem's content was abstracted away together with the semantics.
+  No proof can exist until the model says what `step` does.
+
+  (3) Representation bug: `CompIndist` is not reflexive. `Frac`
+  admits junk weights with `den = 0`, and `⟨0, 0⟩` is `<` nothing
+  (`0 * _ < _ * 0` is `0 < 0`), so a distribution can fail to be
+  indistinguishable from itself (`compIndist_not_refl`). Consequence:
+  `CPA_secure` is unsatisfiable for every scheme with non-empty key
+  generation — proved for the constant scheme (`not_cpa_secure_const`),
+  the one scheme that *should* be CPA secure, since its ciphertext
+  carries no information at all. A junk-weight adversary makes the
+  advantage the junk weight `⟨0, 0⟩`, which is negligible for no `c`.
+  So the hypothesis of Theorem 5.3 is unsatisfiable for
+  non-degenerate schemes even before the model-thinness issue.
+
+  (4) The two obstructions are independent. Fixing the fractions
+  (require `den ≠ 0`) would make constant encryption CPA secure, but
+  the leaking model would still refute the implication. Conversely,
+  constraining the model would not fix the fractions. Both have to
+  change.
+
+  (5) The all-adversaries quantification is load-bearing. Even with
+  (3) and (2) fixed, `CPA_secure` as defined here — quantifying over
+  *all* adversaries, since ppt is not modelled — is satisfiable only
+  by degenerate schemes: an unbounded adversary can brute-force keys
+  (`Dist` is a finite list, so `gen` has finite support) and decrypt.
+  The paper's ppt restriction is not incidental. Note also that
+  `Cryptosystem` has no correctness field (no `dec ∘ enc = id`), so
+  "a correct scheme" is not even expressible in the sketch.
+
+  What would have to change (all three, explicitly):
+  (a) Fix the probability representation — well-formed fractions
+  (`den ≠ 0`) or a real rational type, a total-weight-1 invariant
+  on distributions, and the `Dist` monad/probability lemmas (or
+  adopt Mathlib's `PMF`).
+  (b) Constrain the model — add assumption fields to `ClioModel`
+  linking `step` to `cs`: traces built only from `enc`/`sign`
+  outputs, low-equivalence preservation by `step`, the floor
+  invariant connecting `Clio.lean`'s label-level steps — i.e. the
+  content of Steps 1–3 as hypotheses. But note: assuming the key
+  lemmas makes the theorem nearly tautological; the real work is
+  proving those lemmas for the actual semantics, which needs the
+  full LIO term language (App. A.5 low equivalence, Lemma B.6) and
+  a real probability library.
+  (c) Model ppt — a model of computation with a polynomial-time
+  class — so the adversary quantifier matches the paper's; without
+  it, any repaired implication is vacuous for real schemes.
+
+  What this does NOT say: the paper's Theorems 5.3 and 5.4 are not
+  impugned. They are about the real Clio semantics, where `step` is
+  the actual LIO/store semantics. What is false is this sketch's
+  formal statement of them, because the sketch abstracts away exactly
+  the content their proofs use. The deterministic core proved in
+  `Clio.lean` is unaffected. -/
+
+/-- The zero weight is negligible (helper). -/
+theorem negligible_zero : Negligible fun _ : Nat => (⟨0, 1⟩ : Frac) := by
+  intro c
+  exact ⟨0, fun n _ => by show (0 : Nat) * n ^ c < 1 * 1; simp⟩
+
+/-- The constant weight `1` is not negligible. -/
+theorem not_negligible_one : ¬ Negligible fun _ : Nat => (⟨1, 1⟩ : Frac) := by
+  intro h
+  obtain ⟨N, hN⟩ := h 0
+  have h' := hN (N + 1) (Nat.le_succ N)
+  change (1 : Nat) * (N + 1) ^ 0 < 1 * 1 at h'
+  simp at h'
+
+/-- The junk weight `⟨0, 0⟩` is not negligible either — it is not `<` anything. -/
+theorem not_negligible_zero_zero : ¬ Negligible fun _ : Nat => (⟨0, 0⟩ : Frac) := by
+  intro h
+  obtain ⟨N, hN⟩ := h 0
+  have h' := hN (N + 1) (Nat.le_succ N)
+  change (0 : Nat) * (N + 1) ^ 0 < 1 * 0 at h'
+  simp at h'
+
+/-- A cryptosystem that never generates keys. -/
+def emptyCryptosystem : Cryptosystem Bool Unit Unit Unit Unit where
+  gen := fun _ => []
+  enc := fun _ _ => Dist.pure ()
+  dec := fun _ _ => false
+  sign := fun _ _ => Dist.pure ()
+  verify := fun _ _ _ => true
+  len := fun _ => 0
+
+/-- A constant cryptosystem: every message encrypts to the same ciphertext.
+    This is the one scheme that *should* be CPA secure (the ciphertext
+    carries no information at all) — see `not_cpa_secure_const` below. -/
+def constCryptosystem : Cryptosystem Bool Unit Unit Unit Unit where
+  gen := fun _ => Dist.pure ((), ())
+  enc := fun _ _ => Dist.pure ()
+  dec := fun _ _ => false
+  sign := fun _ _ => Dist.pure ()
+  verify := fun _ _ _ => true
+  len := fun _ => 0
+
+/-- A hostile model: the step function leaks the (applied) term as the
+    trace, low equivalence is trivial, and every low run "forges". -/
+def hostileModel : ClioModel Bool Unit Unit Unit Unit emptyCryptosystem where
+  Label := Unit
+  Term := Bool
+  LabeledValue := Bool
+  Strategy := Unit
+  Trace := Bool
+  Keystore := Unit
+  genKeystore := fun _ _ => Dist.pure ()
+  combine := fun _ _ => ()
+  pub := fun _ => []
+  authorityOf := fun _ => ()
+  startLabel := fun _ => ()
+  lowEquiv := fun _ _ _ => True
+  applyTerm := fun _ v => v
+  step := fun _ _ _ t _ _ => Dist.pure (Dist.pure t)
+  freshHighValue := fun _ _ _ _ => true
+
+/-- With no keys ever generated, the CPA experiment is empty, so the
+    advantage is the zero weight and CPA security holds — vacuously. -/
+theorem cpa_secure_empty : CPA_secure emptyCryptosystem := by
+  intro A _ _
+  show Negligible fun _ : Nat => (⟨0, 1⟩ : Frac)
+  exact negligible_zero
+
+/-- Same for EUF-CMA. -/
+theorem euf_cma_secure_empty : EUF_CMA_secure emptyCryptosystem := by
+  intro _
+  show Negligible fun _ : Nat => (⟨0, 1⟩ : Frac)
+  exact negligible_zero
+
+/-- The leaking CTA adversary: term ignored, `v0 = false`, `v1 = true`,
+    guess = the trace itself. -/
+def leakAdversary : CTAAdversary hostileModel :=
+  fun _ => Dist.pure (false, false, true, (), fun tr => Dist.pure tr)
+
+/-- The leaking adversary's only choice is low-equivalent (trivially). -/
+theorem leakAdversary_valid (pubs : List Unit) (c : CTAChoice hostileModel) :
+    c ∈ (leakAdversary pubs).map Prod.fst → CTAChoice.valid hostileModel () c := by
+  intro hc
+  have h1 : (leakAdversary pubs).map Prod.fst =
+      [(false, false, true, (), fun tr => Dist.pure tr)] := rfl
+  rw [h1] at hc
+  rw [List.mem_singleton.mp hc]
+  trivial
+
+/-- The hostile model is not CTA secure: the leaking adversary guesses
+    perfectly, so the advantage is the constant weight `1`. -/
+theorem not_cta_secure_hostile : ¬ CTA_secure hostileModel := by
+  intro h
+  have hci := h leakAdversary () [] 0 leakAdversary_valid
+  have hneg := hci (fun b => Dist.pure b)
+  obtain ⟨N, hN⟩ := hneg 0
+  have h' := hN (N + 1) (Nat.le_succ N)
+  change (⟨1, 1⟩ : Frac) < ⟨1, (N + 1) ^ 0⟩ at h'
+  change (1 : Nat) * (N + 1) ^ 0 < 1 * 1 at h'
+  simp at h'
+
+/-- The forging LF adversary. -/
+def forgeAdversary : LFAdversary hostileModel :=
+  fun _ => Dist.pure (false, (), fun _ => Dist.pure (false, ()))
+
+/-- The hostile model is not leveraged-forgery secure either: every low
+    run "forges", so the winning probability is the constant weight `1`. -/
+theorem not_lf_secure_hostile : ¬ LF_secure hostileModel := by
+  intro h
+  have hneg := h forgeAdversary () "p" 0 0
+  obtain ⟨N, hN⟩ := hneg 0
+  have h' := hN (N + 1) (Nat.le_succ N)
+  change (⟨1, 1⟩ : Frac) < ⟨1, (N + 1) ^ 0⟩ at h'
+  change (1 : Nat) * (N + 1) ^ 0 < 1 * 1 at h'
+  simp at h'
+
+/-- Theorem 5.3 as stated is FALSE: there is a CPA-secure cryptosystem
+    and a model over it that is not CTA secure. -/
+theorem ctaSecurityTheorem_false :
+    ∃ (cs : Cryptosystem Bool Unit Unit Unit Unit)
+      (M : ClioModel Bool Unit Unit Unit Unit cs),
+      CPA_secure cs ∧ ¬ CTA_secure M :=
+  ⟨emptyCryptosystem, hostileModel, cpa_secure_empty, not_cta_secure_hostile⟩
+
+/-- Theorem 5.4 as stated is FALSE for the same reason. -/
+theorem leveragedForgeryTheorem_false :
+    ∃ (cs : Cryptosystem Bool Unit Unit Unit Unit)
+      (M : ClioModel Bool Unit Unit Unit Unit cs),
+      EUF_CMA_secure cs ∧ ¬ LF_secure M :=
+  ⟨emptyCryptosystem, hostileModel, euf_cma_secure_empty, not_lf_secure_hostile⟩
+
+/-- `CompIndist` is not even reflexive: the junk weight `⟨1, 0⟩` makes
+    a distribution indistinguishable from *itself* fail. -/
+theorem compIndist_not_refl :
+    ∃ X : Nat → Dist Bool, ¬ CompIndist X X := by
+  refine ⟨fun _ => [(true, (⟨1, 0⟩ : Frac))], ?_⟩
+  intro h
+  have hneg := h (fun b => Dist.pure b)
+  obtain ⟨N, hN⟩ := hneg 0
+  have h' := hN (N + 1) (Nat.le_succ N)
+  change (⟨0, 0⟩ : Frac) < ⟨1, (N + 1) ^ 0⟩ at h'
+  change (0 : Nat) * (N + 1) ^ 0 < 1 * 0 at h'
+  simp at h'
+
+/-- A junk-weight CPA adversary: it returns one pair of equal messages
+    with weight `⟨1, 0⟩` and a continuation that always answers `true`
+    with weight `⟨1, 0⟩`. -/
+def junkAdversary : CPAAdversary Bool Unit Unit :=
+  fun _ => [((false, false, fun _ => [(true, (⟨1, 0⟩ : Frac))]), (⟨1, 0⟩ : Frac))]
+
+/-- Even the constant cryptosystem — the one scheme that should be CPA
+    secure — is not, in this framework: the junk-weight adversary makes
+    the advantage the junk weight `⟨0, 0⟩`, which is negligible for no
+    `c`. The hypothesis of Theorem 5.3 is unsatisfiable for every
+    scheme with non-empty key generation. -/
+theorem not_cpa_secure_const : ¬ CPA_secure constCryptosystem := by
+  intro h
+  have hlen : ∀ (pk : Unit) (m0 m1 : Bool) (A2 : Unit → Dist Bool),
+      (m0, m1, A2) ∈ (junkAdversary pk).map Prod.fst →
+        constCryptosystem.len m0 = constCryptosystem.len m1 := by
+    intro pk m0 m1 A2 hmem
+    have h1 : (junkAdversary pk).map Prod.fst =
+        [(false, false, fun _ => [(true, (⟨1, 0⟩ : Frac))])] := rfl
+    rw [h1] at hmem
+    have h2 := List.mem_singleton.mp hmem
+    injection h2 with hm0 hrest
+    injection hrest with hm1 _
+    rw [hm0, hm1]
+  have hci := h junkAdversary hlen
+  have hneg := hci (fun b => Dist.pure b)
+  obtain ⟨N, hN⟩ := hneg 0
+  have h' := hN (N + 1) (Nat.le_succ N)
+  change (⟨0, 0⟩ : Frac) < ⟨1, (N + 1) ^ 0⟩ at h'
+  change (0 : Nat) * (N + 1) ^ 0 < 1 * 0 at h'
+  simp at h'
+
+/-! ### Part 12 — The LIO semantics as the step function
+
+  This part replaces the oracle `ClioModel.step` with the actual LIO /
+  Clio semantics of the paper (§3, Fig. 3–7; App. A.4–A.8): a concrete
+  term language, a small-step relation with store events, the ideal
+  store semantics, serialization/deserialization, the real (probabilistic)
+  store semantics, and the `step^ℓ_P` metafunction — which is then used
+  to build a concrete `ClioModel` (`lioModel`) on which the CTA game
+  runs. This addresses the audit's first obstruction (Part 11, finding
+  (2)): `step` is no longer an arbitrary function with no connection to
+  the cryptosystem; it is the specific runtime whose no-leakage property
+  the paper proves. The other two audit obstructions are NOT fixed here
+  and are still open: the `Frac` probability representation is still
+  broken (finding (3)), and ppt is still unmodelled (finding (5)). The
+  statements `ctaSecurityTheorem` / `leveragedForgeryTheorem` quantify
+  over *all* `ClioModel`s, so they remain false as stated — what this
+  part provides is the concrete model on which a *restated* theorem
+  (for `lioModel`) could be pursued. See the README's "Proof status"
+  section for the updated assessment.
+
+  Sources: paper §3 (Fig. 3 LIO rules, Fig. 4 store/fetch, Fig. 5
+  adversary interactions and low steps), §4.1 (category keys, layered
+  encryption, concatenated signatures, serialization), §4.2 / Fig. 6–7
+  (real store semantics, low-step relation, the `step^ℓ_P`
+  metafunction), App. A.4 (remaining LIO rules, evaluation contexts),
+  A.5 (low equivalence), A.6 (ideal Clio semantics), A.7
+  (serialization), A.8 (real Clio semantics, keystore functions).
+  The original LIO paper (Stefan et al., "Flexible Dynamic Information
+  Flow Control", ESORICS 2011) is the background for the term language;
+  Clio's presentation is followed where it differs.
+
+  File-layout note: this file is self-contained (no imports, no Lakefile;
+  checked by plain `lean CTAGame.lean`), so it cannot import the label
+  machinery of `Clio.lean`. The small subset of `Clio.lean` Parts 1–3
+  that the semantics needs (CNF formulas, semantic implication, DC
+  labels, keystore functions) is therefore restated here, with the same
+  statements and proofs, in §12.1. Keep the two in sync; a future Lake
+  refactor should unify them into one imported module. The bridge:
+  §12.1's `Label`/`labelLe`/`labelJoin`/`maxFormula`/`startLabel`/
+  `clearanceLabel`/`authorityLabel` are the same definitions as
+  `Clio.lean`'s, and the label-level `Step` of `Clio.lean` Part 4 is
+  the label projection of the term-level `LIOStep` of §12.3 below:
+  every `LIOStep` rule's label effect is exactly one of `Clio.lean`'s
+  `Step` constructors (unlabel → join, reset → history, store/advPut
+  → stored, lowerClearance, noop), and the floor invariant proved
+  here (`lio_inv_step`) has the same shape as `Clio.lean`'s `inv_step`.
+  One deliberate difference: `Clio.lean`'s keystore stores only the
+  private key (`Option String`) per principal, while §12.1's keystore
+  stores the full key pair `(PubKey × Option PrivKey)` — the public
+  key is needed for encryption and for the game's `pub(P)`.
+
+  Sections: §12.1 concrete DC labels; §12.2 the term language and
+  evaluation contexts; §12.3 the pure step relation and the floor
+  invariant; §12.4 the ideal store layer; §12.5 serialization
+  (category keys, layered encryption/signatures, the codec);
+  §12.6 decidable implication and the low test; §12.7 the real
+  layer (`realStepFn`, low steps, `step^ℓ_P`) and the model wiring
+  (`lioModel`); §12.8 a toy instance that actually steps.
+
+  Deviations from the paper, decided while encoding (see the relevant
+  sections for details):
+  * Fetch-Valid returns the stored labeled value with its own label
+    (requiring `l ⊑ ld`); the main-text Fig. 4 extraction reads
+    `return ⟨v : ld⟩`, but App. A.6/A.8's `got τ ⟨v : l₁⟩ at vₖ`
+    events carry the stored label, so the stored label is used.
+  * The term-level label-comparison operator `l₁ ⊑ l₂` of App. A.4 is
+    omitted: with semantic implication it is not computable as stated
+    (a decidable check over the finite principal set would be needed);
+    the join/meet operators, which are computable list operations,
+    are included.
+  * Category keys (App. A.7's `create_ck`/`fetch_ck`, with lazy
+    creation and store-backed fetch) are identified with a member
+    principal's key pair from the keystore; the lazy-creation
+    machinery is abstracted away (see §12.5).
+  * The store layer is stated for cryptosystems with `Cipher = Msg`:
+    the sketch's `Cryptosystem` separates `Msg` from `Cipher`, but
+    layered encryption needs to encrypt a ciphertext again, so the
+    paper's encryption is bitstring-to-bitstring (see §12.5).
+  * A stuck configuration (no redex, or a failed premise) self-loops
+    in `realStepFn` instead of returning the empty distribution, and
+    `runUntilLow`/`stepP` carry a fuel bound of 1024 per low step —
+    the paper assumes programs always take `j` low steps and gives
+    no such bound (see §12.7).
+  * `Values_P(R)` (used by `freshHighValue`) deserializes each entry
+    with version floor 0; replay protection via the version map is
+    not tracked there (see §12.7).
+  * `CryptoCorrect` (dec ∘ enc = id, verify ∘ sign = true) is a
+    predicate, not a structure field: adding a field would break the
+    audit's `emptyCryptosystem`/`constCryptosystem` (see §12.5).
+
+  Soundness proved here: `pureStep_sound` (every pure step the
+  function takes is a `LIOStep`), `findRedex_ok` / `findRedex_plug`
+  (the redex search returns a well-formed context that really
+  decomposes the term). NOT proved: `realStepFn_sound` (each real
+  step's outcome reachable by `LIOReach`) — the case analysis over
+  the store/fetch branches is future work; the prerequisites are
+  all in place. One bug found and fixed while proving the redex
+  lemmas: the first `findRedexInner` descended into subterms but
+  never checked whether a subterm was itself a redex, so nested
+  redexes were never found — it now checks `isRedex` at each
+  descent point, pinned by `toyRealStoreNested`. -/
+
+/-! #### §12.1 — Concrete DC labels (mirrors `Clio.lean` Parts 1–3) -/
+
+/-- A principal is identified by name. -/
+abbrev Principal := String
+
+/-- A clause is a disjunction of principals. -/
+abbrev Clause := List Principal
+
+/-- A CNF formula is a conjunction of clauses. -/
+abbrev CNF := List Clause
+
+/-- A clause is true under an assignment iff some principal in it is. -/
+def evalClause (v : Principal → Bool) (cl : Clause) : Bool := cl.any v
+
+/-- A CNF formula is true iff every clause in it is. -/
+def evalCNF (v : Principal → Bool) (F : CNF) : Bool := F.all (evalClause v)
+
+/-- Semantic implication: every assignment making `F` true makes `G` true. -/
+def imp (F G : CNF) : Prop := ∀ v, evalCNF v F = true → evalCNF v G = true
+
+/-- Conjunction of CNF formulas is list append. -/
+def cand (F G : CNF) : CNF := F ++ G
+
+/-- Disjunction of CNF formulas is the pairwise union of clauses. -/
+def cor (F G : CNF) : CNF := F.bind fun cl => G.map fun dl => cl ++ dl
+
+/-- ⊤ as a CNF formula: the empty conjunction. -/
+def ctop : CNF := []
+
+/-- ⊥ as a CNF formula: the single empty clause. -/
+def cbot : CNF := [[]]
+
+theorem evalClause_append (v : Principal → Bool) (cl dl : Clause) :
+    evalClause v (cl ++ dl) = (evalClause v cl || evalClause v dl) := by
+  unfold evalClause
+  induction cl with
+  | nil => simp
+  | cons a cl ih => simp [List.any_cons, ih, Bool.or_assoc]
+
+theorem evalClause_singleton (v : Principal → Bool) (p : Principal) :
+    evalClause v [p] = v p := by simp [evalClause]
+
+theorem evalCNF_cand (v : Principal → Bool) (F G : CNF) :
+    evalCNF v (cand F G) = (evalCNF v F && evalCNF v G) := by
+  unfold evalCNF cand
+  induction F with
+  | nil => simp
+  | cons cl F ih => simp [List.all_cons, ih, Bool.and_assoc]
+
+theorem evalCNF_top (v : Principal → Bool) : evalCNF v ctop = true := rfl
+
+theorem evalCNF_bot (v : Principal → Bool) : evalCNF v cbot = false := rfl
+
+theorem evalCNF_eq_true (v : Principal → Bool) (F : CNF) :
+    evalCNF v F = true ↔ ∀ cl ∈ F, evalClause v cl = true :=
+  List.all_eq_true
+
+/-- If a formula is false, some clause in it is false. -/
+theorem evalCNF_eq_false (v : Principal → Bool) (F : CNF) :
+    evalCNF v F = false → ∃ cl ∈ F, evalClause v cl = false := by
+  induction F with
+  | nil => intro h; simp [evalCNF] at h
+  | cons cl F ih =>
+      intro h
+      simp only [evalCNF, List.all_cons] at h
+      by_cases hc : evalClause v cl = true
+      · have hF : evalCNF v F = false := by
+          rw [hc] at h; simpa using h
+        obtain ⟨cl', hmem, hfalse⟩ := ih hF
+        exact ⟨cl', List.mem_cons_of_mem _ hmem, hfalse⟩
+      · have hcl : evalClause v cl = false := by
+          cases hclv : evalClause v cl with
+          | true => exact absurd hclv hc
+          | false => rfl
+        exact ⟨cl, List.mem_cons_self _ _, hcl⟩
+
+/-- A clause of the disjunction is a union of a clause from each side. -/
+theorem mem_cor {cl dl : Clause} {F G : CNF}
+    (hcl : cl ∈ F) (hdl : dl ∈ G) : cl ++ dl ∈ cor F G := by
+  unfold cor
+  rw [List.mem_bind]
+  exact ⟨cl, hcl, by rw [List.mem_map]; exact ⟨dl, hdl, rfl⟩⟩
+
+/-- If the left side of a disjunction is true, so is the disjunction. -/
+theorem evalCNF_cor_of_left (v : Principal → Bool) {F G : CNF}
+    (hF : evalCNF v F = true) : evalCNF v (cor F G) = true := by
+  rw [evalCNF_eq_true] at hF ⊢
+  intro cl hcl
+  unfold cor at hcl
+  rw [List.mem_bind] at hcl
+  obtain ⟨a, ha, hmem⟩ := hcl
+  rw [List.mem_map] at hmem
+  obtain ⟨b, -, hEq⟩ := hmem
+  rw [← hEq, evalClause_append, hF a ha]
+  simp
+
+/-- If the right side of a disjunction is true, so is the disjunction. -/
+theorem evalCNF_cor_of_right (v : Principal → Bool) {F G : CNF}
+    (hG : evalCNF v G = true) : evalCNF v (cor F G) = true := by
+  rw [evalCNF_eq_true] at hG ⊢
+  intro cl hcl
+  unfold cor at hcl
+  rw [List.mem_bind] at hcl
+  obtain ⟨a, -, hmem⟩ := hcl
+  rw [List.mem_map] at hmem
+  obtain ⟨b, hb, hEq⟩ := hmem
+  rw [← hEq, evalClause_append, hG b hb]
+  simp
+
+/-- If a disjunction is false, both sides are false. -/
+theorem evalCNF_cor_false_of (v : Principal → Bool) {F G : CNF}
+    (hF : evalCNF v F = false) (hG : evalCNF v G = false) :
+    evalCNF v (cor F G) = false := by
+  obtain ⟨a, ha, hfa⟩ := evalCNF_eq_false v F hF
+  obtain ⟨b, hb, hfb⟩ := evalCNF_eq_false v G hG
+  have hmem : a ++ b ∈ cor F G := mem_cor ha hb
+  have hfalse : evalClause v (a ++ b) = false := by
+    rw [evalClause_append, hfa, hfb]; rfl
+  by_cases h : evalCNF v (cor F G) = true
+  · rw [evalCNF_eq_true] at h
+    rw [h _ hmem] at hfalse
+    exact absurd hfalse (by simp)
+  · cases hcor : evalCNF v (cor F G) with
+    | true => exact absurd hcor h
+    | false => rfl
+
+/-- Evaluation of a disjunction is the disjunction of the evaluations. -/
+theorem evalCNF_cor (v : Principal → Bool) (F G : CNF) :
+    evalCNF v (cor F G) = (evalCNF v F || evalCNF v G) := by
+  cases hF : evalCNF v F with
+  | true =>
+      rw [evalCNF_cor_of_left v hF]; simp
+  | false =>
+      cases hG : evalCNF v G with
+      | true =>
+          rw [evalCNF_cor_of_right v hG]; simp
+      | false =>
+          rw [evalCNF_cor_false_of v hF hG]; simp
+
+theorem imp_refl (F : CNF) : imp F F := fun _ h => h
+
+theorem imp_trans {F G H : CNF} (hFG : imp F G) (hGH : imp G H) :
+    imp F H := fun v hF => hGH v (hFG v hF)
+
+theorem imp_or_left (F G : CNF) : imp F (cor F G) :=
+  fun v hF => evalCNF_cor_of_left v hF
+
+theorem imp_or_right (F G : CNF) : imp G (cor F G) :=
+  fun v hG => evalCNF_cor_of_right v hG
+
+theorem imp_and_left (F G : CNF) : imp (cand F G) F := by
+  intro v h
+  rw [evalCNF_cand, Bool.and_eq_true] at h
+  exact h.1
+
+theorem imp_and_right (F G : CNF) : imp (cand F G) G := by
+  intro v h
+  rw [evalCNF_cand, Bool.and_eq_true] at h
+  exact h.2
+
+theorem imp_cand_intro {F G H : CNF} (hFG : imp F G) (hFH : imp F H) :
+    imp F (cand G H) := by
+  intro v hF
+  rw [evalCNF_cand, Bool.and_eq_true]
+  exact ⟨hFG v hF, hFH v hF⟩
+
+theorem imp_cor_elim {F G H : CNF} (hFH : imp F H) (hGH : imp G H) :
+    imp (cor F G) H := by
+  intro v h
+  rw [evalCNF_cor] at h
+  cases h' : evalCNF v F with
+  | true => exact hFH v h'
+  | false =>
+      have hG : evalCNF v G = true := by
+        cases hG' : evalCNF v G with
+        | true => rfl
+        | false => rw [h', hG'] at h; exact absurd h (by simp)
+      exact hGH v hG
+
+theorem imp_top (F : CNF) : imp F ctop := fun _ _ => evalCNF_top _
+
+theorem imp_bot (F : CNF) : imp cbot F := by
+  intro v h
+  rw [evalCNF_bot] at h
+  exact absurd h (by simp)
+
+/-- A DC label: confidentiality, integrity and availability formulas
+    (App. A.1). -/
+structure Label where
+  C : CNF
+  I : CNF
+  A : CNF
+  deriving DecidableEq, Repr
+
+/-- Confidentiality flows: `C ⊑C C'` iff `C' ⇒ C`. -/
+def confLe (C C' : CNF) : Prop := imp C' C
+
+/-- Integrity flows: `I ⊑I I'` iff `I ⇒ I'`. -/
+def intLe (I I' : CNF) : Prop := imp I I'
+
+/-- Availability flows: `A ⊑A A'` iff `A ⇒ A'`. -/
+def availLe (A A' : CNF) : Prop := imp A A'
+
+/-- Label flows: `l ⊑ l'` iff `C(l') ⇒ C(l)`, `I(l) ⇒ I(l')` and
+    `A(l) ⇒ A(l')` (App. A.1). -/
+def labelLe (l l' : Label) : Prop :=
+  confLe l.C l'.C ∧ intLe l.I l'.I ∧ availLe l.A l'.A
+
+/-- Label join: confidentiality conjoins, integrity and availability
+    disjoin (App. A.1). -/
+def labelJoin (l l' : Label) : Label :=
+  ⟨cand l.C l'.C, cor l.I l'.I, cor l.A l'.A⟩
+
+/-- Label meet: confidentiality disjoins, integrity and availability
+    conjoin (App. A.1). -/
+def labelMeet (l l' : Label) : Label :=
+  ⟨cor l.C l'.C, cand l.I l'.I, cand l.A l'.A⟩
+
+theorem labelLe_refl (l : Label) : labelLe l l :=
+  ⟨imp_refl _, imp_refl _, imp_refl _⟩
+
+theorem labelLe_trans {l l' l'' : Label}
+    (h1 : labelLe l l') (h2 : labelLe l' l'') : labelLe l l'' :=
+  ⟨imp_trans h2.1 h1.1, imp_trans h1.2.1 h2.2.1, imp_trans h1.2.2 h2.2.2⟩
+
+theorem labelLe_join_left (l l' : Label) : labelLe l (labelJoin l l') :=
+  ⟨imp_and_left _ _, imp_or_left _ _, imp_or_left _ _⟩
+
+theorem labelLe_join_right (l l' : Label) : labelLe l' (labelJoin l l') :=
+  ⟨imp_and_right _ _, imp_or_right _ _, imp_or_right _ _⟩
+
+/-- A keystore maps a principal to its public key and its private key,
+    if known (⊥) (paper §4.1). Unlike `Clio.lean`'s keystore, the public
+    key is carried too: encryption and the game's `pub(P)` need it. -/
+abbrev Keystore (PubKey PrivKey : Type) :=
+  List (Principal × (PubKey × Option PrivKey))
+
+/-- All principals in the keystore's domain. -/
+def domPrins {PubKey PrivKey : Type} (P : Keystore PubKey PrivKey) :
+    List Principal := P.map Prod.fst
+
+/-- Principals whose private key the keystore holds. -/
+def privPrins {PubKey PrivKey : Type} (P : Keystore PubKey PrivKey) :
+    List Principal :=
+  (P.filter (fun e => e.2.2.isSome)).map Prod.fst
+
+/-- min(P): the disjunction of all principals in the domain (App. A.8). -/
+def minFormula {PubKey PrivKey : Type} (P : Keystore PubKey PrivKey) :
+    CNF := [domPrins P]
+
+/-- max(P): the conjunction of the principals with private keys
+    (App. A.8). -/
+def maxFormula {PubKey PrivKey : Type} (P : Keystore PubKey PrivKey) :
+    CNF := (privPrins P).map fun p => [p]
+
+/-- Start(P) = ⟨min(P), max(P), max(P)⟩ (App. A.8). -/
+def startLabel {PubKey PrivKey : Type} (P : Keystore PubKey PrivKey) :
+    Label :=
+  ⟨minFormula P, maxFormula P, maxFormula P⟩
+
+/-- Clr(P) = ⟨max(P), min(P), min(P)⟩ (App. A.8). -/
+def clearanceLabel {PubKey PrivKey : Type}
+    (P : Keystore PubKey PrivKey) : Label :=
+  ⟨maxFormula P, minFormula P, minFormula P⟩
+
+/-- authorityOf(P) = ⟨max(P), max(P), max(P)⟩ (App. A.8). -/
+def authorityLabel {PubKey PrivKey : Type}
+    (P : Keystore PubKey PrivKey) : Label :=
+  ⟨maxFormula P, maxFormula P, maxFormula P⟩
+
+/-- `I(l) ⊑I p`: the integrity of `l` implies the principal `p`
+    (the §5.2 win condition is `I(l₁) ⊑I p`). -/
+def intImplies (l : Label) (p : Principal) : Prop := imp l.I [[p]]
+
+/-! #### §12.2 — The LIO term language (Fig. 3, App. A.4)
+
+  De Bruijn indices for bound variables. `done t` is the paper's
+  `t_CLIO`: a completed computation yielding (the value term) `t`.
+  `comp l₁ l₃ l₂ t` is the paper's compartment form `l₁{l₂ t}` (with
+  the saved clearance `l₃` — the extraction shows the reset rule
+  restoring `⟨l₁, l₃⟩`): it records the label and clearance saved on
+  entering `toLabeled`, and the target label `l₂`. -/
+
+/-- Ground values: everything except functions and Clio computations
+    (§3). Labeled ground values are `labeled v l`; labeled values must
+    contain only ground values. -/
+inductive Val where
+  | unit : Val
+  | bool : Bool → Val
+  | str : String → Val
+  | pair : Val → Val → Val
+  | labeled : Val → Label → Val
+  deriving DecidableEq, Repr
+
+/-- A coarse type tag for a ground value, used by low equivalence
+    (App. A.5 requires `typeOf v₁ = typeOf v₂` when values may differ). -/
+def valType : Val → String
+  | .unit => "unit"
+  | .bool _ => "bool"
+  | .str _ => "str"
+  | .pair _ _ => "pair"
+  | .labeled _ _ => "labeled"
+
+/-- LIO / Clio terms, de Bruijn indices. The `⊑` label-comparison
+    operator of App. A.4 is omitted (see the Part 12 header); the
+    join/meet operators are `joinOp` / `meetOp`. -/
+inductive Term where
+  | var : Nat → Term
+  | lam : Term → Term
+  | app : Term → Term → Term
+  | fix : Term → Term
+  | if_ : Term → Term → Term → Term
+  | ret : Term → Term
+  | done : Term → Term
+  | bind : Term → Term → Term
+  | label : Term → Term → Term
+  | labelOf : Term → Term
+  | unlabel : Term → Term
+  | getLabel : Term
+  | getClearance : Term
+  | lowerClearance : Term → Term
+  | toLabeled : Term → Term → Term
+  | comp : Label → Label → Label → Term → Term
+  | store : Term → Term → Term
+  | fetch : Term → Term → Term
+  | labLit : Label → Term
+  | joinOp : Term → Term → Term
+  | meetOp : Term → Term → Term
+  | val : Val → Term
+  deriving DecidableEq, Repr
+
+/-- Shift free variables `≥ c` up by one (capture-avoiding substitution
+    machinery). -/
+def Term.shift : Nat → Term → Term
+  | c, .var n => if n < c then .var n else .var (n + 1)
+  | c, .lam t => .lam (Term.shift (c + 1) t)
+  | c, .app t1 t2 => .app (Term.shift c t1) (Term.shift c t2)
+  | c, .fix t => .fix (Term.shift (c + 1) t)
+  | c, .if_ t1 t2 t3 => .if_ (Term.shift c t1) (Term.shift c t2) (Term.shift c t3)
+  | c, .ret t => .ret (Term.shift c t)
+  | c, .done t => .done (Term.shift c t)
+  | c, .bind t1 t2 => .bind (Term.shift c t1) (Term.shift c t2)
+  | c, .label t1 t2 => .label (Term.shift c t1) (Term.shift c t2)
+  | c, .labelOf t => .labelOf (Term.shift c t)
+  | c, .unlabel t => .unlabel (Term.shift c t)
+  | c, .lowerClearance t => .lowerClearance (Term.shift c t)
+  | c, .toLabeled t1 t2 => .toLabeled (Term.shift c t1) (Term.shift c t2)
+  | c, .comp l1 l3 l2 t => .comp l1 l3 l2 (Term.shift c t)
+  | c, .store t1 t2 => .store (Term.shift c t1) (Term.shift c t2)
+  | c, .fetch t1 t2 => .fetch (Term.shift c t1) (Term.shift c t2)
+  | c, .joinOp t1 t2 => .joinOp (Term.shift c t1) (Term.shift c t2)
+  | c, .meetOp t1 t2 => .meetOp (Term.shift c t1) (Term.shift c t2)
+  | _, .getLabel => .getLabel
+  | _, .getClearance => .getClearance
+  | _, .labLit l => .labLit l
+  | _, .val v => .val v
+
+/-- Substitute `s` for variable `n` in `t`. -/
+def Term.subst : Term → Nat → Term → Term
+  | .var m, n, s => if m = n then s else if m > n then .var (m - 1) else .var m
+  | .lam t, n, s => .lam (Term.subst t (n + 1) (Term.shift 0 s))
+  | .fix t, n, s => .fix (Term.subst t (n + 1) (Term.shift 0 s))
+  | .app t1 t2, n, s => .app (Term.subst t1 n s) (Term.subst t2 n s)
+  | .if_ t1 t2 t3, n, s => .if_ (Term.subst t1 n s) (Term.subst t2 n s) (Term.subst t3 n s)
+  | .ret t, n, s => .ret (Term.subst t n s)
+  | .done t, n, s => .done (Term.subst t n s)
+  | .bind t1 t2, n, s => .bind (Term.subst t1 n s) (Term.subst t2 n s)
+  | .label t1 t2, n, s => .label (Term.subst t1 n s) (Term.subst t2 n s)
+  | .labelOf t, n, s => .labelOf (Term.subst t n s)
+  | .unlabel t, n, s => .unlabel (Term.subst t n s)
+  | .lowerClearance t, n, s => .lowerClearance (Term.subst t n s)
+  | .toLabeled t1 t2, n, s => .toLabeled (Term.subst t1 n s) (Term.subst t2 n s)
+  | .comp l1 l3 l2 t, n, s => .comp l1 l3 l2 (Term.subst t n s)
+  | .store t1 t2, n, s => .store (Term.subst t1 n s) (Term.subst t2 n s)
+  | .fetch t1 t2, n, s => .fetch (Term.subst t1 n s) (Term.subst t2 n s)
+  | .joinOp t1 t2, n, s => .joinOp (Term.subst t1 n s) (Term.subst t2 n s)
+  | .meetOp t1 t2, n, s => .meetOp (Term.subst t1 n s) (Term.subst t2 n s)
+  | .getLabel, _, _ => .getLabel
+  | .getClearance, _, _ => .getClearance
+  | .labLit l, _, _ => .labLit l
+  | .val v, _, _ => .val v
+
+/-- Values: ground values, functions, label literals, and completed
+    computations (`t_CLIO`). -/
+def isValue : Term → Bool
+  | .val _ => true
+  | .lam _ => true
+  | .labLit _ => true
+  | .done _ => true
+  | _ => false
+
+/-- Evaluation contexts (App. A.4), restricted to the implemented
+    constructs. In `appR` / `labelR` / `storeR` / `fetchR` / `joinR` /
+    `meetR` the stored term is the already-evaluated (value) side; see
+    `ECtx.ok`. -/
+inductive ECtx where
+  | hole : ECtx
+  | appL : ECtx → Term → ECtx
+  | appR : Term → ECtx → ECtx
+  | ifC : ECtx → Term → Term → ECtx
+  | bindL : ECtx → Term → ECtx
+  | labelL : ECtx → Term → ECtx
+  | labelR : Term → ECtx → ECtx
+  | labelOfC : ECtx → ECtx
+  | unlabelC : ECtx → ECtx
+  | lowerClearanceC : ECtx → ECtx
+  | toLabeledL : ECtx → Term → ECtx
+  | compC : Label → Label → Label → ECtx → ECtx
+  | storeL : ECtx → Term → ECtx
+  | storeR : Term → ECtx → ECtx
+  | fetchL : ECtx → Term → ECtx
+  | fetchR : Term → ECtx → ECtx
+  | joinL : ECtx → Term → ECtx
+  | joinR : Term → ECtx → ECtx
+  | meetL : ECtx → Term → ECtx
+  | meetR : Term → ECtx → ECtx
+
+/-- Plug a term into a context's hole. -/
+def plug : ECtx → Term → Term
+  | .hole, t => t
+  | .appL E t2, t => .app (plug E t) t2
+  | .appR v E, t => .app v (plug E t)
+  | .ifC E t2 t3, t => .if_ (plug E t) t2 t3
+  | .bindL E t2, t => .bind (plug E t) t2
+  | .labelL E t2, t => .label (plug E t) t2
+  | .labelR v E, t => .label v (plug E t)
+  | .labelOfC E, t => .labelOf (plug E t)
+  | .unlabelC E, t => .unlabel (plug E t)
+  | .lowerClearanceC E, t => .lowerClearance (plug E t)
+  | .toLabeledL E t2, t => .toLabeled (plug E t) t2
+  | .compC l1 l3 l2 E, t => .comp l1 l3 l2 (plug E t)
+  | .storeL E t2, t => .store (plug E t) t2
+  | .storeR v E, t => .store v (plug E t)
+  | .fetchL E t2, t => .fetch (plug E t) t2
+  | .fetchR v E, t => .fetch v (plug E t)
+  | .joinL E t2, t => .joinOp (plug E t) t2
+  | .joinR v E, t => .joinOp v (plug E t)
+  | .meetL E t2, t => .meetOp (plug E t) t2
+  | .meetR v E, t => .meetOp v (plug E t)
+
+/-- A context is well-formed when every "right" position holds a value,
+    as the paper's grammar requires (`v E` positions). The step
+    relation's congruence rule requires `ok`. -/
+def ECtx.ok : ECtx → Bool
+  | .hole => true
+  | .appL E _ => E.ok
+  | .appR v E => isValue v && E.ok
+  | .ifC E _ _ => E.ok
+  | .bindL E _ => E.ok
+  | .labelL E _ => E.ok
+  | .labelR v E => isValue v && E.ok
+  | .labelOfC E => E.ok
+  | .unlabelC E => E.ok
+  | .lowerClearanceC E => E.ok
+  | .toLabeledL E _ => E.ok
+  | .compC _ _ _ E => E.ok
+  | .storeL E _ => E.ok
+  | .storeR v E => isValue v && E.ok
+  | .fetchL E _ => E.ok
+  | .fetchR v E => isValue v && E.ok
+  | .joinL E _ => E.ok
+  | .joinR v E => isValue v && E.ok
+  | .meetL E _ => E.ok
+  | .meetR v E => isValue v && E.ok
+
+/-- The labels saved by compartment forms in a term — the history the
+    `reset` rule restores from. The floor invariant (§12.3) tracks
+    these: every saved label's integrity is bounded by `max(P0)`. -/
+def compLabels : Term → List Label
+  | .var _ => []
+  | .lam t => compLabels t
+  | .app t1 t2 => compLabels t1 ++ compLabels t2
+  | .fix t => compLabels t
+  | .if_ t1 t2 t3 => compLabels t1 ++ compLabels t2 ++ compLabels t3
+  | .ret t => compLabels t
+  | .done t => compLabels t
+  | .bind t1 t2 => compLabels t1 ++ compLabels t2
+  | .label t1 t2 => compLabels t1 ++ compLabels t2
+  | .labelOf t => compLabels t
+  | .unlabel t => compLabels t
+  | .lowerClearance t => compLabels t
+  | .toLabeled t1 t2 => compLabels t1 ++ compLabels t2
+  | .comp l1 _ _ t => l1 :: compLabels t
+  | .store t1 t2 => compLabels t1 ++ compLabels t2
+  | .fetch t1 t2 => compLabels t1 ++ compLabels t2
+  | .joinOp t1 t2 => compLabels t1 ++ compLabels t2
+  | .meetOp t1 t2 => compLabels t1 ++ compLabels t2
+  | _ => []
+
+/-- The saved labels contributed by a context itself. -/
+def compLabelsECtx : ECtx → List Label
+  | .hole => []
+  | .appL E t2 => compLabelsECtx E ++ compLabels t2
+  | .appR v E => compLabels v ++ compLabelsECtx E
+  | .ifC E t2 t3 => compLabelsECtx E ++ compLabels t2 ++ compLabels t3
+  | .bindL E t2 => compLabelsECtx E ++ compLabels t2
+  | .labelL E t2 => compLabelsECtx E ++ compLabels t2
+  | .labelR v E => compLabels v ++ compLabelsECtx E
+  | .labelOfC E => compLabelsECtx E
+  | .unlabelC E => compLabelsECtx E
+  | .lowerClearanceC E => compLabelsECtx E
+  | .toLabeledL E t2 => compLabelsECtx E ++ compLabels t2
+  | .compC l1 _ _ E => l1 :: compLabelsECtx E
+  | .storeL E t2 => compLabelsECtx E ++ compLabels t2
+  | .storeR v E => compLabels v ++ compLabelsECtx E
+  | .fetchL E t2 => compLabelsECtx E ++ compLabels t2
+  | .fetchR v E => compLabels v ++ compLabelsECtx E
+  | .joinL E t2 => compLabelsECtx E ++ compLabels t2
+  | .joinR v E => compLabels v ++ compLabelsECtx E
+  | .meetL E t2 => compLabelsECtx E ++ compLabels t2
+  | .meetR v E => compLabels v ++ compLabelsECtx E
+
+/-- Membership characterization of `compLabels` under plugging: a
+    saved label in the plugged term comes either from the context
+    itself or from the plugged term. (An *equation*
+    `compLabels (plug E t) = compLabelsECtx E ++ compLabels t` is
+    false — plugging interleaves the context's other subterms' labels
+    with the hole's — so the statement is about membership, which is
+    all the invariant needs.) -/
+theorem compLabels_plug_mem (E : ECtx) (t : Term) (l : Label) :
+    l ∈ compLabels (plug E t) ↔
+      l ∈ compLabelsECtx E ∨ l ∈ compLabels t := by
+  induction E with
+  | hole => simp [plug, compLabels, compLabelsECtx]
+  | appL E t2 ih =>
+      simp only [plug, compLabels, compLabelsECtx, List.mem_append, ih]
+      by_cases h1 : l ∈ compLabelsECtx E <;>
+        by_cases h2 : l ∈ compLabels t <;>
+        by_cases h3 : l ∈ compLabels t2 <;> simp_all
+  | appR v E ih =>
+      simp only [plug, compLabels, compLabelsECtx, List.mem_append, ih]
+      by_cases h1 : l ∈ compLabels v <;>
+        by_cases h2 : l ∈ compLabelsECtx E <;>
+        by_cases h3 : l ∈ compLabels t <;> simp_all
+  | ifC E t2 t3 ih =>
+      simp only [plug, compLabels, compLabelsECtx, List.mem_append, ih]
+      by_cases h1 : l ∈ compLabelsECtx E <;>
+        by_cases h2 : l ∈ compLabels t <;>
+        by_cases h3 : l ∈ compLabels t2 <;>
+        by_cases h4 : l ∈ compLabels t3 <;> simp_all
+  | bindL E t2 ih =>
+      simp only [plug, compLabels, compLabelsECtx, List.mem_append, ih]
+      by_cases h1 : l ∈ compLabelsECtx E <;>
+        by_cases h2 : l ∈ compLabels t <;>
+        by_cases h3 : l ∈ compLabels t2 <;> simp_all
+  | labelL E t2 ih =>
+      simp only [plug, compLabels, compLabelsECtx, List.mem_append, ih]
+      by_cases h1 : l ∈ compLabelsECtx E <;>
+        by_cases h2 : l ∈ compLabels t <;>
+        by_cases h3 : l ∈ compLabels t2 <;> simp_all
+  | labelR v E ih =>
+      simp only [plug, compLabels, compLabelsECtx, List.mem_append, ih]
+      by_cases h1 : l ∈ compLabels v <;>
+        by_cases h2 : l ∈ compLabelsECtx E <;>
+        by_cases h3 : l ∈ compLabels t <;> simp_all
+  | labelOfC E ih =>
+      simp only [plug, compLabels, compLabelsECtx, ih]
+  | unlabelC E ih =>
+      simp only [plug, compLabels, compLabelsECtx, ih]
+  | lowerClearanceC E ih =>
+      simp only [plug, compLabels, compLabelsECtx, ih]
+  | toLabeledL E t2 ih =>
+      simp only [plug, compLabels, compLabelsECtx, List.mem_append, ih]
+      by_cases h1 : l ∈ compLabelsECtx E <;>
+        by_cases h2 : l ∈ compLabels t <;>
+        by_cases h3 : l ∈ compLabels t2 <;> simp_all
+  | compC l1 l3 l2 E ih =>
+      simp only [plug, compLabels, compLabelsECtx, List.mem_cons, ih]
+      by_cases h1 : l = l1 <;>
+        by_cases h2 : l ∈ compLabelsECtx E <;>
+        by_cases h3 : l ∈ compLabels t <;> simp_all
+  | storeL E t2 ih =>
+      simp only [plug, compLabels, compLabelsECtx, List.mem_append, ih]
+      by_cases h1 : l ∈ compLabelsECtx E <;>
+        by_cases h2 : l ∈ compLabels t <;>
+        by_cases h3 : l ∈ compLabels t2 <;> simp_all
+  | storeR v E ih =>
+      simp only [plug, compLabels, compLabelsECtx, List.mem_append, ih]
+      by_cases h1 : l ∈ compLabels v <;>
+        by_cases h2 : l ∈ compLabelsECtx E <;>
+        by_cases h3 : l ∈ compLabels t <;> simp_all
+  | fetchL E t2 ih =>
+      simp only [plug, compLabels, compLabelsECtx, List.mem_append, ih]
+      by_cases h1 : l ∈ compLabelsECtx E <;>
+        by_cases h2 : l ∈ compLabels t <;>
+        by_cases h3 : l ∈ compLabels t2 <;> simp_all
+  | fetchR v E ih =>
+      simp only [plug, compLabels, compLabelsECtx, List.mem_append, ih]
+      by_cases h1 : l ∈ compLabels v <;>
+        by_cases h2 : l ∈ compLabelsECtx E <;>
+        by_cases h3 : l ∈ compLabels t <;> simp_all
+  | joinL E t2 ih =>
+      simp only [plug, compLabels, compLabelsECtx, List.mem_append, ih]
+      by_cases h1 : l ∈ compLabelsECtx E <;>
+        by_cases h2 : l ∈ compLabels t <;>
+        by_cases h3 : l ∈ compLabels t2 <;> simp_all
+  | joinR v E ih =>
+      simp only [plug, compLabels, compLabelsECtx, List.mem_append, ih]
+      by_cases h1 : l ∈ compLabels v <;>
+        by_cases h2 : l ∈ compLabelsECtx E <;>
+        by_cases h3 : l ∈ compLabels t <;> simp_all
+  | meetL E t2 ih =>
+      simp only [plug, compLabels, compLabelsECtx, List.mem_append, ih]
+      by_cases h1 : l ∈ compLabelsECtx E <;>
+        by_cases h2 : l ∈ compLabels t <;>
+        by_cases h3 : l ∈ compLabels t2 <;> simp_all
+  | meetR v E ih =>
+      simp only [plug, compLabels, compLabelsECtx, List.mem_append, ih]
+      by_cases h1 : l ∈ compLabels v <;>
+        by_cases h2 : l ∈ compLabelsECtx E <;>
+        by_cases h3 : l ∈ compLabels t <;> simp_all
+
+/-! #### §12.3 — The pure LIO step relation (Fig. 3, Fig. 4, App. A.4) -/
+
+/-- A configuration: current label, clearance, and the term being
+    evaluated (§3: `⟨lcur, lclr | t⟩`). -/
+structure LIOCfg where
+  lcur : Label
+  lclr : Label
+  term : Term
+
+/-- Store events (§3): `skip` (internal step), `put ⟨v : l⟩ at k`,
+    `got ⟨v : l⟩ at k`, `nothing-at k`. (The `τ` annotation of `got`
+    is dropped: the encoding is untyped.) -/
+inductive Event where
+  | skip : Event
+  | put : Val → Label → Val → Event
+  | got : Val → Label → Val → Event
+  | nothing : Val → Event
+  deriving DecidableEq, Repr
+
+/-- The small-step relation `⟨lcur, lclr | t⟩ —α→ ⟨lcur', lclr' | t'⟩`
+    (Fig. 3, Fig. 4, App. A.4), parameterized by the store level `ℓ`
+    (only the store/fetch rules use it). The congruence rule propagates
+    the full configuration through the context — App. A.4's extraction
+    shows the inner step with unchanged labels, but that cannot be
+    right for `unlabel` under a context, and the original LIO semantics
+    propagates the configuration; the rule here does the same. -/
+inductive LIOStep (ell : Label) : LIOCfg → Event → LIOCfg → Prop
+  | beta {lcur lclr : Label} {t1 t2 : Term} (hv : isValue t2 = true) :
+      LIOStep ell ⟨lcur, lclr, .app (.lam t1) t2⟩ .skip
+        ⟨lcur, lclr, Term.subst t1 0 t2⟩
+  | fix {lcur lclr : Label} {t : Term} :
+      LIOStep ell ⟨lcur, lclr, .fix (.lam t)⟩ .skip
+        ⟨lcur, lclr, Term.subst t 0 (.fix (.lam t))⟩
+  | ifTrue {lcur lclr : Label} {t2 t3 : Term} :
+      LIOStep ell ⟨lcur, lclr, .if_ (.val (.bool true)) t2 t3⟩ .skip
+        ⟨lcur, lclr, t2⟩
+  | ifFalse {lcur lclr : Label} {t2 t3 : Term} :
+      LIOStep ell ⟨lcur, lclr, .if_ (.val (.bool false)) t2 t3⟩ .skip
+        ⟨lcur, lclr, t3⟩
+  | retStep {lcur lclr : Label} {v : Term} (hv : isValue v = true) :
+      LIOStep ell ⟨lcur, lclr, .ret v⟩ .skip ⟨lcur, lclr, .done v⟩
+  | bind {lcur lclr : Label} {v t2 : Term} :
+      LIOStep ell ⟨lcur, lclr, .bind (.done v) t2⟩ .skip
+        ⟨lcur, lclr, .app t2 v⟩
+  | label {lcur lclr : Label} {l1 : Label} {v : Val}
+      (h1 : labelLe lcur l1) (h2 : labelLe l1 lclr) :
+      LIOStep ell ⟨lcur, lclr, .label (.labLit l1) (.val v)⟩ .skip
+        ⟨lcur, lclr, .ret (.val (.labeled v l1))⟩
+  | labelOf {lcur lclr : Label} {v : Val} {l : Label} :
+      LIOStep ell ⟨lcur, lclr, .labelOf (.val (.labeled v l))⟩ .skip
+        ⟨lcur, lclr, .ret (.labLit l)⟩
+  | unlabel {lcur lclr : Label} {v : Val} {l : Label}
+      (h : labelLe (labelJoin lcur l) lclr) :
+      LIOStep ell ⟨lcur, lclr, .unlabel (.val (.labeled v l))⟩ .skip
+        ⟨labelJoin lcur l, lclr, .ret (.val v)⟩
+  | getLabel {lcur lclr : Label} :
+      LIOStep ell ⟨lcur, lclr, .getLabel⟩ .skip
+        ⟨lcur, lclr, .ret (.labLit lcur)⟩
+  | getClearance {lcur lclr : Label} :
+      LIOStep ell ⟨lcur, lclr, .getClearance⟩ .skip
+        ⟨lcur, lclr, .ret (.labLit lclr)⟩
+  | lowerClearance {lcur lclr : Label} {l1 : Label}
+      (h1 : labelLe lcur l1) (h2 : labelLe l1 lclr) :
+      LIOStep ell ⟨lcur, lclr, .lowerClearance (.labLit l1)⟩ .skip
+        ⟨lcur, l1, .ret (.val .unit)⟩
+  | labelJoinOp {lcur lclr : Label} {l1 l2 : Label} :
+      LIOStep ell ⟨lcur, lclr, .joinOp (.labLit l1) (.labLit l2)⟩ .skip
+        ⟨lcur, lclr, .labLit (labelJoin l1 l2)⟩
+  | labelMeetOp {lcur lclr : Label} {l1 l2 : Label} :
+      LIOStep ell ⟨lcur, lclr, .meetOp (.labLit l1) (.labLit l2)⟩ .skip
+        ⟨lcur, lclr, .labLit (labelMeet l1 l2)⟩
+  | toLabeled {lcur lclr : Label} {l1 : Label} {t : Term}
+      (h1 : labelLe lcur l1) (h2 : labelLe l1 lclr) :
+      LIOStep ell ⟨lcur, lclr, .toLabeled (.labLit l1) t⟩ .skip
+        ⟨lcur, lclr, .comp lcur lclr l1 t⟩
+  | reset {lcur lclr : Label} {l1 l3 l2 : Label} {v : Term}
+      (h : labelLe lcur l2) :
+      LIOStep ell ⟨lcur, lclr, .comp l1 l3 l2 (.done v)⟩ .skip
+        ⟨l1, l3, .label (.labLit l2) v⟩
+  | store {lcur lclr : Label} {k : Val} {v : Val} {l1 : Label}
+      (h1 : labelLe lcur ell) (h2 : labelLe lcur l1) :
+      LIOStep ell ⟨lcur, lclr, .store (.val k) (.val (.labeled v l1))⟩
+        (.put v l1 k) ⟨lcur, lclr, .ret (.val .unit)⟩
+  | fetchValid {lcur lclr : Label} {k : Val} {vd : Val} {ld : Label}
+      {v : Val} {l : Label}
+      (hA : availLe ell.A ld.A) (h : labelLe l ld) :
+      LIOStep ell ⟨lcur, lclr, .fetch (.val k) (.val (.labeled vd ld))⟩
+        (.got v l k) ⟨lcur, lclr, .ret (.val (.labeled v l))⟩
+  | fetchInvalidNothing {lcur lclr : Label} {k : Val} {vd : Val} {ld : Label}
+      (hA : availLe ell.A ld.A) :
+      LIOStep ell ⟨lcur, lclr, .fetch (.val k) (.val (.labeled vd ld))⟩
+        (.nothing k) ⟨lcur, lclr, .ret (.val (.labeled vd ld))⟩
+  | fetchInvalidLabel {lcur lclr : Label} {k : Val} {vd : Val} {ld : Label}
+      {v : Val} {l : Label}
+      (hA : availLe ell.A ld.A) (h : ¬ labelLe l ld) :
+      LIOStep ell ⟨lcur, lclr, .fetch (.val k) (.val (.labeled vd ld))⟩
+        (.got v l k) ⟨lcur, lclr, .ret (.val (.labeled vd ld))⟩
+  | ctx {lcur lclr lcur' lclr' : Label} {t t' : Term} {E : ECtx}
+      {α : Event} (hok : E.ok = true)
+      (h : LIOStep ell ⟨lcur, lclr, t⟩ α ⟨lcur', lclr', t'⟩) :
+      LIOStep ell ⟨lcur, lclr, plug E t⟩ α ⟨lcur', lclr', plug E t'⟩
+
+/-- Shifting a term does not change its saved labels. -/
+theorem compLabels_shift (c : Nat) (t : Term) :
+    compLabels (Term.shift c t) = compLabels t := by
+  induction t generalizing c with
+  | var n => simp only [Term.shift, compLabels]; split <;> rfl
+  | lam _t ih => exact ih (c + 1)
+  | fix _t ih => exact ih (c + 1)
+  | app t1 t2 ih1 ih2 => simp [Term.shift, compLabels, ih1, ih2]
+  | if_ t1 t2 t3 ih1 ih2 ih3 => simp [Term.shift, compLabels, ih1, ih2, ih3]
+  | ret _t ih => exact ih c
+  | done _t ih => exact ih c
+  | bind t1 t2 ih1 ih2 => simp [Term.shift, compLabels, ih1, ih2]
+  | label t1 t2 ih1 ih2 => simp [Term.shift, compLabels, ih1, ih2]
+  | labelOf _t ih => exact ih c
+  | unlabel _t ih => exact ih c
+  | lowerClearance _t ih => exact ih c
+  | toLabeled t1 t2 ih1 ih2 => simp [Term.shift, compLabels, ih1, ih2]
+  | comp l1 _l3 _l2 t ih => simp [Term.shift, compLabels, ih]
+  | store t1 t2 ih1 ih2 => simp [Term.shift, compLabels, ih1, ih2]
+  | fetch t1 t2 ih1 ih2 => simp [Term.shift, compLabels, ih1, ih2]
+  | joinOp t1 t2 ih1 ih2 => simp [Term.shift, compLabels, ih1, ih2]
+  | meetOp t1 t2 ih1 ih2 => simp [Term.shift, compLabels, ih1, ih2]
+  | getLabel => rfl
+  | getClearance => rfl
+  | labLit l => rfl
+  | val v => rfl
+
+/-- Substituting into a term introduces no new saved labels: every
+    saved label of the result comes from the term or the substitute. -/
+theorem compLabels_subst_mem (t : Term) (n : Nat) (s : Term) (l : Label) :
+    l ∈ compLabels (Term.subst t n s) →
+      l ∈ compLabels t ∨ l ∈ compLabels s := by
+  induction t generalizing n s with
+  | var m =>
+      intro h
+      by_cases hm : m = n
+      · subst hm
+        simp only [Term.subst, ↓reduceIte] at h
+        exact Or.inr h
+      · have h2 : Term.subst (.var m) n s = .var (m - 1) ∨
+            Term.subst (.var m) n s = .var m := by
+          simp only [Term.subst, hm, ↓reduceIte]
+          by_cases hm2 : m > n
+          · rw [if_pos hm2]; exact Or.inl rfl
+          · rw [if_neg hm2]; exact Or.inr rfl
+        rcases h2 with h2 | h2 <;> rw [h2] at h <;> simp [compLabels] at h
+  | lam t ih =>
+      intro h
+      simp only [Term.subst, compLabels] at h
+      rcases ih (n + 1) (Term.shift 0 s) h with h | h
+      · exact Or.inl h
+      · rw [compLabels_shift] at h; exact Or.inr h
+  | fix t ih =>
+      intro h
+      simp only [Term.subst, compLabels] at h
+      rcases ih (n + 1) (Term.shift 0 s) h with h | h
+      · exact Or.inl h
+      · rw [compLabels_shift] at h; exact Or.inr h
+  | app t1 t2 ih1 ih2 =>
+      intro h
+      simp only [Term.subst, compLabels, List.mem_append] at h ⊢
+      rcases h with h | h
+      · rcases ih1 n s h with h | h
+        · exact Or.inl (Or.inl h)
+        · exact Or.inr h
+      · rcases ih2 n s h with h | h
+        · exact Or.inl (Or.inr h)
+        · exact Or.inr h
+  | if_ t1 t2 t3 ih1 ih2 ih3 =>
+      intro h
+      simp only [Term.subst, compLabels, List.mem_append] at h ⊢
+      rcases h with h | h
+      · rcases h with h | h
+        · rcases ih1 n s h with h | h
+          · exact Or.inl (Or.inl (Or.inl h))
+          · exact Or.inr h
+        · rcases ih2 n s h with h | h
+          · exact Or.inl (Or.inl (Or.inr h))
+          · exact Or.inr h
+      · rcases ih3 n s h with h | h
+        · exact Or.inl (Or.inr h)
+        · exact Or.inr h
+  | ret t ih =>
+      intro h
+      simp only [Term.subst, compLabels] at h ⊢
+      exact ih n s h
+  | done t ih =>
+      intro h
+      simp only [Term.subst, compLabels] at h ⊢
+      exact ih n s h
+  | bind t1 t2 ih1 ih2 =>
+      intro h
+      simp only [Term.subst, compLabels, List.mem_append] at h ⊢
+      rcases h with h | h
+      · rcases ih1 n s h with h | h
+        · exact Or.inl (Or.inl h)
+        · exact Or.inr h
+      · rcases ih2 n s h with h | h
+        · exact Or.inl (Or.inr h)
+        · exact Or.inr h
+  | label t1 t2 ih1 ih2 =>
+      intro h
+      simp only [Term.subst, compLabels, List.mem_append] at h ⊢
+      rcases h with h | h
+      · rcases ih1 n s h with h | h
+        · exact Or.inl (Or.inl h)
+        · exact Or.inr h
+      · rcases ih2 n s h with h | h
+        · exact Or.inl (Or.inr h)
+        · exact Or.inr h
+  | labelOf t ih =>
+      intro h
+      simp only [Term.subst, compLabels] at h ⊢
+      exact ih n s h
+  | unlabel t ih =>
+      intro h
+      simp only [Term.subst, compLabels] at h ⊢
+      exact ih n s h
+  | lowerClearance t ih =>
+      intro h
+      simp only [Term.subst, compLabels] at h ⊢
+      exact ih n s h
+  | toLabeled t1 t2 ih1 ih2 =>
+      intro h
+      simp only [Term.subst, compLabels, List.mem_append] at h ⊢
+      rcases h with h | h
+      · rcases ih1 n s h with h | h
+        · exact Or.inl (Or.inl h)
+        · exact Or.inr h
+      · rcases ih2 n s h with h | h
+        · exact Or.inl (Or.inr h)
+        · exact Or.inr h
+  | comp l1 l3 l2 t ih =>
+      intro h
+      simp only [Term.subst, compLabels, List.mem_cons] at h ⊢
+      rcases h with h | h
+      · rw [h]; exact Or.inl (Or.inl rfl)
+      · rcases ih n s h with h | h
+        · exact Or.inl (Or.inr h)
+        · exact Or.inr h
+  | store t1 t2 ih1 ih2 =>
+      intro h
+      simp only [Term.subst, compLabels, List.mem_append] at h ⊢
+      rcases h with h | h
+      · rcases ih1 n s h with h | h
+        · exact Or.inl (Or.inl h)
+        · exact Or.inr h
+      · rcases ih2 n s h with h | h
+        · exact Or.inl (Or.inr h)
+        · exact Or.inr h
+  | fetch t1 t2 ih1 ih2 =>
+      intro h
+      simp only [Term.subst, compLabels, List.mem_append] at h ⊢
+      rcases h with h | h
+      · rcases ih1 n s h with h | h
+        · exact Or.inl (Or.inl h)
+        · exact Or.inr h
+      · rcases ih2 n s h with h | h
+        · exact Or.inl (Or.inr h)
+        · exact Or.inr h
+  | joinOp t1 t2 ih1 ih2 =>
+      intro h
+      simp only [Term.subst, compLabels, List.mem_append] at h ⊢
+      rcases h with h | h
+      · rcases ih1 n s h with h | h
+        · exact Or.inl (Or.inl h)
+        · exact Or.inr h
+      · rcases ih2 n s h with h | h
+        · exact Or.inl (Or.inr h)
+        · exact Or.inr h
+  | meetOp t1 t2 ih1 ih2 =>
+      intro h
+      simp only [Term.subst, compLabels, List.mem_append] at h ⊢
+      rcases h with h | h
+      · rcases ih1 n s h with h | h
+        · exact Or.inl (Or.inl h)
+        · exact Or.inr h
+      · rcases ih2 n s h with h | h
+        · exact Or.inl (Or.inr h)
+        · exact Or.inr h
+  | getLabel => intro h; simp [compLabels] at h
+  | getClearance => intro h; simp [compLabels] at h
+  | labLit l => intro h; simp [compLabels] at h
+  | val v => intro h; simp [compLabels] at h
+
+/-- The floor invariant for a pure configuration: the starting
+    integrity `max(P0)` implies the current label's integrity and the
+    integrity of every label saved by a compartment in the term. This
+    is the analogue of `Clio.lean`'s `Inv`: its `hist` clause is the
+    `compLabels` clause here (compartment forms are where saved labels
+    live in the term language), and its `stored` clause is the store
+    clause of the ideal layer (§12.4). -/
+def LIOInv {PubKey PrivKey : Type} (P0 : Keystore PubKey PrivKey)
+    (c : LIOCfg) : Prop :=
+  imp (maxFormula P0) c.lcur.I ∧
+  (∀ l ∈ compLabels c.term, imp (maxFormula P0) l.I)
+
+/-- One pure step preserves the floor invariant. The `unlabel` case is
+    the interesting one: the new integrity is `I(lcur) ∨ I(l)`, and the
+    left disjunct is already implied by `max(P0)`. The `reset` case
+    restores a saved label, which the `compLabels` clause bounds. -/
+theorem lio_inv_step {PubKey PrivKey : Type}
+    {P0 : Keystore PubKey PrivKey} {ell : Label}
+    {c c' : LIOCfg} {α : Event} (hStep : LIOStep ell c α c') :
+    LIOInv P0 c → LIOInv P0 c' := by
+  induction hStep with
+  | beta _hv =>
+      intro hInv
+      obtain ⟨hcur, hcomp⟩ := hInv
+      refine ⟨hcur, fun l hl => ?_⟩
+      rcases compLabels_subst_mem _ _ _ _ hl with h | h
+      · exact hcomp l (List.mem_append_left _ h)
+      · exact hcomp l (List.mem_append_right _ h)
+  | fix =>
+      intro hInv
+      obtain ⟨hcur, hcomp⟩ := hInv
+      refine ⟨hcur, fun l hl => ?_⟩
+      rcases compLabels_subst_mem _ _ _ _ hl with h | h
+      · exact hcomp l h
+      · exact hcomp l h
+  | ifTrue =>
+      intro hInv
+      obtain ⟨hcur, hcomp⟩ := hInv
+      refine ⟨hcur, fun l hl => ?_⟩
+      exact hcomp l (List.mem_append_left _
+        (List.mem_append_right _ hl))
+  | ifFalse =>
+      intro hInv
+      obtain ⟨hcur, hcomp⟩ := hInv
+      refine ⟨hcur, fun l hl => ?_⟩
+      exact hcomp l (List.mem_append_right _ hl)
+  | retStep _hv =>
+      intro hInv
+      obtain ⟨hcur, hcomp⟩ := hInv
+      exact ⟨hcur, hcomp⟩
+  | bind =>
+      intro hInv
+      obtain ⟨hcur, hcomp⟩ := hInv
+      refine ⟨hcur, fun l hl => ?_⟩
+      rcases List.mem_append.mp hl with h | h
+      · exact hcomp l (List.mem_append_right _ h)
+      · exact hcomp l (List.mem_append_left _ h)
+  | label _h1 _h2 =>
+      intro hInv
+      obtain ⟨hcur, _hcomp⟩ := hInv
+      refine ⟨hcur, fun l hl => ?_⟩
+      exact (List.not_mem_nil l hl).elim
+  | labelOf =>
+      intro hInv
+      obtain ⟨hcur, _hcomp⟩ := hInv
+      refine ⟨hcur, fun l hl => ?_⟩
+      exact (List.not_mem_nil l hl).elim
+  | unlabel _h =>
+      intro hInv
+      obtain ⟨hcur, _hcomp⟩ := hInv
+      refine ⟨imp_trans hcur (imp_or_left _ _), fun l hl => ?_⟩
+      exact (List.not_mem_nil l hl).elim
+  | getLabel =>
+      intro hInv
+      obtain ⟨hcur, _hcomp⟩ := hInv
+      refine ⟨hcur, fun l hl => ?_⟩
+      exact (List.not_mem_nil l hl).elim
+  | getClearance =>
+      intro hInv
+      obtain ⟨hcur, _hcomp⟩ := hInv
+      refine ⟨hcur, fun l hl => ?_⟩
+      exact (List.not_mem_nil l hl).elim
+  | lowerClearance _h1 _h2 =>
+      intro hInv
+      obtain ⟨hcur, _hcomp⟩ := hInv
+      refine ⟨hcur, fun l hl => ?_⟩
+      exact (List.not_mem_nil l hl).elim
+  | labelJoinOp =>
+      intro hInv
+      obtain ⟨hcur, _hcomp⟩ := hInv
+      refine ⟨hcur, fun l hl => ?_⟩
+      exact (List.not_mem_nil l hl).elim
+  | labelMeetOp =>
+      intro hInv
+      obtain ⟨hcur, _hcomp⟩ := hInv
+      refine ⟨hcur, fun l hl => ?_⟩
+      exact (List.not_mem_nil l hl).elim
+  | toLabeled _h1 _h2 =>
+      intro hInv
+      obtain ⟨hcur, hcomp⟩ := hInv
+      refine ⟨hcur, fun l hl => ?_⟩
+      rcases List.mem_cons.mp hl with h | h
+      · rw [h]; exact hcur
+      · exact hcomp l h
+  | reset _h =>
+      intro hInv
+      obtain ⟨_hcur, hcomp⟩ := hInv
+      refine ⟨hcomp _ (List.mem_cons_self _ _), fun l hl => ?_⟩
+      exact hcomp l (List.mem_cons_of_mem _ hl)
+  | store _h1 _h2 =>
+      intro hInv
+      obtain ⟨hcur, _hcomp⟩ := hInv
+      refine ⟨hcur, fun l hl => ?_⟩
+      exact (List.not_mem_nil l hl).elim
+  | fetchValid _hA _h =>
+      intro hInv
+      obtain ⟨hcur, _hcomp⟩ := hInv
+      refine ⟨hcur, fun l hl => ?_⟩
+      exact (List.not_mem_nil l hl).elim
+  | fetchInvalidNothing _hA =>
+      intro hInv
+      obtain ⟨hcur, _hcomp⟩ := hInv
+      refine ⟨hcur, fun l hl => ?_⟩
+      exact (List.not_mem_nil l hl).elim
+  | fetchInvalidLabel _hA _h =>
+      intro hInv
+      obtain ⟨hcur, _hcomp⟩ := hInv
+      refine ⟨hcur, fun l hl => ?_⟩
+      exact (List.not_mem_nil l hl).elim
+  | ctx _hok _h ih =>
+      rename_i lcur lclr lcur' lclr' t t' E _α
+      intro hInv
+      obtain ⟨hcur, hcomp⟩ := hInv
+      have hInvInner : LIOInv P0 ⟨lcur, lclr, t⟩ :=
+        ⟨hcur, fun l hl => hcomp l ((compLabels_plug_mem E t l).mpr (Or.inr hl))⟩
+      obtain ⟨hcur', hcomp'⟩ := ih hInvInner
+      refine ⟨hcur', fun l hl => ?_⟩
+      rcases (compLabels_plug_mem E t' l).mp hl with h | h
+      · exact hcomp l ((compLabels_plug_mem E t l).mpr (Or.inl h))
+      · exact hcomp' l h
+
+/-- Reachability: the reflexive-transitive closure of `LIOStep`. -/
+inductive LIOReach (ell : Label) : LIOCfg → LIOCfg → Prop
+  | refl {c : LIOCfg} : LIOReach ell c c
+  | step {c c' c'' : LIOCfg} {α : Event} (h1 : LIOStep ell c α c')
+      (h2 : LIOReach ell c' c'') : LIOReach ell c c''
+
+/-- The floor invariant holds at every reachable configuration. -/
+theorem lio_inv_reachable {PubKey PrivKey : Type}
+    {P0 : Keystore PubKey PrivKey} {ell : Label}
+    {c c' : LIOCfg} (h : LIOReach ell c c') (hInv : LIOInv P0 c) :
+    LIOInv P0 c' := by
+  induction h with
+  | refl => exact hInv
+  | step hStep _ ih => exact ih (lio_inv_step hStep hInv)
+
+/-- The starting configuration of a computation over keystore `P0`. -/
+def startLIOCfg {PubKey PrivKey : Type} (P0 : Keystore PubKey PrivKey)
+    (t : Term) : LIOCfg :=
+  ⟨startLabel P0, clearanceLabel P0, t⟩
+
+/-- The invariant holds at the start, for a source term (one with no
+    compartment forms — compartments are "only generated by
+    intermediate reduction steps and are not valid source-level syntax",
+    §3). The starting label's integrity is `max(P0)` itself. -/
+theorem lio_inv_start {PubKey PrivKey : Type}
+    {P0 : Keystore PubKey PrivKey} {t : Term} (h : compLabels t = []) :
+    LIOInv P0 (startLIOCfg P0 t) := by
+  refine ⟨imp_refl _, fun l hl => ?_⟩
+  change l ∈ compLabels t at hl
+  rw [h] at hl
+  exact absurd hl (List.not_mem_nil l)
+
+/-! #### §12.4 — The ideal store layer (Fig. 5, §3.1–3.2) -/
+
+/-- The ideal store `σ : key → labeled value or ⊥` (§3.1). -/
+abbrev IdealStore := Val → Option (Val × Label)
+
+/-- Update an ideal store at one key. (This Lean 4.10.0 core has no
+    `Function.update`; this is the same definition.) -/
+def storeUpdate (σ : IdealStore) (k : Val) (x : Val × Label) : IdealStore :=
+  fun k' => if k' = k then some x else σ k'
+
+theorem storeUpdate_same (σ : IdealStore) (k : Val) (x : Val × Label) :
+    storeUpdate σ k x k = some x := by simp [storeUpdate]
+
+theorem storeUpdate_noteq {σ : IdealStore} {k k' : Val} (h : k' ≠ k)
+    (x : Val × Label) :
+    storeUpdate σ k x k' = σ k' := by simp [storeUpdate, h]
+
+/-- An ideal step `⟨c, σ⟩ ⇝ ⟨c′, σ′⟩` (§3.1): a pure step whose event
+    is realized against the ideal store. The `fetchValid` /
+    `fetchInvalidLabel` distinction lives in the underlying `LIOStep`
+    derivation (which label the step returns); both consult the same
+    stored entry. -/
+inductive IdealStep (ell : Label) : LIOCfg × IdealStore → LIOCfg × IdealStore → Prop
+  | internal {c c' : LIOCfg} {σ : IdealStore}
+      (h : LIOStep ell c .skip c') :
+      IdealStep ell (c, σ) (c', σ)
+  | store {c c' : LIOCfg} {σ : IdealStore} {k : Val} {v : Val} {l : Label}
+      (h : LIOStep ell c (.put v l k) c') :
+      IdealStep ell (c, σ) (c', storeUpdate σ k (v, l))
+  | fetchValid {c c' : LIOCfg} {σ : IdealStore} {k : Val} {v : Val} {l : Label}
+      (hσ : σ k = some (v, l))
+      (h : LIOStep ell c (.got v l k) c') :
+      IdealStep ell (c, σ) (c', σ)
+  | fetchInvalidNothing {c c' : LIOCfg} {σ : IdealStore} {k : Val}
+      (hσ : σ k = none)
+      (h : LIOStep ell c (.nothing k) c') :
+      IdealStep ell (c, σ) (c', σ)
+  | fetchInvalidLabel {c c' : LIOCfg} {σ : IdealStore} {k : Val} {v : Val} {l : Label}
+      (hσ : σ k = some (v, l))
+      (h : LIOStep ell c (.got v l k) c') :
+      IdealStep ell (c, σ) (c', σ)
+
+/-- The floor invariant for the ideal layer: the pure invariant plus
+    every stored label's integrity implied by `max(P0)`. This is the
+    analogue of `Clio.lean`'s `Inv` (its `stored` clause). -/
+def IdealInv {PubKey PrivKey : Type} (P0 : Keystore PubKey PrivKey)
+    (cs : LIOCfg × IdealStore) : Prop :=
+  LIOInv P0 cs.1 ∧
+  (∀ k v l, cs.2 k = some (v, l) → imp (maxFormula P0) l.I)
+
+/-- A store event only ever stores a label whose integrity is already
+    implied by `max(P0)`: the store rule requires `lcur ⊑ l₁`, and the
+    integrity component of `⊑` is covariant (`intLe I I' := imp I I'`).
+    The event is generalized to a variable `α` with an equation
+    hypothesis, since `induction` cannot use a non-variable index. -/
+theorem lio_store_label {PubKey PrivKey : Type}
+    {P0 : Keystore PubKey PrivKey} {ell : Label}
+    {c c' : LIOCfg} {α : Event} (h : LIOStep ell c α c') :
+    LIOInv P0 c → ∀ v l k, α = Event.put v l k → imp (maxFormula P0) l.I := by
+  induction h with
+  | store _h1 h2 =>
+      intro _hInv v l k hα
+      injection hα with _hv hl _hk
+      subst hl
+      exact imp_trans _hInv.1 h2.2.1
+  | ctx _hok _h ih =>
+      rename_i lcur lclr _lcur' _lclr' t _t' E α
+      intro hInv v l k hα
+      exact ih ⟨hInv.1, fun l' hl' =>
+        hInv.2 l' ((compLabels_plug_mem E t l').mpr (Or.inr hl'))⟩ v l k hα
+  | beta _hv => intro _hInv v l k hα; exact Event.noConfusion hα
+  | fix => intro _hInv v l k hα; exact Event.noConfusion hα
+  | ifTrue => intro _hInv v l k hα; exact Event.noConfusion hα
+  | ifFalse => intro _hInv v l k hα; exact Event.noConfusion hα
+  | retStep _hv => intro _hInv v l k hα; exact Event.noConfusion hα
+  | bind => intro _hInv v l k hα; exact Event.noConfusion hα
+  | label _h1 _h2 => intro _hInv v l k hα; exact Event.noConfusion hα
+  | labelOf => intro _hInv v l k hα; exact Event.noConfusion hα
+  | unlabel _h => intro _hInv v l k hα; exact Event.noConfusion hα
+  | getLabel => intro _hInv v l k hα; exact Event.noConfusion hα
+  | getClearance => intro _hInv v l k hα; exact Event.noConfusion hα
+  | lowerClearance _h1 _h2 => intro _hInv v l k hα; exact Event.noConfusion hα
+  | labelJoinOp => intro _hInv v l k hα; exact Event.noConfusion hα
+  | labelMeetOp => intro _hInv v l k hα; exact Event.noConfusion hα
+  | toLabeled _h1 _h2 => intro _hInv v l k hα; exact Event.noConfusion hα
+  | reset _h => intro _hInv v l k hα; exact Event.noConfusion hα
+  | fetchValid _hA _h => intro _hInv v l k hα; exact Event.noConfusion hα
+  | fetchInvalidNothing _hA => intro _hInv v l k hα; exact Event.noConfusion hα
+  | fetchInvalidLabel _hA _h => intro _hInv v l k hα; exact Event.noConfusion hα
+
+/-- One ideal step preserves the floor invariant. -/
+theorem inv_idealStep {PubKey PrivKey : Type}
+    {P0 : Keystore PubKey PrivKey} {ell : Label}
+    {cs cs' : LIOCfg × IdealStore}
+    (h : IdealStep ell cs cs') (hInv : IdealInv P0 cs) : IdealInv P0 cs' := by
+  obtain ⟨hLIO, hStore⟩ := hInv
+  cases h with
+  | internal hStep =>
+      exact ⟨lio_inv_step hStep hLIO, hStore⟩
+  | store hStep =>
+      rename_i c c' σ k v l
+      refine ⟨lio_inv_step hStep hLIO, fun k' v' l' hσ' => ?_⟩
+      by_cases hkk : k' = k
+      · subst hkk
+        dsimp only at hσ'
+        rw [storeUpdate_same] at hσ'
+        simp only [Option.some.injEq, Prod.mk.injEq] at hσ'
+        obtain ⟨rfl, rfl⟩ := hσ'
+        exact lio_store_label hStep hLIO v l k' rfl
+      · dsimp only at hσ'
+        rw [storeUpdate_noteq hkk] at hσ'
+        exact hStore k' v' l' hσ'
+  | fetchValid _hσ hStep => exact ⟨lio_inv_step hStep hLIO, hStore⟩
+  | fetchInvalidNothing _hσ hStep => exact ⟨lio_inv_step hStep hLIO, hStore⟩
+  | fetchInvalidLabel _hσ hStep => exact ⟨lio_inv_step hStep hLIO, hStore⟩
+
+/-- Adversary interactions (§3.2): `skip`, `put ⟨v : l⟩ at k` (the
+    adversary writes a labeled value it constructed), `corrupt v₁ … vₙ`
+    (the adversary deletes keys). -/
+inductive AdvInt where
+  | skip : AdvInt
+  | put : Val → Label → Val → AdvInt
+  | corrupt : List Val → AdvInt
+  deriving DecidableEq, Repr
+
+/-- Validity of an adversary interaction at store level `ℓ` (§3.2): an
+    adversary `put` requires `I(ℓ) ⊑I I(l₁)` — the adversary may only
+    write values whose integrity is at least the store level's. -/
+def advValid (ell : Label) : AdvInt → Prop
+  | .skip => True
+  | .put _ l _ => imp ell.I l.I
+  | .corrupt _ => True
+
+/-- Apply one adversary interaction to an ideal configuration (§3.2). -/
+def applyAdv (a : AdvInt) (cs : LIOCfg × IdealStore) : LIOCfg × IdealStore :=
+  match a with
+  | .skip => cs
+  | .put v l k => (cs.1, storeUpdate cs.2 k (v, l))
+  | .corrupt ks => (cs.1, fun k => if k ∈ ks then none else cs.2 k)
+
+/-- A valid adversary interaction preserves the floor invariant. The
+    `put` case needs the store level's integrity to be implied by
+    `max(P0)` — true definitionally when `ℓ = authorityOf(P0)`, whose
+    integrity is `max(P0)` itself — so it is a hypothesis here. -/
+theorem inv_applyAdv {PubKey PrivKey : Type}
+    {P0 : Keystore PubKey PrivKey} {ell : Label} {a : AdvInt}
+    {cs : LIOCfg × IdealStore}
+    (hEll : imp (maxFormula P0) ell.I) (hvalid : advValid ell a)
+    (hInv : IdealInv P0 cs) : IdealInv P0 (applyAdv a cs) := by
+  obtain ⟨hLIO, hStore⟩ := hInv
+  cases a with
+  | skip => exact ⟨hLIO, hStore⟩
+  | put v l k =>
+      refine ⟨hLIO, fun k' v' l' hσ' => ?_⟩
+      by_cases hkk : k' = k
+      · subst hkk
+        simp only [applyAdv, storeUpdate_same] at hσ'
+        simp only [Option.some.injEq, Prod.mk.injEq] at hσ'
+        obtain ⟨rfl, rfl⟩ := hσ'
+        exact imp_trans hEll hvalid
+      · simp only [applyAdv, storeUpdate_noteq hkk] at hσ'
+        exact hStore k' v' l' hσ'
+  | corrupt ks =>
+      refine ⟨hLIO, fun k' v' l' hσ' => ?_⟩
+      simp only [applyAdv] at hσ'
+      by_cases hmem : k' ∈ ks
+      · rw [if_pos hmem] at hσ'
+        exact Option.noConfusion hσ'
+      · rw [if_neg hmem] at hσ'
+        exact hStore k' v' l' hσ'
+
+/-- A high excursion: a chain of ideal steps starting from a high
+    configuration and ending at a low one (§3.2, Low-to-High-to-Low-Step). -/
+inductive HighSteps (ell : Label) : LIOCfg × IdealStore → LIOCfg × IdealStore → Prop
+  | last {c c' : LIOCfg} {σ σ' : IdealStore}
+      (hhigh : ¬ labelLe c.lcur ell) (hlow : labelLe c'.lcur ell)
+      (h : IdealStep ell (c, σ) (c', σ')) :
+      HighSteps ell (c, σ) (c', σ')
+  | cons {c c' c'' : LIOCfg} {σ σ' σ'' : IdealStore}
+      (hhigh : ¬ labelLe c.lcur ell)
+      (h : IdealStep ell (c, σ) (c', σ'))
+      (h2 : HighSteps ell (c', σ') (c'', σ'')) :
+      HighSteps ell (c, σ) (c'', σ'')
+
+/-- The low-step relation `↷` (Fig. 5, §3.2): from a low configuration,
+    apply one adversary interaction and take ideal steps until the
+    configuration is low again — either in one step (Low-Step) or via a
+    high excursion (Low-to-High-to-Low-Step). -/
+inductive LowStep (ell : Label) : LIOCfg × IdealStore → LIOCfg × IdealStore → Prop
+  | lowStep {c c' : LIOCfg} {σ σ' : IdealStore} {a : AdvInt}
+      (hvalid : advValid ell a)
+      (hPC : labelLe c.lcur ell) (hPC' : labelLe c'.lcur ell)
+      (h : IdealStep ell (applyAdv a (c, σ)) (c', σ')) :
+      LowStep ell (c, σ) (c', σ')
+  | lowHighLow {c c1 c' : LIOCfg} {σ σ1 σ' : IdealStore} {a : AdvInt}
+      (hvalid : advValid ell a)
+      (hPC : labelLe c.lcur ell)
+      (h1 : IdealStep ell (applyAdv a (c, σ)) (c1, σ1))
+      (hhigh : ¬ labelLe c1.lcur ell)
+      (h2 : HighSteps ell (c1, σ1) (c', σ')) :
+      LowStep ell (c, σ) (c', σ')
+
+/-- A high excursion preserves the floor invariant. -/
+theorem inv_highSteps {PubKey PrivKey : Type}
+    {P0 : Keystore PubKey PrivKey} {ell : Label}
+    {cs cs' : LIOCfg × IdealStore}
+    (h : HighSteps ell cs cs') (hInv : IdealInv P0 cs) : IdealInv P0 cs' := by
+  induction h with
+  | last _hhigh _hlow hStep => exact inv_idealStep hStep hInv
+  | cons _hhigh hStep _h2 ih => exact ih (inv_idealStep hStep hInv)
+
+/-- A low step preserves the floor invariant. -/
+theorem inv_lowStep {PubKey PrivKey : Type}
+    {P0 : Keystore PubKey PrivKey} {ell : Label}
+    {cs cs' : LIOCfg × IdealStore} (hEll : imp (maxFormula P0) ell.I)
+    (h : LowStep ell cs cs') (hInv : IdealInv P0 cs) : IdealInv P0 cs' := by
+  cases h with
+  | lowStep hvalid _hPC _hPC' hStep =>
+      exact inv_idealStep hStep (inv_applyAdv hEll hvalid hInv)
+  | lowHighLow hvalid _hPC h1 _hhigh h2 =>
+      exact inv_highSteps h2 (inv_idealStep h1 (inv_applyAdv hEll hvalid hInv))
+
+/-! #### §12.5 — Serialization: the cryptographic store (§4.1, App. A.7)
+
+    **Type identification.** The sketch's `Cryptosystem` separates `Msg`
+    from `Cipher` (`enc : PubKey → Msg → Dist Cipher`), but layered
+    encryption needs to encrypt a ciphertext again, so the store layer
+    is stated for cryptosystems with `Cipher = Msg` — the paper's
+    encryption is bitstring-to-bitstring. The toy cryptosystem already
+    has all types `String`, so it satisfies this; the restriction is
+    recorded as a limitation in the README. -/
+
+/-- A key pair produced by `gen`: the pair `(pk, sk)` occurs among the
+    outcomes of `gen n` for some `n`. -/
+def KeyPair {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (pk : PubKey) (sk : PrivKey) : Prop :=
+  ∃ n, (pk, sk) ∈ (cs.gen n).map Prod.fst
+
+/-- Correctness of a cryptosystem, as a predicate (not a structure
+    field: adding a field would break the audit's `emptyCryptosystem`
+    and `constCryptosystem`). Decryption inverts encryption and
+    verification accepts genuine signatures, for every generated key
+    pair and every outcome of the probabilistic operations. -/
+def CryptoCorrect {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey) : Prop :=
+  (∀ pk sk, KeyPair cs pk sk →
+    ∀ m, ∀ c ∈ (cs.enc pk m).map Prod.fst, cs.dec sk c = m) ∧
+  (∀ pk sk, KeyPair cs pk sk →
+    ∀ m, ∀ s ∈ (cs.sign sk m).map Prod.fst, cs.verify pk m s = true)
+
+/-- The category key for one confidentiality/integrity category
+    (a clause of a label component): the first principal in the clause
+    that holds a private key in the keystore (§4.1, App. A.7). The
+    paper's lazy `create_ck`/`fetch_ck` machinery is abstracted away:
+    keys are resolved directly from the keystore. -/
+def catKey {PubKey PrivKey : Type} (P : Keystore PubKey PrivKey)
+    (cl : Clause) : Option (PubKey × PrivKey) :=
+  match cl with
+  | [] => none
+  | p :: rest =>
+      match P.lookup p with
+      | some (pk, some sk) => some (pk, sk)
+      | _ => catKey P rest
+
+/-- The category keys for a list of clauses, in order, skipping
+    clauses with no resolvable key (§4.1). -/
+def catKeys {PubKey PrivKey : Type} (P : Keystore PubKey PrivKey)
+    (cls : List Clause) : List (PubKey × PrivKey) :=
+  cls.filterMap (catKey P)
+
+theorem mem_catKeys {PubKey PrivKey : Type} {P : Keystore PubKey PrivKey}
+    {cls : List Clause} {pk : PubKey} {sk : PrivKey} :
+    (pk, sk) ∈ catKeys P cls ↔ ∃ cl ∈ cls, catKey P cl = some (pk, sk) := by
+  simp only [catKeys, List.mem_filterMap]
+
+/-- If every clause of `cls` resolves to a genuine key pair, so does
+    every pair in `catKeys P cls`. -/
+theorem keyPair_of_mem_catKeys {Msg Signature PubKey PrivKey : Type}
+    {cs : Cryptosystem Msg Msg Signature PubKey PrivKey}
+    {P : Keystore PubKey PrivKey} {cls : List Clause}
+    (hKeys : ∀ cl ∈ cls, ∃ pk sk, catKey P cl = some (pk, sk) ∧
+      KeyPair cs pk sk) :
+    ∀ pk sk, (pk, sk) ∈ catKeys P cls → KeyPair cs pk sk := by
+  intro pk sk hmem
+  obtain ⟨cl, hcl, hcat⟩ := mem_catKeys.mp hmem
+  obtain ⟨pk', sk', hcat', hkp⟩ := hKeys cl hcl
+  have heq : (pk, sk) = (pk', sk') := Option.some.inj (hcat.symm.trans hcat')
+  rw [Prod.mk.injEq] at heq
+  obtain ⟨rfl, rfl⟩ := heq
+  exact hkp
+
+/-- Layered encryption over a list of category keys (§4.1): encrypt
+    under each key in order, so the first key is the innermost layer.
+    (A clause with no resolvable key contributes no layer — it never
+    appears in `catKeys`.) -/
+def encLayers {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey) :
+    List (PubKey × PrivKey) → Msg → Dist Msg
+  | [], m => Dist.pure m
+  | (pk, _sk) :: rest, m => Dist.bind (cs.enc pk m) (encLayers cs rest)
+
+/-- Layered decryption (§4.1): undo the layers in the reverse order —
+    recurse first, then decrypt with this key, so the first key in the
+    list is decrypted last. -/
+def decLayers {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey) :
+    List (PubKey × PrivKey) → Msg → Msg
+  | [], m => m
+  | (_pk, sk) :: rest, m => cs.dec sk (decLayers cs rest m)
+
+/-- An outcome of a `Dist.bind`: `b` is produced by binding `d` with
+    `f` exactly when some outcome `a` of `d` produces `b` under `f`. -/
+theorem mem_bind_map_fst {α β : Type} {d : Dist α} {f : α → Dist β} {b : β} :
+    b ∈ (Dist.bind d f).map Prod.fst ↔
+    ∃ a ∈ d.map Prod.fst, b ∈ (f a).map Prod.fst := by
+  constructor
+  · intro hb
+    rw [List.mem_map] at hb
+    obtain ⟨x, hx, hxb⟩ := hb
+    rw [Dist.bind, List.mem_bind] at hx
+    obtain ⟨⟨a, w⟩, ha, hx⟩ := hx
+    rw [List.mem_map] at hx
+    obtain ⟨⟨b', w'⟩, hb', hxx⟩ := hx
+    have hbb : b' = b := by
+      have h1 : x = (b', w.mul w') := hxx.symm
+      rw [h1] at hxb
+      exact hxb
+    refine ⟨a, ?_, ?_⟩
+    · rw [List.mem_map]; exact ⟨(a, w), ha, rfl⟩
+    · rw [List.mem_map]; exact ⟨(b', w'), hb', hbb⟩
+  · rintro ⟨a, ha, hb⟩
+    rw [List.mem_map] at ha hb ⊢
+    obtain ⟨⟨a', w⟩, ha', haa⟩ := ha
+    obtain ⟨⟨b', w'⟩, hb', hbb⟩ := hb
+    have haa' : a' = a := haa
+    have hbb' : b' = b := hbb
+    rw [← haa'] at hb'
+    refine ⟨(b', Frac.mul w w'), ?_, hbb'⟩
+    · rw [Dist.bind, List.mem_bind]
+      refine ⟨(a', w), ha', ?_⟩
+      rw [List.mem_map]
+      exact ⟨(b', w'), hb', rfl⟩
+
+/-- Layered decryption inverts layered encryption, for every outcome
+    of the probabilistic encryption (the analogue of `Clio.lean`'s
+    `decFor_encFor`, adapted to the sketch's probabilistic `enc`). -/
+theorem decLayers_encLayers {Msg Signature PubKey PrivKey : Type}
+    {cs : Cryptosystem Msg Msg Signature PubKey PrivKey}
+    (hCorrect : CryptoCorrect cs)
+    (ks : List (PubKey × PrivKey)) (m : Msg) :
+    (∀ pk sk, (pk, sk) ∈ ks → KeyPair cs pk sk) →
+    ∀ c ∈ (encLayers cs ks m).map Prod.fst, decLayers cs ks c = m := by
+  induction ks generalizing m with
+  | nil =>
+      intro _hPairs c hc
+      simp [encLayers, decLayers, Dist.pure] at hc ⊢
+      exact hc
+  | cons head rest ih =>
+      obtain ⟨pk, sk⟩ := head
+      intro hPairs c hc
+      simp only [encLayers] at hc
+      rw [mem_bind_map_fst] at hc
+      obtain ⟨c1, hc1, hc2⟩ := hc
+      have hdec : decLayers cs rest c = c1 :=
+        ih c1 (fun pk sk h => hPairs pk sk (List.mem_cons_of_mem _ h)) c hc2
+      show cs.dec sk (decLayers cs rest c) = m
+      rw [hdec]
+      exact hCorrect.1 pk sk (hPairs pk sk (List.mem_cons_self _ _)) m c1 hc1
+
+/-- Concatenated signatures, one per integrity category key (§4.1). -/
+def signLayers {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey) :
+    List (PubKey × PrivKey) → Msg → Dist (List Signature)
+  | [], _m => Dist.pure []
+  | (_pk, sk) :: rest, m =>
+      Dist.bind (cs.sign sk m) fun s =>
+        Dist.bind (signLayers cs rest m) fun ss =>
+          Dist.pure (s :: ss)
+
+/-- Verify a concatenated signature list against the integrity keys. -/
+def verifyLayers {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey) :
+    List (PubKey × PrivKey) → Msg → List Signature → Bool
+  | [], _m, _sigs => true
+  | (pk, _sk) :: rest, m, s :: sigs =>
+      cs.verify pk m s && verifyLayers cs rest m sigs
+  | _ :: _, _, [] => false
+
+/-- A signature list produced by `signLayers` verifies (the analogue
+    of `Clio.lean`'s `verifyFor_signFor`). -/
+theorem verifyLayers_signLayers {Msg Signature PubKey PrivKey : Type}
+    {cs : Cryptosystem Msg Msg Signature PubKey PrivKey}
+    (hCorrect : CryptoCorrect cs)
+    (ks : List (PubKey × PrivKey)) (m : Msg) :
+    (∀ pk sk, (pk, sk) ∈ ks → KeyPair cs pk sk) →
+    ∀ sigs ∈ (signLayers cs ks m).map Prod.fst,
+      verifyLayers cs ks m sigs = true := by
+  induction ks generalizing m with
+  | nil =>
+      intro _hPairs sigs hsigs
+      simp [signLayers, Dist.pure] at hsigs
+      subst hsigs
+      rfl
+  | cons head rest ih =>
+      obtain ⟨pk, sk⟩ := head
+      intro hPairs sigs hsigs
+      simp only [signLayers] at hsigs
+      rw [mem_bind_map_fst] at hsigs
+      obtain ⟨s, hs, hsigs⟩ := hsigs
+      rw [mem_bind_map_fst] at hsigs
+      obtain ⟨ss0, hss0, hsigs⟩ := hsigs
+      simp only [Dist.pure, List.map_cons, List.map_nil,
+        List.mem_singleton] at hsigs
+      subst hsigs
+      show (cs.verify pk m s && verifyLayers cs rest m ss0) = true
+      rw [Bool.and_eq_true]
+      refine ⟨?_, ?_⟩
+      · exact hCorrect.2 pk sk (hPairs pk sk (List.mem_cons_self _ _)) m s hs
+      · exact ih m (fun pk sk h => hPairs pk sk (List.mem_cons_of_mem _ h))
+          ss0 hss0
+
+/-- The label-level wrappers: encryption/decryption over the
+    confidentiality categories, signing/verification over the integrity
+    categories (§4.1). -/
+def encForLabel {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (P : Keystore PubKey PrivKey) (l : Label) : Msg → Dist Msg :=
+  encLayers cs (catKeys P l.C)
+
+def decForLabel {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (P : Keystore PubKey PrivKey) (l : Label) : Msg → Msg :=
+  decLayers cs (catKeys P l.C)
+
+def signForLabel {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (P : Keystore PubKey PrivKey) (l : Label) : Msg → Dist (List Signature) :=
+  signLayers cs (catKeys P l.I)
+
+def verifyForLabel {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (P : Keystore PubKey PrivKey) (l : Label) : Msg → List Signature → Bool :=
+  verifyLayers cs (catKeys P l.I)
+
+/-- A codec between stored payloads `(value, key, version)` — the key
+    is a `Val`, as in the paper — and
+    cryptosystem messages, plus bundling of a message with its
+    signatures. The sketch's `Cryptosystem` has no serialization of
+    values into `Msg` and no bundling operation (unlike `Clio.lean`'s
+    `Crypto.bundle`), so the codec is an explicit parameter of the
+    store layer, with injectivity as its correctness condition. -/
+structure Codec (Msg Signature : Type) where
+  encode : Val × Val × Nat → Msg
+  decode : Msg → Option (Val × Val × Nat)
+  decode_encode : ∀ x, decode (encode x) = some x
+  bundle : Msg → List Signature → Msg
+  unbundle : Msg → Option (Msg × List Signature)
+  -- Only the encoded-message case is needed: `serialize` bundles only
+  -- encoded payloads, and `bundle` need not preserve an arbitrary `m`.
+  unbundle_bundle : ∀ x ss, unbundle (bundle (encode x) ss) = some (encode x, ss)
+
+/-- Serialize (§4.1): sign the encoded payload per integrity category,
+    bundle the payload with its signatures, then encrypt per
+    confidentiality category. -/
+def serialize {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature) (P : Keystore PubKey PrivKey) (l : Label)
+    (v : Val) (k : Val) (n : Nat) : Dist Msg :=
+  Dist.bind (signForLabel cs P l (codec.encode (v, k, n))) fun sigs =>
+    encForLabel cs P l (codec.bundle (codec.encode (v, k, n)) sigs)
+
+/-- Deserialize (§4.1): decrypt per confidentiality category, unbundle,
+    decode, and check the embedded key, the version against the last
+    seen version, and the integrity signatures. Returns the labeled
+    value on success, `none` on any failure (missing/corrupt entry,
+    replay, wrong key, bad signature). -/
+def deserialize {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature) (P : Keystore PubKey PrivKey) (l : Label)
+    (c : Msg) (k : Val) (n : Nat) : Option (Val × Label) :=
+  match codec.unbundle (decForLabel cs P l c) with
+  | none => none
+  | some (m, sigs) =>
+      match codec.decode m with
+      | none => none
+      | some (v, k', n') =>
+          if k' = k then
+            if n ≤ n' then
+              if verifyForLabel cs P l m sigs = true then some (v, l)
+              else none
+            else none
+          else none
+
+/-- Deserialization inverts serialization (the analogue of `Clio.lean`'s
+    `deserialize_serialize`): every ciphertext outcome of `serialize`
+    deserializes to the stored value at its label, provided every
+    confidentiality and integrity category of `l` resolves to a genuine
+    key pair in the keystore. -/
+theorem deserialize_serialize {Msg Signature PubKey PrivKey : Type}
+    {cs : Cryptosystem Msg Msg Signature PubKey PrivKey}
+    (hCorrect : CryptoCorrect cs)
+    (codec : Codec Msg Signature) (P : Keystore PubKey PrivKey) (l : Label)
+    (v : Val) (k : Val) (n : Nat)
+    (hKeys : ∀ cl ∈ l.C ++ l.I, ∃ pk sk, catKey P cl = some (pk, sk) ∧
+      KeyPair cs pk sk) :
+    ∀ c ∈ (serialize cs codec P l v k n).map Prod.fst,
+      deserialize cs codec P l c k n = some (v, l) := by
+  intro c hc
+  simp only [serialize] at hc
+  rw [mem_bind_map_fst] at hc
+  obtain ⟨sigs, hsigs, hc⟩ := hc
+  have hdec : decForLabel cs P l c =
+      codec.bundle (codec.encode (v, k, n)) sigs := by
+    apply decLayers_encLayers hCorrect (catKeys P l.C)
+      (codec.bundle (codec.encode (v, k, n)) sigs)
+      (keyPair_of_mem_catKeys (fun cl hcl => hKeys cl (List.mem_append_left _ hcl)))
+    exact hc
+  have hverify : verifyForLabel cs P l (codec.encode (v, k, n)) sigs = true :=
+    verifyLayers_signLayers hCorrect (catKeys P l.I) (codec.encode (v, k, n))
+      (keyPair_of_mem_catKeys (fun cl hcl => hKeys cl (List.mem_append_right _ hcl)))
+      sigs hsigs
+  simp only [deserialize, hdec, codec.unbundle_bundle, codec.decode_encode, hverify]
+  simp
+
+/-! #### §12.6 — Decidable implication and the low test
+
+    `imp` (and hence `labelLe`) is a `∀`-statement over all valuations
+    `Principal → Bool`, so it is not decidable in general. But a CNF
+    formula only depends on the valuation at its own principals, so
+    implication is decidable by checking every assignment over the
+    finitely many principals appearing in the two formulas. The real
+    layer (§12.7) uses `labelLeDec` for its "until low again" test. -/
+
+/-- `evalClause` depends only on the valuation at the clause's principals. -/
+theorem evalClause_eq_of_agree {v₁ v₂ : Principal → Bool} {cl : Clause}
+    (h : ∀ p ∈ cl, v₁ p = v₂ p) : evalClause v₁ cl = evalClause v₂ cl := by
+  induction cl with
+  | nil => rfl
+  | cons p rest ih =>
+      have h1 : v₁ p = v₂ p := h p (List.mem_cons_self _ _)
+      have h2 : evalClause v₁ rest = evalClause v₂ rest :=
+        ih (fun q hq => h q (List.mem_cons_of_mem _ hq))
+      show (v₁ p || evalClause v₁ rest) = (v₂ p || evalClause v₂ rest)
+      rw [h1, h2]
+
+/-- `evalCNF` depends only on the valuation at the formula's principals. -/
+theorem evalCNF_eq_of_agree {v₁ v₂ : Principal → Bool} {F : CNF}
+    (h : ∀ p ∈ F.bind id, v₁ p = v₂ p) : evalCNF v₁ F = evalCNF v₂ F := by
+  induction F with
+  | nil => rfl
+  | cons cl rest ih =>
+      have h1 : evalClause v₁ cl = evalClause v₂ cl :=
+        evalClause_eq_of_agree (fun p hp => h p (List.mem_append_left _ hp))
+      have h2 : evalCNF v₁ rest = evalCNF v₂ rest :=
+        ih (fun p hp => h p (List.mem_append_right _ hp))
+      show (evalClause v₁ cl && evalCNF v₁ rest)
+        = (evalClause v₂ cl && evalCNF v₂ rest)
+      rw [h1, h2]
+
+/-- A valuation built from an assignment over a principal list: the
+    assignment is a list of Bools aligned with the principal list. -/
+def valOf : List Principal → List Bool → Principal → Bool
+  | [], _ => fun _ => false
+  | _ :: _, [] => fun _ => false
+  | p :: rest, b :: assign => fun q => if q = p then b else valOf rest assign q
+
+/-- All assignments over a principal list (one Bool per principal). -/
+def allAssigns : List Principal → List (List Bool)
+  | [] => [[]]
+  | _ :: rest => (allAssigns rest).bind fun a => [false :: a, true :: a]
+
+theorem mem_allAssigns {prins : List Principal} {assign : List Bool} :
+    assign ∈ allAssigns prins ↔ assign.length = prins.length := by
+  induction prins generalizing assign with
+  | nil =>
+      simp only [allAssigns, List.mem_singleton, List.length_nil]
+      constructor
+      · intro h; subst h; rfl
+      · intro h
+        cases assign with
+        | nil => rfl
+        | cons _ _ => simp at h
+  | cons p rest ih =>
+      constructor
+      · intro h
+        simp only [allAssigns, List.mem_bind] at h
+        obtain ⟨a, ha, hmem⟩ := h
+        rcases List.mem_cons.mp hmem with h | h
+        · subst h; simp [ih.mp ha]
+        · rw [List.mem_singleton] at h; subst h; simp [ih.mp ha]
+      · intro h
+        cases assign with
+        | nil => simp at h
+        | cons b assign' =>
+            have hlen : assign'.length = rest.length := by
+              simp only [List.length_cons] at h ⊢; omega
+            apply List.mem_bind.mpr
+            refine ⟨assign', ih.mpr hlen, ?_⟩
+            cases b <;> simp
+
+/-- The valuation built from `prins.map v` agrees with `v` on `prins`. -/
+theorem valOf_map {v : Principal → Bool} (prins : List Principal) :
+    ∀ p ∈ prins, valOf prins (prins.map v) p = v p := by
+  induction prins with
+  | nil => intro p hp; exact absurd hp (by simp)
+  | cons p₀ rest ih =>
+      intro p hp
+      by_cases hpp : p = p₀
+      · subst hpp
+        simp [valOf]
+      · have hp' : p ∈ rest := by
+          rcases List.mem_cons.mp hp with h | h
+          · exact absurd h hpp
+          · exact h
+        have h2 := ih p hp'
+        show (if p = p₀ then v p₀ else valOf rest (rest.map v) p) = v p
+        rw [if_neg hpp]
+        exact h2
+
+/-- The principals appearing in either of two formulas. -/
+def impDecPrins (F G : CNF) : List Principal := (F ++ G).bind id
+
+theorem mem_impDecPrins_left {F G : CNF} {p : Principal}
+    (h : p ∈ F.bind id) : p ∈ impDecPrins F G := by
+  obtain ⟨cl, hcl, hp⟩ := List.mem_bind.mp h
+  simp only [impDecPrins]
+  exact List.mem_bind.mpr ⟨cl, List.mem_append_left _ hcl, hp⟩
+
+theorem mem_impDecPrins_right {F G : CNF} {p : Principal}
+    (h : p ∈ G.bind id) : p ∈ impDecPrins F G := by
+  obtain ⟨cl, hcl, hp⟩ := List.mem_bind.mp h
+  simp only [impDecPrins]
+  exact List.mem_bind.mpr ⟨cl, List.mem_append_right _ hcl, hp⟩
+
+/-- Decidable semantic implication: check every assignment over the
+    principals appearing in `F` or `G`. -/
+def impDec (F G : CNF) : Bool :=
+  (allAssigns (impDecPrins F G)).all fun assign =>
+    (!evalCNF (valOf (impDecPrins F G) assign) F) ||
+    evalCNF (valOf (impDecPrins F G) assign) G
+
+theorem impDec_sound {F G : CNF} (h : impDec F G = true) : imp F G := by
+  intro v hvF
+  simp only [impDec, List.all_eq_true] at h
+  have hmem : (impDecPrins F G).map v ∈ allAssigns (impDecPrins F G) :=
+    mem_allAssigns.mpr (by simp [List.length_map])
+  have hpass := h _ hmem
+  have hagree : ∀ p ∈ impDecPrins F G,
+      valOf (impDecPrins F G) ((impDecPrins F G).map v) p = v p :=
+    fun p hp => valOf_map _ p hp
+  have hagreeF : evalCNF (valOf (impDecPrins F G) ((impDecPrins F G).map v)) F
+      = evalCNF v F :=
+    evalCNF_eq_of_agree (fun p hp => hagree p (mem_impDecPrins_left hp))
+  have hagreeG : evalCNF (valOf (impDecPrins F G) ((impDecPrins F G).map v)) G
+      = evalCNF v G :=
+    evalCNF_eq_of_agree (fun p hp => hagree p (mem_impDecPrins_right hp))
+  rw [hagreeF, hagreeG] at hpass
+  rw [hvF] at hpass
+  simpa using hpass
+
+theorem impDec_complete {F G : CNF} (h : imp F G) : impDec F G = true := by
+  simp only [impDec, List.all_eq_true]
+  intro assign _hassign
+  have himp := h (valOf (impDecPrins F G) assign)
+  by_cases hF : evalCNF (valOf (impDecPrins F G) assign) F = true
+  · simp [hF, himp hF]
+  · simp [hF]
+
+/-- Decidable label order: `labelLe l l'` with the contravariant
+    confidentiality component flipped, as in `confLe`. -/
+def labelLeDec (l l' : Label) : Bool :=
+  impDec l'.C l.C && impDec l.I l'.I && impDec l.A l'.A
+
+theorem labelLeDec_iff (l l' : Label) :
+    labelLeDec l l' = true ↔ labelLe l l' := by
+  simp only [labelLeDec, labelLe, confLe, intLe, availLe, Bool.and_eq_true]
+  constructor
+  · intro h
+    obtain ⟨⟨h1, h2⟩, h3⟩ := h
+    exact ⟨impDec_sound h1, impDec_sound h2, impDec_sound h3⟩
+  · intro h
+    obtain ⟨h1, h2, h3⟩ := h
+    exact ⟨⟨impDec_complete h1, impDec_complete h2⟩, impDec_complete h3⟩
+
+/-! #### §12.7 — The real layer (Fig. 6/7, App. A.8)
+
+The real semantics is the LIO semantics running on the cryptographic
+store: a configuration is `⟨c, ℛ, V⟩` — the LIO configuration `c`, the
+distribution `ℛ` over interaction histories (the store's history of
+`put`s), and the version map `V`. `realStepFn` is one real step
+`⟨c, ℛ, V⟩ ⇝p ⟨c′, ℛ′, V′⟩`; `lowStepFn` is one low step `↷p` (apply
+the adversary's strategy, take one step, run until low again); `stepP`
+is `step^ℓ_P`: `j` low steps from the starting configuration, returning
+a distribution over interaction distributions — the shape the sketch's
+`ClioModel.step` already has.
+
+Stuck configurations: `realStepFn` returns the configuration unchanged
+(a self-loop) rather than the empty distribution, so that a terminating
+program's low steps still produce a result; the excursion idles there.
+This is a deviation from the paper, which assumes programs always take
+`j` low steps — see `runUntilLow`. The adversary's `corrupt` interaction
+needs no constructor here: the strategy `S : ℛ → ℛ` is an arbitrary
+function on distributions, so it can drop or rewrite entries on its
+own.
+-/
+
+/-- Real (cryptographic) interactions: `skip`, or `put` of a ciphertext
+    at a key with its label (§4, Fig. 6). The adversary's interactions
+    are ciphertext puts (via the strategy) and the store's own puts. -/
+inductive RealInt (Msg : Type) where
+  | skip : RealInt Msg
+  | putBits : Msg → Label → Val → RealInt Msg
+  deriving DecidableEq, Repr
+
+/-- A real configuration `⟨c, ℛ, V⟩` (Fig. 6): the LIO configuration,
+    the distribution over interaction histories, the version map, and
+    the keystore. -/
+structure RealCfg (Msg PubKey PrivKey : Type) where
+  cfg : LIOCfg
+  inters : Dist (List (RealInt Msg))
+  versions : Val → Nat
+  keystore : Keystore PubKey PrivKey
+
+/-- Map a function over the outcomes of a distribution (weights
+    unchanged). -/
+def distMap {α β : Type} (f : α → β) (d : Dist α) : Dist β :=
+  d.map fun (a, w) => (f a, w)
+
+/-- Store update for the real store: `Val → Option (Msg × Label)`. -/
+def realUpdate {Msg : Type} (σ : Val → Option (Msg × Label)) (k : Val)
+    (x : Msg × Label) : Val → Option (Msg × Label) :=
+  fun k' => if k' = k then some x else σ k'
+
+/-- The real store derived from an interaction history (§4.1, App.
+    A.8): the last `putBits` at each key wins; `skip` changes nothing. -/
+def realStoreOf {Msg : Type} (inters : List (RealInt Msg)) :
+    Val → Option (Msg × Label) :=
+  inters.foldl (fun σ i =>
+    match i with
+    | .skip => σ
+    | .putBits c l k => realUpdate σ k (c, l)) (fun _ => none)
+
+/-- Is `t` itself a redex — a term the pure/store/fetch rules step
+    directly, with no need to descend into a subterm? -/
+def isRedex : Term → Bool
+  | .app (.lam _) t2 => isValue t2
+  | .fix (.lam _) => true
+  | .if_ (.val (.bool _)) _ _ => true
+  | .ret v => isValue v
+  | .bind (.done _) _ => true
+  | .label (.labLit _) (.val _) => true
+  | .labelOf (.val (.labeled _ _)) => true
+  | .unlabel (.val (.labeled _ _)) => true
+  | .getLabel => true
+  | .getClearance => true
+  | .lowerClearance (.labLit _) => true
+  | .joinOp (.labLit _) (.labLit _) => true
+  | .meetOp (.labLit _) (.labLit _) => true
+  | .toLabeled (.labLit _) _ => true
+  | .comp _ _ _ (.done _) => true
+  | .store (.val _) (.val (.labeled _ _)) => true
+  | .fetch (.val _) (.val (.labeled _ _)) => true
+  | _ => false
+
+/-- Inner redex search: descend into a context position (only when the
+    stored side is a value), returning the redex itself when a subterm
+    is one. Structurally recursive on the term. -/
+def findRedexInner : Term → Option (ECtx × Term)
+  | .app t1 t2 =>
+      if isValue t1 then
+        (if isRedex t2 then some (.hole, t2) else findRedexInner t2).map
+          fun (E, r) => (.appR t1 E, r)
+      else
+        (if isRedex t1 then some (.hole, t1) else findRedexInner t1).map
+          fun (E, r) => (.appL E t2, r)
+  | .if_ c t2 t3 =>
+      (if isRedex c then some (.hole, c) else findRedexInner c).map
+        fun (E, r) => (.ifC E t2 t3, r)
+  | .bind t1 t2 =>
+      (if isRedex t1 then some (.hole, t1) else findRedexInner t1).map
+        fun (E, r) => (.bindL E t2, r)
+  | .label t1 t2 =>
+      if isValue t1 then
+        (if isRedex t2 then some (.hole, t2) else findRedexInner t2).map
+          fun (E, r) => (.labelR t1 E, r)
+      else
+        (if isRedex t1 then some (.hole, t1) else findRedexInner t1).map
+          fun (E, r) => (.labelL E t2, r)
+  | .labelOf t =>
+      (if isRedex t then some (.hole, t) else findRedexInner t).map
+        fun (E, r) => (.labelOfC E, r)
+  | .unlabel t =>
+      (if isRedex t then some (.hole, t) else findRedexInner t).map
+        fun (E, r) => (.unlabelC E, r)
+  | .lowerClearance t =>
+      (if isRedex t then some (.hole, t) else findRedexInner t).map
+        fun (E, r) => (.lowerClearanceC E, r)
+  | .toLabeled t1 t2 =>
+      (if isRedex t1 then some (.hole, t1) else findRedexInner t1).map
+        fun (E, r) => (.toLabeledL E t2, r)
+  | .comp l1 l3 l2 t =>
+      (if isRedex t then some (.hole, t) else findRedexInner t).map
+        fun (E, r) => (.compC l1 l3 l2 E, r)
+  | .store t1 t2 =>
+      if isValue t1 then
+        (if isRedex t2 then some (.hole, t2) else findRedexInner t2).map
+          fun (E, r) => (.storeR t1 E, r)
+      else
+        (if isRedex t1 then some (.hole, t1) else findRedexInner t1).map
+          fun (E, r) => (.storeL E t2, r)
+  | .fetch t1 t2 =>
+      if isValue t1 then
+        (if isRedex t2 then some (.hole, t2) else findRedexInner t2).map
+          fun (E, r) => (.fetchR t1 E, r)
+      else
+        (if isRedex t1 then some (.hole, t1) else findRedexInner t1).map
+          fun (E, r) => (.fetchL E t2, r)
+  | .joinOp t1 t2 =>
+      if isValue t1 then
+        (if isRedex t2 then some (.hole, t2) else findRedexInner t2).map
+          fun (E, r) => (.joinR t1 E, r)
+      else
+        (if isRedex t1 then some (.hole, t1) else findRedexInner t1).map
+          fun (E, r) => (.joinL E t2, r)
+  | .meetOp t1 t2 =>
+      if isValue t1 then
+        (if isRedex t2 then some (.hole, t2) else findRedexInner t2).map
+          fun (E, r) => (.meetR t1 E, r)
+      else
+        (if isRedex t1 then some (.hole, t1) else findRedexInner t1).map
+          fun (E, r) => (.meetL E t2, r)
+  | _ => none
+
+/-- Find the leftmost-outermost redex of a term, following the context
+    grammar of §12.2: descend into a context position only when the
+    stored side is a value. `toLabeled` has only the first-arg context,
+    so its second argument never steps before the rule fires; `fix` has
+    no context, so `fix t` with `t` not a lambda is stuck. -/
+def findRedex (t : Term) : Option (ECtx × Term) :=
+  if isRedex t then some (.hole, t) else findRedexInner t
+
+/-- One pure step, as a function, for a redex `r` in configuration `c`:
+    the new inner configuration and the emitted event, or `none` if `r`
+    is not a pure redex or a premise fails. (Store/fetch redexes are
+    handled by `realStepFn`, which consults the store.) Premises are
+    checked with the decidable `labelLeDec` (§12.6); `labelLeDec_iff`
+    connects them to the `labelLe` premises of `LIOStep`. -/
+def pureStep (_ell : Label) (c : LIOCfg) (r : Term) : Option (LIOCfg × Event) :=
+  match r with
+  | .app (.lam t1) t2 =>
+      if isValue t2 then some (⟨c.lcur, c.lclr, Term.subst t1 0 t2⟩, .skip) else none
+  | .fix (.lam t) =>
+      some (⟨c.lcur, c.lclr, Term.subst t 0 (.fix (.lam t))⟩, .skip)
+  | .if_ (.val (.bool true)) t2 _t3 => some (⟨c.lcur, c.lclr, t2⟩, .skip)
+  | .if_ (.val (.bool false)) _t2 t3 => some (⟨c.lcur, c.lclr, t3⟩, .skip)
+  | .ret v =>
+      if isValue v then some (⟨c.lcur, c.lclr, .done v⟩, .skip) else none
+  | .bind (.done v) t2 => some (⟨c.lcur, c.lclr, .app t2 v⟩, .skip)
+  | .label (.labLit l1) (.val v) =>
+      if labelLeDec c.lcur l1 && labelLeDec l1 c.lclr then
+        some (⟨c.lcur, c.lclr, .ret (.val (.labeled v l1))⟩, .skip)
+      else none
+  | .labelOf (.val (.labeled _v l)) =>
+      some (⟨c.lcur, c.lclr, .ret (.labLit l)⟩, .skip)
+  | .unlabel (.val (.labeled v l)) =>
+      if labelLeDec (labelJoin c.lcur l) c.lclr then
+        some (⟨labelJoin c.lcur l, c.lclr, .ret (.val v)⟩, .skip)
+      else none
+  | .getLabel => some (⟨c.lcur, c.lclr, .ret (.labLit c.lcur)⟩, .skip)
+  | .getClearance => some (⟨c.lcur, c.lclr, .ret (.labLit c.lclr)⟩, .skip)
+  | .lowerClearance (.labLit l1) =>
+      if labelLeDec c.lcur l1 && labelLeDec l1 c.lclr then
+        some (⟨c.lcur, l1, .ret (.val .unit)⟩, .skip)
+      else none
+  | .joinOp (.labLit l1) (.labLit l2) =>
+      some (⟨c.lcur, c.lclr, .labLit (labelJoin l1 l2)⟩, .skip)
+  | .meetOp (.labLit l1) (.labLit l2) =>
+      some (⟨c.lcur, c.lclr, .labLit (labelMeet l1 l2)⟩, .skip)
+  | .toLabeled (.labLit l1) t =>
+      if labelLeDec c.lcur l1 && labelLeDec l1 c.lclr then
+        some (⟨c.lcur, c.lclr, .comp c.lcur c.lclr l1 t⟩, .skip)
+      else none
+  | .comp l1 l3 l2 (.done v) =>
+      if labelLeDec c.lcur l2 then
+        some (⟨l1, l3, .label (.labLit l2) v⟩, .skip)
+      else none
+  | _ => none
+
+/-- One real step `⟨c, ℛ, V⟩ ⇝p ⟨c′, ℛ′, V′⟩` (Fig. 6): find the
+    redex; a store redex serializes and appends a `putBits`; a fetch
+    redex consults the store derived from each history `R ∈ ℛ`; an
+    internal redex steps purely. A stuck configuration (no redex, or a
+    failed premise) steps to itself, so the excursion idles there. -/
+def realStepFn {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature) (ell : Label)
+    (rc : RealCfg Msg PubKey PrivKey) : Dist (RealCfg Msg PubKey PrivKey) :=
+  match findRedex rc.cfg.term with
+  | none => Dist.pure rc
+  | some (E, r) =>
+      match r with
+      | .store (.val k) (.val (.labeled v l1)) =>
+          if labelLeDec rc.cfg.lcur ell && labelLeDec rc.cfg.lcur l1 then
+            let n := rc.versions k + 1
+            Dist.bind (serialize cs codec rc.keystore l1 v k n) fun c =>
+              Dist.pure
+                { cfg := ⟨rc.cfg.lcur, rc.cfg.lclr,
+                    plug E (.ret (.val .unit))⟩,
+                  inters := distMap (fun R => R ++ [.putBits c l1 k]) rc.inters,
+                  versions := fun k' => if k' = k then n else rc.versions k',
+                  keystore := rc.keystore }
+          else Dist.pure rc
+      | .fetch (.val k) (.val (.labeled vd ld)) =>
+          if impDec ell.A ld.A then
+            Dist.bind rc.inters fun R =>
+              let σ := realStoreOf R
+              match σ k with
+              | none =>
+                  Dist.pure { rc with cfg :=
+                    ⟨rc.cfg.lcur, rc.cfg.lclr, plug E (.ret (.val (.labeled vd ld)))⟩ }
+              | some (c, _l) =>
+                  match deserialize cs codec rc.keystore ld c k (rc.versions k) with
+                  | none =>
+                      Dist.pure { rc with cfg :=
+                        ⟨rc.cfg.lcur, rc.cfg.lclr, plug E (.ret (.val (.labeled vd ld)))⟩ }
+                  | some (v, l') =>
+                      if labelLeDec l' ld then
+                        Dist.pure { rc with cfg :=
+                          ⟨rc.cfg.lcur, rc.cfg.lclr, plug E (.ret (.val (.labeled v l')))⟩ }
+                      else
+                        Dist.pure { rc with cfg :=
+                          ⟨rc.cfg.lcur, rc.cfg.lclr, plug E (.ret (.val (.labeled vd ld)))⟩ }
+          else Dist.pure rc
+      | _ =>
+          match pureStep ell rc.cfg r with
+          | some (c', .skip) =>
+              Dist.pure { rc with cfg := ⟨c'.lcur, c'.lclr, plug E c'.term⟩ }
+          | _ => Dist.pure rc
+
+/-- Run real steps until the configuration is low again, or the fuel
+    runs out (Fig. 5's "until low"; the fuel is a bound the paper does
+    not give — it assumes programs always take `j` low steps, so the
+    excursion always returns to low). If the fuel runs out first, the
+    current configuration is returned as-is. -/
+def runUntilLow {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature) (ell : Label) :
+    Nat → RealCfg Msg PubKey PrivKey → Dist (RealCfg Msg PubKey PrivKey)
+  | 0, rc => Dist.pure rc
+  | fuel + 1, rc =>
+      if labelLeDec rc.cfg.lcur ell then Dist.pure rc
+      else Dist.bind (realStepFn cs codec ell rc) (runUntilLow cs codec ell fuel)
+
+/-- One low step `↷p` (Fig. 5): apply the strategy to the interaction
+    distribution, take one real step, then run until low again. -/
+def lowStepFn {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature) (ell : Label)
+    (S : Dist (List (RealInt Msg)) → Dist (List (RealInt Msg)))
+    (fuel : Nat) (rc : RealCfg Msg PubKey PrivKey) :
+    Dist (RealCfg Msg PubKey PrivKey) :=
+  Dist.bind (realStepFn cs codec ell { rc with inters := S rc.inters })
+    (runUntilLow cs codec ell fuel)
+
+/-- `j` low steps, as a distribution transformer (helper for `stepP`). -/
+def stepPGo {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature) (ell : Label)
+    (S : Dist (List (RealInt Msg)) → Dist (List (RealInt Msg)))
+    (fuel : Nat) : Nat → Dist (RealCfg Msg PubKey PrivKey) →
+      Dist (RealCfg Msg PubKey PrivKey)
+  | 0, d => d
+  | j' + 1, d => stepPGo cs codec ell S fuel j' (Dist.bind d (lowStepFn cs codec ell S fuel))
+
+/-- `step^ℓ_P` (Fig. 7, §5): `j` low steps starting from
+    `⟨lcur0, Clr(P) | t⟩` with the empty interaction history and all
+    versions at 0, returning a distribution over interaction
+    distributions — the shape the sketch's `ClioModel.step` already
+    has. The fuel per low step is fixed at 1024, a bound the paper
+    does not give. -/
+def stepP {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature) (P : Keystore PubKey PrivKey)
+    (ell : Label) (lcur0 : Label) (t : Term)
+    (S : Dist (List (RealInt Msg)) → Dist (List (RealInt Msg))) (j : Nat) :
+    Dist (Dist (List (RealInt Msg))) :=
+  let init : RealCfg Msg PubKey PrivKey :=
+    { cfg := ⟨lcur0, clearanceLabel P, t⟩,
+      inters := Dist.pure [],
+      versions := fun _ => 0,
+      keystore := P }
+  distMap (fun rc => rc.inters) (stepPGo cs codec ell S 1024 j (Dist.pure init))
+
+/-- Low equivalence `=Cℓ` (App. A.5) for labeled values: same label;
+    if the label's confidentiality is below `ℓ`'s, the values must be
+    equal; otherwise only their types must agree. -/
+def lowEquivC (ell : Label) (x y : Val × Label) : Prop :=
+  x.2 = y.2 ∧ valType x.1 = valType y.1 ∧
+  (confLe x.2.C ell.C → x.1 = y.1)
+
+/-- Generate a keystore for the protected principals: each gets a fresh
+    key pair from `cs.gen`, with the private key stored. -/
+def genKeystoreOf {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey) :
+    List String → Nat → Dist (Keystore PubKey PrivKey)
+  | [], _ => Dist.pure []
+  | p :: rest, n =>
+      Dist.bind (cs.gen n) fun (pk, sk) =>
+        Dist.bind (genKeystoreOf cs rest n) fun ks =>
+          Dist.pure ((p, (pk, some sk)) :: ks)
+
+/-- The labeled values obtainable from a trace (§5.2's `Values_P(R)`):
+    deserialize each `putBits` entry with version floor 0. Replay
+    protection via the version map is not tracked here — this is an
+    approximation used only for the `freshHighValue` test. -/
+def valuesOf {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature) (P : Keystore PubKey PrivKey) :
+    List (RealInt Msg) → List (Val × Label)
+  | [] => []
+  | .skip :: rest => valuesOf cs codec P rest
+  | .putBits c l k :: rest =>
+      match deserialize cs codec P l c k 0 with
+      | some (v, l') => (v, l') :: valuesOf cs codec P rest
+      | none => valuesOf cs codec P rest
+
+/-- Does the trace `R'` contain a valid high value for principal `p`
+    (its integrity implies `p`) that the trace `R` does not? (§5.2's
+    `freshHighValue`.) -/
+def hasFreshHighValue {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature) (P : Keystore PubKey PrivKey)
+    (p : String) (R R' : List (RealInt Msg)) : Bool :=
+  let vals := valuesOf cs codec P R
+  let vals' := valuesOf cs codec P R'
+  vals'.any fun (b, l₁) =>
+    impDec l₁.I [[p]] &&
+      !(vals.any fun (b', l₁') => (b' == b) && (l₁' == l₁))
+
+/-- The concrete LIO model: the sketch's `ClioModel` with the term
+    language, the LIO semantics, and the cryptographic store. This is
+    the re-wiring the audit's first obstruction demands: `step` is no
+    longer an arbitrary function but the real LIO semantics
+    (`step^ℓ_P`), parameterised by the keystore and the store level
+    `ℓ = authorityOf(P0)`. -/
+def lioModel {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature) :
+    ClioModel Msg Msg Signature PubKey PrivKey cs where
+  Label := Label
+  Term := Term
+  LabeledValue := Val × Label
+  Strategy := Dist (List (RealInt Msg)) → Dist (List (RealInt Msg))
+  Trace := List (RealInt Msg)
+  Keystore := Keystore PubKey PrivKey
+  genKeystore := genKeystoreOf cs
+  combine := fun P1 P2 => P1 ++ P2
+  pub := fun P => P.map fun (_, (pk, _)) => pk
+  authorityOf := authorityLabel
+  startLabel := startLabel
+  lowEquiv := lowEquivC
+  applyTerm := fun t (v, l) => Term.app t (.val (.labeled v l))
+  step := fun P lcur0 ell t S j => stepP cs codec P ell lcur0 t S j
+  freshHighValue := fun P p R R' => hasFreshHighValue cs codec P p R R'
+
+/-! #### §12.8 — A toy instance that actually steps
+
+The toy cryptosystem over `String` cannot serve as the message type for
+the LIO model: the codec must encode `(Val × Val × Nat)` into `Msg`,
+and parsing that back out of a `String` would need a real parser.
+Instead the toy message type is a small inductive: a plain payload or
+a bundled (payload, signatures) pair. Encryption and signing are the
+identity, so `CryptoCorrect` holds trivially — the point here is the
+semantics, not the cryptography.
+-/
+
+/-- Toy message type: a plain payload or a bundled (payload,
+    signatures) pair. -/
+inductive ToyMsg where
+  | plain : Val × Val × Nat → ToyMsg
+  | bundled : Val × Val × Nat → List String → ToyMsg
+  deriving DecidableEq, Repr
+
+/-- The toy codec: encode is `plain`, decode unwraps `plain`, bundle
+    attaches signatures, unbundle recovers the plain payload. -/
+def toyCodec : Codec ToyMsg String where
+  encode := ToyMsg.plain
+  decode := fun m => match m with | .plain x => some x | .bundled _ _ => none
+  decode_encode := fun _ => rfl
+  bundle := fun m ss => match m with
+    | .plain x => .bundled x ss
+    | .bundled x _ => .bundled x ss
+  unbundle := fun m => match m with
+    | .plain x => some (.plain x, [])
+    | .bundled x ss => some (.plain x, ss)
+  unbundle_bundle := fun _ _ => rfl
+
+/-- The toy cryptosystem over `ToyMsg`: identity encryption and
+    signing (every ciphertext is its own plaintext, every signature
+    verifies). -/
+def lioToyCryptosystem : Cryptosystem ToyMsg ToyMsg String String String where
+  gen := fun _ => Dist.pure ("pk", "sk")
+  enc := fun _ m => Dist.pure m
+  dec := fun _ c => c
+  sign := fun _ _ => Dist.pure "sig"
+  verify := fun _ _ _ => true
+  len := fun _ => 0
+
+/-- The toy cryptosystem is correct: decryption inverts encryption and
+    verification always succeeds. -/
+theorem lioToyCryptoCorrect : CryptoCorrect lioToyCryptosystem := by
+  constructor
+  · intro pk sk _hkp m c hc
+    simp [lioToyCryptosystem, Dist.pure] at hc
+    subst hc
+    rfl
+  · intro pk sk _hkp m _s _hs
+    rfl
+
+/-- A concrete store step: storing a labeled value at a key emits a
+    `put` event and returns unit. The store level `ℓ` and the labels
+    are all the empty label, so both premises hold by reflexivity. -/
+theorem toyStoreStep : LIOStep ⟨[], [], []⟩
+    ⟨⟨[], [], []⟩, ⟨[], [], []⟩,
+      .store (.val (.str "k")) (.val (.labeled (.str "v") ⟨[], [], []⟩))⟩
+    (.put (.str "v") ⟨[], [], []⟩ (.str "k"))
+    ⟨⟨[], [], []⟩, ⟨[], [], []⟩, .ret (.val .unit)⟩ :=
+  LIOStep.store ⟨imp_refl _, imp_refl _, imp_refl _⟩
+    ⟨imp_refl _, imp_refl _, imp_refl _⟩
+
+/-- The same store, at the ideal layer: the store gains the entry. -/
+theorem toyIdealStore : IdealStep ⟨[], [], []⟩
+    (⟨⟨[], [], []⟩, ⟨[], [], []⟩,
+      .store (.val (.str "k")) (.val (.labeled (.str "v") ⟨[], [], []⟩))⟩,
+     fun _ => none)
+    (⟨⟨[], [], []⟩, ⟨[], [], []⟩, .ret (.val .unit)⟩,
+     storeUpdate (fun _ => none) (.str "k") ((.str "v"), ⟨[], [], []⟩)) :=
+  IdealStep.store toyStoreStep
+
+/-- And the fetch back: with the entry in the store, fetching returns
+    the stored value. -/
+theorem toyIdealFetch : IdealStep ⟨[], [], []⟩
+    (⟨⟨[], [], []⟩, ⟨[], [], []⟩,
+      .fetch (.val (.str "k")) (.val (.labeled (.str "default") ⟨[], [], []⟩))⟩,
+     storeUpdate (fun _ => none) (.str "k") ((.str "v"), ⟨[], [], []⟩))
+    (⟨⟨[], [], []⟩, ⟨[], [], []⟩,
+      .ret (.val (.labeled (.str "v") ⟨[], [], []⟩))⟩,
+     storeUpdate (fun _ => none) (.str "k") ((.str "v"), ⟨[], [], []⟩)) :=
+  IdealStep.fetchValid (storeUpdate_same _ _ _) (by
+    apply LIOStep.fetchValid
+    · exact imp_refl _
+    · exact ⟨imp_refl _, imp_refl _, imp_refl _⟩)
+
+/-- One real step of the store program, computed by `rfl`: the
+    ciphertext is appended to the interaction history and the version
+    is bumped to 1. (With the empty keystore there are no categories,
+    so serialization is the plain bundle.) -/
+theorem toyRealStore : realStepFn lioToyCryptosystem toyCodec ⟨[], [], []⟩
+    { cfg := ⟨⟨[], [], []⟩, ⟨[], [], []⟩,
+        .store (.val (.str "k")) (.val (.labeled (.str "v") ⟨[], [], []⟩))⟩,
+      inters := Dist.pure [],
+      versions := fun _ => 0,
+      keystore := [] }
+    = Dist.pure
+    { cfg := ⟨⟨[], [], []⟩, ⟨[], [], []⟩, .ret (.val .unit)⟩,
+      inters := [([.putBits (.bundled (.str "v", .str "k", 1) []) ⟨[], [], []⟩
+        (.str "k")], Frac.one)],
+      versions := fun k' => if k' = (.str "k") then 1 else 0,
+      keystore := [] } := rfl
+
+/-- The pure-step function is sound: every step it takes is a step of
+    the `LIOStep` relation. (Store/fetch redexes are not pure redexes,
+    so `pureStep` returns `none` on them.) -/
+theorem pureStep_sound {ell : Label} {c c' : LIOCfg} {α : Event}
+    (h : pureStep ell c c.term = some (c', α)) : LIOStep ell c α c' := by
+  obtain ⟨lcur, lclr, t⟩ := c
+  cases t with
+  | var n => simp [pureStep] at h
+  | lam t => simp [pureStep] at h
+  | app t1 t2 =>
+      cases t1 with
+      | lam t1' =>
+          by_cases hv : isValue t2 = true
+          · simp only [pureStep, hv, if_true, Option.some.injEq, Prod.mk.injEq] at h
+            obtain ⟨hcfg, hα⟩ := h
+            subst hcfg
+            subst hα
+            exact LIOStep.beta hv
+          · simp [pureStep, hv] at h
+      | _ => simp [pureStep] at h
+  | fix t =>
+      cases t with
+      | lam t' =>
+          simp only [pureStep, Option.some.injEq, Prod.mk.injEq] at h
+          obtain ⟨hcfg, hα⟩ := h
+          subst hcfg
+          subst hα
+          exact LIOStep.fix
+      | _ => simp [pureStep] at h
+  | if_ cnd t2 t3 =>
+      cases cnd with
+      | val v =>
+          cases v with
+          | bool b =>
+              cases b with
+              | true =>
+                  simp only [pureStep, Option.some.injEq, Prod.mk.injEq] at h
+                  obtain ⟨hcfg, hα⟩ := h
+                  subst hcfg
+                  subst hα
+                  exact LIOStep.ifTrue
+              | false =>
+                  simp only [pureStep, Option.some.injEq, Prod.mk.injEq] at h
+                  obtain ⟨hcfg, hα⟩ := h
+                  subst hcfg
+                  subst hα
+                  exact LIOStep.ifFalse
+          | _ => simp [pureStep] at h
+      | _ => simp [pureStep] at h
+  | ret v =>
+      by_cases hv : isValue v = true
+      · simp only [pureStep, hv, if_true, Option.some.injEq, Prod.mk.injEq] at h
+        obtain ⟨hcfg, hα⟩ := h
+        subst hcfg
+        subst hα
+        exact LIOStep.retStep hv
+      · simp [pureStep, hv] at h
+  | done v => simp [pureStep] at h
+  | bind t1 t2 =>
+      cases t1 with
+      | done v =>
+          simp only [pureStep, Option.some.injEq, Prod.mk.injEq] at h
+          obtain ⟨hcfg, hα⟩ := h
+          subst hcfg
+          subst hα
+          exact LIOStep.bind
+      | _ => simp [pureStep] at h
+  | label t1 t2 =>
+      cases t1 with
+      | labLit l1 =>
+          cases t2 with
+          | val v =>
+              by_cases hc : (labelLeDec lcur l1 && labelLeDec l1 lclr) = true
+              · simp only [pureStep, hc, if_true, Option.some.injEq, Prod.mk.injEq] at h
+                obtain ⟨hcfg, hα⟩ := h
+                subst hcfg
+                subst hα
+                obtain ⟨h1, h2⟩ := (Bool.and_eq_true_iff _ _).mp hc
+                exact LIOStep.label ((labelLeDec_iff _ _).mp h1) ((labelLeDec_iff _ _).mp h2)
+              · simp [pureStep, hc] at h
+          | _ => simp [pureStep] at h
+      | _ => simp [pureStep] at h
+  | labelOf t =>
+      cases t with
+      | val v =>
+          cases v with
+          | labeled v' l =>
+              simp only [pureStep, Option.some.injEq, Prod.mk.injEq] at h
+              obtain ⟨hcfg, hα⟩ := h
+              subst hcfg
+              subst hα
+              exact LIOStep.labelOf
+          | _ => simp [pureStep] at h
+      | _ => simp [pureStep] at h
+  | unlabel t =>
+      cases t with
+      | val v =>
+          cases v with
+          | labeled v' l =>
+              by_cases hc : labelLeDec (labelJoin lcur l) lclr = true
+              · simp only [pureStep, hc, if_true, Option.some.injEq, Prod.mk.injEq] at h
+                obtain ⟨hcfg, hα⟩ := h
+                subst hcfg
+                subst hα
+                exact LIOStep.unlabel ((labelLeDec_iff _ _).mp hc)
+              · simp [pureStep, hc] at h
+          | _ => simp [pureStep] at h
+      | _ => simp [pureStep] at h
+  | getLabel =>
+      simp only [pureStep, Option.some.injEq, Prod.mk.injEq] at h
+      obtain ⟨hcfg, hα⟩ := h
+      subst hcfg
+      subst hα
+      exact LIOStep.getLabel
+  | getClearance =>
+      simp only [pureStep, Option.some.injEq, Prod.mk.injEq] at h
+      obtain ⟨hcfg, hα⟩ := h
+      subst hcfg
+      subst hα
+      exact LIOStep.getClearance
+  | lowerClearance t =>
+      cases t with
+      | labLit l1 =>
+          by_cases hc : (labelLeDec lcur l1 && labelLeDec l1 lclr) = true
+          · simp only [pureStep, hc, if_true, Option.some.injEq, Prod.mk.injEq] at h
+            obtain ⟨hcfg, hα⟩ := h
+            subst hcfg
+            subst hα
+            obtain ⟨h1, h2⟩ := (Bool.and_eq_true_iff _ _).mp hc
+            exact LIOStep.lowerClearance ((labelLeDec_iff _ _).mp h1) ((labelLeDec_iff _ _).mp h2)
+          · simp [pureStep, hc] at h
+      | _ => simp [pureStep] at h
+  | toLabeled t1 t2 =>
+      cases t1 with
+      | labLit l1 =>
+          by_cases hc : (labelLeDec lcur l1 && labelLeDec l1 lclr) = true
+          · simp only [pureStep, hc, if_true, Option.some.injEq, Prod.mk.injEq] at h
+            obtain ⟨hcfg, hα⟩ := h
+            subst hcfg
+            subst hα
+            obtain ⟨h1, h2⟩ := (Bool.and_eq_true_iff _ _).mp hc
+            exact LIOStep.toLabeled ((labelLeDec_iff _ _).mp h1) ((labelLeDec_iff _ _).mp h2)
+          · simp [pureStep, hc] at h
+      | _ => simp [pureStep] at h
+  | comp l1 l3 l2 t =>
+      cases t with
+      | done v =>
+          by_cases hc : labelLeDec lcur l2 = true
+          · simp only [pureStep, hc, if_true, Option.some.injEq, Prod.mk.injEq] at h
+            obtain ⟨hcfg, hα⟩ := h
+            subst hcfg
+            subst hα
+            exact LIOStep.reset ((labelLeDec_iff _ _).mp hc)
+          · simp [pureStep, hc] at h
+      | _ => simp [pureStep] at h
+  | store t1 t2 => simp [pureStep] at h
+  | fetch t1 t2 => simp [pureStep] at h
+  | labLit l => simp [pureStep] at h
+  | joinOp t1 t2 =>
+      cases t1 with
+      | labLit l1 =>
+          cases t2 with
+          | labLit l2 =>
+              simp only [pureStep, Option.some.injEq, Prod.mk.injEq] at h
+              obtain ⟨hcfg, hα⟩ := h
+              subst hcfg
+              subst hα
+              exact LIOStep.labelJoinOp
+          | _ => simp [pureStep] at h
+      | _ => simp [pureStep] at h
+  | meetOp t1 t2 =>
+      cases t1 with
+      | labLit l1 =>
+          cases t2 with
+          | labLit l2 =>
+              simp only [pureStep, Option.some.injEq, Prod.mk.injEq] at h
+              obtain ⟨hcfg, hα⟩ := h
+              subst hcfg
+              subst hα
+              exact LIOStep.labelMeetOp
+          | _ => simp [pureStep] at h
+      | _ => simp [pureStep] at h
+  | val v => simp [pureStep] at h
+
+/-- The context `findRedexInner` returns is always well-formed: right
+    positions hold values by construction. -/
+theorem findRedexInner_ok {t : Term} :
+    ∀ {E : ECtx} {r : Term}, findRedexInner t = some (E, r) → E.ok = true := by
+  induction t with
+  | app t1 t2 ih1 ih2 =>
+      intro E r h
+      simp only [findRedexInner] at h
+      by_cases hv : isValue t1 = true
+      · simp only [hv, if_true] at h
+        by_cases hr2 : isRedex t2 = true
+        · simp only [hr2, if_true, Option.map_some', Option.some.injEq,
+            Prod.mk.injEq] at h
+          obtain ⟨hE, _hr⟩ := h
+          subst hE
+          simp [ECtx.ok, hv]
+        · simp only [hr2, if_false] at h
+          obtain ⟨⟨E', r'⟩, h2, hmap⟩ := Option.map_eq_some.mp h
+          injection hmap with hE hr'
+          subst hE
+          subst hr'
+          simp [ECtx.ok, hv, ih2 h2]
+      · simp only [hv, if_false] at h
+        by_cases hr1 : isRedex t1 = true
+        · simp only [hr1, if_true, Option.map_some', Option.some.injEq,
+            Prod.mk.injEq] at h
+          obtain ⟨hE, _hr⟩ := h
+          subst hE
+          simp [ECtx.ok]
+        · simp only [hr1, if_false] at h
+          obtain ⟨⟨E', r'⟩, h1, hmap⟩ := Option.map_eq_some.mp h
+          injection hmap with hE hr'
+          subst hE
+          subst hr'
+          simp [ECtx.ok, ih1 h1]
+  | if_ c t2 t3 ih =>
+      intro E r h
+      simp only [findRedexInner] at h
+      by_cases hr : isRedex c = true
+      · simp only [hr, if_true, Option.map_some', Option.some.injEq,
+          Prod.mk.injEq] at h
+        obtain ⟨hE, _hr⟩ := h
+        subst hE
+        simp [ECtx.ok]
+      · simp only [hr, if_false] at h
+        obtain ⟨⟨E', r'⟩, h1, hmap⟩ := Option.map_eq_some.mp h
+        injection hmap with hE hr'
+        subst hE
+        subst hr'
+        simp [ECtx.ok, ih h1]
+  | bind t1 t2 ih =>
+      intro E r h
+      simp only [findRedexInner] at h
+      by_cases hr : isRedex t1 = true
+      · simp only [hr, if_true, Option.map_some', Option.some.injEq,
+          Prod.mk.injEq] at h
+        obtain ⟨hE, _hr⟩ := h
+        subst hE
+        simp [ECtx.ok]
+      · simp only [hr, if_false] at h
+        obtain ⟨⟨E', r'⟩, h1, hmap⟩ := Option.map_eq_some.mp h
+        injection hmap with hE hr'
+        subst hE
+        subst hr'
+        simp [ECtx.ok, ih h1]
+  | label t1 t2 ih1 ih2 =>
+      intro E r h
+      simp only [findRedexInner] at h
+      by_cases hv : isValue t1 = true
+      · simp only [hv, if_true] at h
+        by_cases hr2 : isRedex t2 = true
+        · simp only [hr2, if_true, Option.map_some', Option.some.injEq,
+            Prod.mk.injEq] at h
+          obtain ⟨hE, _hr⟩ := h
+          subst hE
+          simp [ECtx.ok, hv]
+        · simp only [hr2, if_false] at h
+          obtain ⟨⟨E', r'⟩, h2, hmap⟩ := Option.map_eq_some.mp h
+          injection hmap with hE hr'
+          subst hE
+          subst hr'
+          simp [ECtx.ok, hv, ih2 h2]
+      · simp only [hv, if_false] at h
+        by_cases hr1 : isRedex t1 = true
+        · simp only [hr1, if_true, Option.map_some', Option.some.injEq,
+            Prod.mk.injEq] at h
+          obtain ⟨hE, _hr⟩ := h
+          subst hE
+          simp [ECtx.ok]
+        · simp only [hr1, if_false] at h
+          obtain ⟨⟨E', r'⟩, h1, hmap⟩ := Option.map_eq_some.mp h
+          injection hmap with hE hr'
+          subst hE
+          subst hr'
+          simp [ECtx.ok, ih1 h1]
+  | labelOf t ih =>
+      intro E r h
+      simp only [findRedexInner] at h
+      by_cases hr : isRedex t = true
+      · simp only [hr, if_true, Option.map_some', Option.some.injEq,
+          Prod.mk.injEq] at h
+        obtain ⟨hE, _hr⟩ := h
+        subst hE
+        simp [ECtx.ok]
+      · simp only [hr, if_false] at h
+        obtain ⟨⟨E', r'⟩, h1, hmap⟩ := Option.map_eq_some.mp h
+        injection hmap with hE hr'
+        subst hE
+        subst hr'
+        simp [ECtx.ok, ih h1]
+  | unlabel t ih =>
+      intro E r h
+      simp only [findRedexInner] at h
+      by_cases hr : isRedex t = true
+      · simp only [hr, if_true, Option.map_some', Option.some.injEq,
+          Prod.mk.injEq] at h
+        obtain ⟨hE, _hr⟩ := h
+        subst hE
+        simp [ECtx.ok]
+      · simp only [hr, if_false] at h
+        obtain ⟨⟨E', r'⟩, h1, hmap⟩ := Option.map_eq_some.mp h
+        injection hmap with hE hr'
+        subst hE
+        subst hr'
+        simp [ECtx.ok, ih h1]
+  | lowerClearance t ih =>
+      intro E r h
+      simp only [findRedexInner] at h
+      by_cases hr : isRedex t = true
+      · simp only [hr, if_true, Option.map_some', Option.some.injEq,
+          Prod.mk.injEq] at h
+        obtain ⟨hE, _hr⟩ := h
+        subst hE
+        simp [ECtx.ok]
+      · simp only [hr, if_false] at h
+        obtain ⟨⟨E', r'⟩, h1, hmap⟩ := Option.map_eq_some.mp h
+        injection hmap with hE hr'
+        subst hE
+        subst hr'
+        simp [ECtx.ok, ih h1]
+  | toLabeled t1 t2 ih1 _ih2 =>
+      intro E r h
+      simp only [findRedexInner] at h
+      by_cases hr : isRedex t1 = true
+      · simp only [hr, if_true, Option.map_some', Option.some.injEq,
+          Prod.mk.injEq] at h
+        obtain ⟨hE, _hr⟩ := h
+        subst hE
+        simp [ECtx.ok]
+      · simp only [hr, if_false] at h
+        obtain ⟨⟨E', r'⟩, h1, hmap⟩ := Option.map_eq_some.mp h
+        injection hmap with hE hr'
+        subst hE
+        subst hr'
+        simp [ECtx.ok, ih1 h1]
+  | comp l1 l3 l2 t ih =>
+      intro E r h
+      simp only [findRedexInner] at h
+      by_cases hr : isRedex t = true
+      · simp only [hr, if_true, Option.map_some', Option.some.injEq,
+          Prod.mk.injEq] at h
+        obtain ⟨hE, _hr⟩ := h
+        subst hE
+        simp [ECtx.ok]
+      · simp only [hr, if_false] at h
+        obtain ⟨⟨E', r'⟩, h1, hmap⟩ := Option.map_eq_some.mp h
+        injection hmap with hE hr'
+        subst hE
+        subst hr'
+        simp [ECtx.ok, ih h1]
+  | store t1 t2 ih1 ih2 =>
+      intro E r h
+      simp only [findRedexInner] at h
+      by_cases hv : isValue t1 = true
+      · simp only [hv, if_true] at h
+        by_cases hr2 : isRedex t2 = true
+        · simp only [hr2, if_true, Option.map_some', Option.some.injEq,
+            Prod.mk.injEq] at h
+          obtain ⟨hE, _hr⟩ := h
+          subst hE
+          simp [ECtx.ok, hv]
+        · simp only [hr2, if_false] at h
+          obtain ⟨⟨E', r'⟩, h2, hmap⟩ := Option.map_eq_some.mp h
+          injection hmap with hE hr'
+          subst hE
+          subst hr'
+          simp [ECtx.ok, hv, ih2 h2]
+      · simp only [hv, if_false] at h
+        by_cases hr1 : isRedex t1 = true
+        · simp only [hr1, if_true, Option.map_some', Option.some.injEq,
+            Prod.mk.injEq] at h
+          obtain ⟨hE, _hr⟩ := h
+          subst hE
+          simp [ECtx.ok]
+        · simp only [hr1, if_false] at h
+          obtain ⟨⟨E', r'⟩, h1, hmap⟩ := Option.map_eq_some.mp h
+          injection hmap with hE hr'
+          subst hE
+          subst hr'
+          simp [ECtx.ok, ih1 h1]
+  | fetch t1 t2 ih1 ih2 =>
+      intro E r h
+      simp only [findRedexInner] at h
+      by_cases hv : isValue t1 = true
+      · simp only [hv, if_true] at h
+        by_cases hr2 : isRedex t2 = true
+        · simp only [hr2, if_true, Option.map_some', Option.some.injEq,
+            Prod.mk.injEq] at h
+          obtain ⟨hE, _hr⟩ := h
+          subst hE
+          simp [ECtx.ok, hv]
+        · simp only [hr2, if_false] at h
+          obtain ⟨⟨E', r'⟩, h2, hmap⟩ := Option.map_eq_some.mp h
+          injection hmap with hE hr'
+          subst hE
+          subst hr'
+          simp [ECtx.ok, hv, ih2 h2]
+      · simp only [hv, if_false] at h
+        by_cases hr1 : isRedex t1 = true
+        · simp only [hr1, if_true, Option.map_some', Option.some.injEq,
+            Prod.mk.injEq] at h
+          obtain ⟨hE, _hr⟩ := h
+          subst hE
+          simp [ECtx.ok]
+        · simp only [hr1, if_false] at h
+          obtain ⟨⟨E', r'⟩, h1, hmap⟩ := Option.map_eq_some.mp h
+          injection hmap with hE hr'
+          subst hE
+          subst hr'
+          simp [ECtx.ok, ih1 h1]
+  | joinOp t1 t2 ih1 ih2 =>
+      intro E r h
+      simp only [findRedexInner] at h
+      by_cases hv : isValue t1 = true
+      · simp only [hv, if_true] at h
+        by_cases hr2 : isRedex t2 = true
+        · simp only [hr2, if_true, Option.map_some', Option.some.injEq,
+            Prod.mk.injEq] at h
+          obtain ⟨hE, _hr⟩ := h
+          subst hE
+          simp [ECtx.ok, hv]
+        · simp only [hr2, if_false] at h
+          obtain ⟨⟨E', r'⟩, h2, hmap⟩ := Option.map_eq_some.mp h
+          injection hmap with hE hr'
+          subst hE
+          subst hr'
+          simp [ECtx.ok, hv, ih2 h2]
+      · simp only [hv, if_false] at h
+        by_cases hr1 : isRedex t1 = true
+        · simp only [hr1, if_true, Option.map_some', Option.some.injEq,
+            Prod.mk.injEq] at h
+          obtain ⟨hE, _hr⟩ := h
+          subst hE
+          simp [ECtx.ok]
+        · simp only [hr1, if_false] at h
+          obtain ⟨⟨E', r'⟩, h1, hmap⟩ := Option.map_eq_some.mp h
+          injection hmap with hE hr'
+          subst hE
+          subst hr'
+          simp [ECtx.ok, ih1 h1]
+  | meetOp t1 t2 ih1 ih2 =>
+      intro E r h
+      simp only [findRedexInner] at h
+      by_cases hv : isValue t1 = true
+      · simp only [hv, if_true] at h
+        by_cases hr2 : isRedex t2 = true
+        · simp only [hr2, if_true, Option.map_some', Option.some.injEq,
+            Prod.mk.injEq] at h
+          obtain ⟨hE, _hr⟩ := h
+          subst hE
+          simp [ECtx.ok, hv]
+        · simp only [hr2, if_false] at h
+          obtain ⟨⟨E', r'⟩, h2, hmap⟩ := Option.map_eq_some.mp h
+          injection hmap with hE hr'
+          subst hE
+          subst hr'
+          simp [ECtx.ok, hv, ih2 h2]
+      · simp only [hv, if_false] at h
+        by_cases hr1 : isRedex t1 = true
+        · simp only [hr1, if_true, Option.map_some', Option.some.injEq,
+            Prod.mk.injEq] at h
+          obtain ⟨hE, _hr⟩ := h
+          subst hE
+          simp [ECtx.ok]
+        · simp only [hr1, if_false] at h
+          obtain ⟨⟨E', r'⟩, h1, hmap⟩ := Option.map_eq_some.mp h
+          injection hmap with hE hr'
+          subst hE
+          subst hr'
+          simp [ECtx.ok, ih1 h1]
+  | var n => intro E r h; simp [findRedexInner] at h
+  | lam t _ih => intro E r h; simp [findRedexInner] at h
+  | fix t _ih => intro E r h; simp [findRedexInner] at h
+  | ret t _ih => intro E r h; simp [findRedexInner] at h
+  | done t _ih => intro E r h; simp [findRedexInner] at h
+  | labLit l => intro E r h; simp [findRedexInner] at h
+  | val v => intro E r h; simp [findRedexInner] at h
+  | getLabel => intro E r h; simp [findRedexInner] at h
+  | getClearance => intro E r h; simp [findRedexInner] at h
+
+/-- The context `findRedex` returns is always well-formed. -/
+theorem findRedex_ok {t : Term} {E : ECtx} {r : Term}
+    (h : findRedex t = some (E, r)) : E.ok = true := by
+  unfold findRedex at h
+  by_cases hr : isRedex t = true
+  · simp only [hr, if_true, Option.some.injEq, Prod.mk.injEq] at h
+    obtain ⟨hE, _hr⟩ := h
+    subst hE
+    rfl
+  · simp only [hr, if_false] at h
+    exact findRedexInner_ok h
+
+/-- The context `findRedexInner` returns really does decompose the term:
+    plugging the redex back in recovers it. -/
+theorem findRedexInner_plug {t : Term} :
+    ∀ {E : ECtx} {r : Term}, findRedexInner t = some (E, r) → plug E r = t := by
+  induction t with
+  | app t1 t2 ih1 ih2 =>
+      intro E r h
+      simp only [findRedexInner] at h
+      by_cases hv : isValue t1 = true
+      · simp only [hv, if_true] at h
+        by_cases hr2 : isRedex t2 = true
+        · simp only [hr2, if_true, Option.map_some', Option.some.injEq,
+            Prod.mk.injEq] at h
+          obtain ⟨hE, hr'⟩ := h
+          subst hE
+          simp [plug]
+          exact hr'.symm
+        · simp only [hr2, if_false] at h
+          obtain ⟨⟨E', r'⟩, h2, hmap⟩ := Option.map_eq_some.mp h
+          injection hmap with hE hr'
+          subst hE
+          subst hr'
+          simp [plug, ih2 h2]
+      · simp only [hv, if_false] at h
+        by_cases hr1 : isRedex t1 = true
+        · simp only [hr1, if_true, Option.map_some', Option.some.injEq,
+            Prod.mk.injEq] at h
+          obtain ⟨hE, hr'⟩ := h
+          subst hE
+          simp [plug]
+          exact hr'.symm
+        · simp only [hr1, if_false] at h
+          obtain ⟨⟨E', r'⟩, h1, hmap⟩ := Option.map_eq_some.mp h
+          injection hmap with hE hr'
+          subst hE
+          subst hr'
+          simp [plug, ih1 h1]
+  | if_ c t2 t3 ih =>
+      intro E r h
+      simp only [findRedexInner] at h
+      by_cases hr : isRedex c = true
+      · simp only [hr, if_true, Option.map_some', Option.some.injEq,
+          Prod.mk.injEq] at h
+        obtain ⟨hE, hr'⟩ := h
+        subst hE
+        simp [plug]
+        exact hr'.symm
+      · simp only [hr, if_false] at h
+        obtain ⟨⟨E', r'⟩, h1, hmap⟩ := Option.map_eq_some.mp h
+        injection hmap with hE hr'
+        subst hE
+        subst hr'
+        simp [plug, ih h1]
+  | bind t1 t2 ih =>
+      intro E r h
+      simp only [findRedexInner] at h
+      by_cases hr : isRedex t1 = true
+      · simp only [hr, if_true, Option.map_some', Option.some.injEq,
+          Prod.mk.injEq] at h
+        obtain ⟨hE, hr'⟩ := h
+        subst hE
+        simp [plug]
+        exact hr'.symm
+      · simp only [hr, if_false] at h
+        obtain ⟨⟨E', r'⟩, h1, hmap⟩ := Option.map_eq_some.mp h
+        injection hmap with hE hr'
+        subst hE
+        subst hr'
+        simp [plug, ih h1]
+  | label t1 t2 ih1 ih2 =>
+      intro E r h
+      simp only [findRedexInner] at h
+      by_cases hv : isValue t1 = true
+      · simp only [hv, if_true] at h
+        by_cases hr2 : isRedex t2 = true
+        · simp only [hr2, if_true, Option.map_some', Option.some.injEq,
+            Prod.mk.injEq] at h
+          obtain ⟨hE, hr'⟩ := h
+          subst hE
+          simp [plug]
+          exact hr'.symm
+        · simp only [hr2, if_false] at h
+          obtain ⟨⟨E', r'⟩, h2, hmap⟩ := Option.map_eq_some.mp h
+          injection hmap with hE hr'
+          subst hE
+          subst hr'
+          simp [plug, ih2 h2]
+      · simp only [hv, if_false] at h
+        by_cases hr1 : isRedex t1 = true
+        · simp only [hr1, if_true, Option.map_some', Option.some.injEq,
+            Prod.mk.injEq] at h
+          obtain ⟨hE, hr'⟩ := h
+          subst hE
+          simp [plug]
+          exact hr'.symm
+        · simp only [hr1, if_false] at h
+          obtain ⟨⟨E', r'⟩, h1, hmap⟩ := Option.map_eq_some.mp h
+          injection hmap with hE hr'
+          subst hE
+          subst hr'
+          simp [plug, ih1 h1]
+  | labelOf t ih =>
+      intro E r h
+      simp only [findRedexInner] at h
+      by_cases hr : isRedex t = true
+      · simp only [hr, if_true, Option.map_some', Option.some.injEq,
+          Prod.mk.injEq] at h
+        obtain ⟨hE, hr'⟩ := h
+        subst hE
+        simp [plug]
+        exact hr'.symm
+      · simp only [hr, if_false] at h
+        obtain ⟨⟨E', r'⟩, h1, hmap⟩ := Option.map_eq_some.mp h
+        injection hmap with hE hr'
+        subst hE
+        subst hr'
+        simp [plug, ih h1]
+  | unlabel t ih =>
+      intro E r h
+      simp only [findRedexInner] at h
+      by_cases hr : isRedex t = true
+      · simp only [hr, if_true, Option.map_some', Option.some.injEq,
+          Prod.mk.injEq] at h
+        obtain ⟨hE, hr'⟩ := h
+        subst hE
+        simp [plug]
+        exact hr'.symm
+      · simp only [hr, if_false] at h
+        obtain ⟨⟨E', r'⟩, h1, hmap⟩ := Option.map_eq_some.mp h
+        injection hmap with hE hr'
+        subst hE
+        subst hr'
+        simp [plug, ih h1]
+  | lowerClearance t ih =>
+      intro E r h
+      simp only [findRedexInner] at h
+      by_cases hr : isRedex t = true
+      · simp only [hr, if_true, Option.map_some', Option.some.injEq,
+          Prod.mk.injEq] at h
+        obtain ⟨hE, hr'⟩ := h
+        subst hE
+        simp [plug]
+        exact hr'.symm
+      · simp only [hr, if_false] at h
+        obtain ⟨⟨E', r'⟩, h1, hmap⟩ := Option.map_eq_some.mp h
+        injection hmap with hE hr'
+        subst hE
+        subst hr'
+        simp [plug, ih h1]
+  | toLabeled t1 t2 ih1 _ih2 =>
+      intro E r h
+      simp only [findRedexInner] at h
+      by_cases hr : isRedex t1 = true
+      · simp only [hr, if_true, Option.map_some', Option.some.injEq,
+          Prod.mk.injEq] at h
+        obtain ⟨hE, hr'⟩ := h
+        subst hE
+        simp [plug]
+        exact hr'.symm
+      · simp only [hr, if_false] at h
+        obtain ⟨⟨E', r'⟩, h1, hmap⟩ := Option.map_eq_some.mp h
+        injection hmap with hE hr'
+        subst hE
+        subst hr'
+        simp [plug, ih1 h1]
+  | comp l1 l3 l2 t ih =>
+      intro E r h
+      simp only [findRedexInner] at h
+      by_cases hr : isRedex t = true
+      · simp only [hr, if_true, Option.map_some', Option.some.injEq,
+          Prod.mk.injEq] at h
+        obtain ⟨hE, hr'⟩ := h
+        subst hE
+        simp [plug]
+        exact hr'.symm
+      · simp only [hr, if_false] at h
+        obtain ⟨⟨E', r'⟩, h1, hmap⟩ := Option.map_eq_some.mp h
+        injection hmap with hE hr'
+        subst hE
+        subst hr'
+        simp [plug, ih h1]
+  | store t1 t2 ih1 ih2 =>
+      intro E r h
+      simp only [findRedexInner] at h
+      by_cases hv : isValue t1 = true
+      · simp only [hv, if_true] at h
+        by_cases hr2 : isRedex t2 = true
+        · simp only [hr2, if_true, Option.map_some', Option.some.injEq,
+            Prod.mk.injEq] at h
+          obtain ⟨hE, hr'⟩ := h
+          subst hE
+          simp [plug]
+          exact hr'.symm
+        · simp only [hr2, if_false] at h
+          obtain ⟨⟨E', r'⟩, h2, hmap⟩ := Option.map_eq_some.mp h
+          injection hmap with hE hr'
+          subst hE
+          subst hr'
+          simp [plug, ih2 h2]
+      · simp only [hv, if_false] at h
+        by_cases hr1 : isRedex t1 = true
+        · simp only [hr1, if_true, Option.map_some', Option.some.injEq,
+            Prod.mk.injEq] at h
+          obtain ⟨hE, hr'⟩ := h
+          subst hE
+          simp [plug]
+          exact hr'.symm
+        · simp only [hr1, if_false] at h
+          obtain ⟨⟨E', r'⟩, h1, hmap⟩ := Option.map_eq_some.mp h
+          injection hmap with hE hr'
+          subst hE
+          subst hr'
+          simp [plug, ih1 h1]
+  | fetch t1 t2 ih1 ih2 =>
+      intro E r h
+      simp only [findRedexInner] at h
+      by_cases hv : isValue t1 = true
+      · simp only [hv, if_true] at h
+        by_cases hr2 : isRedex t2 = true
+        · simp only [hr2, if_true, Option.map_some', Option.some.injEq,
+            Prod.mk.injEq] at h
+          obtain ⟨hE, hr'⟩ := h
+          subst hE
+          simp [plug]
+          exact hr'.symm
+        · simp only [hr2, if_false] at h
+          obtain ⟨⟨E', r'⟩, h2, hmap⟩ := Option.map_eq_some.mp h
+          injection hmap with hE hr'
+          subst hE
+          subst hr'
+          simp [plug, ih2 h2]
+      · simp only [hv, if_false] at h
+        by_cases hr1 : isRedex t1 = true
+        · simp only [hr1, if_true, Option.map_some', Option.some.injEq,
+            Prod.mk.injEq] at h
+          obtain ⟨hE, hr'⟩ := h
+          subst hE
+          simp [plug]
+          exact hr'.symm
+        · simp only [hr1, if_false] at h
+          obtain ⟨⟨E', r'⟩, h1, hmap⟩ := Option.map_eq_some.mp h
+          injection hmap with hE hr'
+          subst hE
+          subst hr'
+          simp [plug, ih1 h1]
+  | joinOp t1 t2 ih1 ih2 =>
+      intro E r h
+      simp only [findRedexInner] at h
+      by_cases hv : isValue t1 = true
+      · simp only [hv, if_true] at h
+        by_cases hr2 : isRedex t2 = true
+        · simp only [hr2, if_true, Option.map_some', Option.some.injEq,
+            Prod.mk.injEq] at h
+          obtain ⟨hE, hr'⟩ := h
+          subst hE
+          simp [plug]
+          exact hr'.symm
+        · simp only [hr2, if_false] at h
+          obtain ⟨⟨E', r'⟩, h2, hmap⟩ := Option.map_eq_some.mp h
+          injection hmap with hE hr'
+          subst hE
+          subst hr'
+          simp [plug, ih2 h2]
+      · simp only [hv, if_false] at h
+        by_cases hr1 : isRedex t1 = true
+        · simp only [hr1, if_true, Option.map_some', Option.some.injEq,
+            Prod.mk.injEq] at h
+          obtain ⟨hE, hr'⟩ := h
+          subst hE
+          simp [plug]
+          exact hr'.symm
+        · simp only [hr1, if_false] at h
+          obtain ⟨⟨E', r'⟩, h1, hmap⟩ := Option.map_eq_some.mp h
+          injection hmap with hE hr'
+          subst hE
+          subst hr'
+          simp [plug, ih1 h1]
+  | meetOp t1 t2 ih1 ih2 =>
+      intro E r h
+      simp only [findRedexInner] at h
+      by_cases hv : isValue t1 = true
+      · simp only [hv, if_true] at h
+        by_cases hr2 : isRedex t2 = true
+        · simp only [hr2, if_true, Option.map_some', Option.some.injEq,
+            Prod.mk.injEq] at h
+          obtain ⟨hE, hr'⟩ := h
+          subst hE
+          simp [plug]
+          exact hr'.symm
+        · simp only [hr2, if_false] at h
+          obtain ⟨⟨E', r'⟩, h2, hmap⟩ := Option.map_eq_some.mp h
+          injection hmap with hE hr'
+          subst hE
+          subst hr'
+          simp [plug, ih2 h2]
+      · simp only [hv, if_false] at h
+        by_cases hr1 : isRedex t1 = true
+        · simp only [hr1, if_true, Option.map_some', Option.some.injEq,
+            Prod.mk.injEq] at h
+          obtain ⟨hE, hr'⟩ := h
+          subst hE
+          simp [plug]
+          exact hr'.symm
+        · simp only [hr1, if_false] at h
+          obtain ⟨⟨E', r'⟩, h1, hmap⟩ := Option.map_eq_some.mp h
+          injection hmap with hE hr'
+          subst hE
+          subst hr'
+          simp [plug, ih1 h1]
+  | var n => intro E r h; simp [findRedexInner] at h
+  | lam t _ih => intro E r h; simp [findRedexInner] at h
+  | fix t _ih => intro E r h; simp [findRedexInner] at h
+  | ret t _ih => intro E r h; simp [findRedexInner] at h
+  | done t _ih => intro E r h; simp [findRedexInner] at h
+  | labLit l => intro E r h; simp [findRedexInner] at h
+  | val v => intro E r h; simp [findRedexInner] at h
+  | getLabel => intro E r h; simp [findRedexInner] at h
+  | getClearance => intro E r h; simp [findRedexInner] at h
+
+/-- The context `findRedex` returns really does decompose the term. -/
+theorem findRedex_plug {t : Term} {E : ECtx} {r : Term}
+    (h : findRedex t = some (E, r)) : plug E r = t := by
+  unfold findRedex at h
+  by_cases hr : isRedex t = true
+  · simp only [hr, if_true, Option.some.injEq, Prod.mk.injEq] at h
+    obtain ⟨hE, hr'⟩ := h
+    subst hE
+    exact hr'.symm
+  · simp only [hr, if_false] at h
+    exact findRedexInner_plug h
+
+/-- A nested redex is found: the store under a `bind` is the redex,
+    in the `bindL` context. (The first version of `findRedexInner`
+    never returned a nested redex — this example pins the fix.) -/
+example : findRedex (.bind
+      (.store (.val (.str "k")) (.val (.labeled (.str "v") ⟨[], [], []⟩)))
+      (.lam (.var 0)))
+    = some (.bindL .hole (.lam (.var 0)),
+        .store (.val (.str "k")) (.val (.labeled (.str "v") ⟨[], [], []⟩))) := rfl
+
+/-- And the real step takes it: the store under the `bind` serializes
+    and the `bind`'s first component becomes `ret unit`. -/
+theorem toyRealStoreNested : realStepFn lioToyCryptosystem toyCodec ⟨[], [], []⟩
+    { cfg := ⟨⟨[], [], []⟩, ⟨[], [], []⟩,
+        .bind (.store (.val (.str "k")) (.val (.labeled (.str "v") ⟨[], [], []⟩)))
+          (.lam (.var 0))⟩,
+      inters := Dist.pure [],
+      versions := fun _ => 0,
+      keystore := [] }
+    = Dist.pure
+    { cfg := ⟨⟨[], [], []⟩, ⟨[], [], []⟩,
+        .bind (.ret (.val .unit)) (.lam (.var 0))⟩,
+      inters := [([.putBits (.bundled (.str "v", .str "k", 1) []) ⟨[], [], []⟩
+        (.str "k")], Frac.one)],
+      versions := fun k' => if k' = (.str "k") then 1 else 0,
+      keystore := [] } := rfl
+
+
+/-! #### §13.1 — Soundness of the real step function -/
+
+/-- Membership in a point mass. -/
+theorem mem_dist_pure {α : Type} {x y : α} :
+    x ∈ (Dist.pure y).map Prod.fst ↔ x = y := by
+  simp [Dist.pure]
+
+/-- One `LIOStep` gives reachability. -/
+theorem lioReach_of_step {ell : Label} {c c' : LIOCfg} {α : Event}
+    (h : LIOStep ell c α c') : LIOReach ell c c' :=
+  LIOReach.step h LIOReach.refl
+
+/-- A step of the redex found by `findRedex` lifts, through the
+    context, to a step (hence reachability) of the whole configuration. -/
+theorem lioReach_of_redex_step {Msg PubKey PrivKey : Type} {ell : Label}
+    {rc : RealCfg Msg PubKey PrivKey} {E : ECtx} {r : Term}
+    {α : Event} {lcur' lclr' : Label} {t' : Term}
+    (hFind : findRedex rc.cfg.term = some (E, r))
+    (hStep : LIOStep ell ⟨rc.cfg.lcur, rc.cfg.lclr, r⟩ α ⟨lcur', lclr', t'⟩) :
+    LIOReach ell rc.cfg ⟨lcur', lclr', plug E t'⟩ := by
+  have hCtx : LIOStep ell ⟨rc.cfg.lcur, rc.cfg.lclr, plug E r⟩ α
+      ⟨lcur', lclr', plug E t'⟩ :=
+    LIOStep.ctx (findRedex_ok hFind) hStep
+  rw [findRedex_plug hFind] at hCtx
+  exact LIOReach.step hCtx LIOReach.refl
+
+/-- A store redex whose premises hold steps (hence is reachable). -/
+theorem lioReach_store {Msg PubKey PrivKey : Type} {ell : Label}
+    {rc : RealCfg Msg PubKey PrivKey} {E : ECtx} {k : Val} {v : Val} {l1 : Label}
+    (hFind : findRedex rc.cfg.term =
+      some (E, .store (.val k) (.val (.labeled v l1))))
+    (h1 : labelLe rc.cfg.lcur ell) (h2 : labelLe rc.cfg.lcur l1) :
+    LIOReach ell rc.cfg
+      ⟨rc.cfg.lcur, rc.cfg.lclr, plug E (.ret (.val .unit))⟩ :=
+  lioReach_of_redex_step hFind (LIOStep.store h1 h2)
+
+/-- A fetch redex that finds a valid entry steps (hence is reachable). -/
+theorem lioReach_fetchValid {Msg PubKey PrivKey : Type} {ell : Label}
+    {rc : RealCfg Msg PubKey PrivKey} {E : ECtx} {k vd : Val} {ld : Label}
+    {v : Val} {l : Label}
+    (hFind : findRedex rc.cfg.term =
+      some (E, .fetch (.val k) (.val (.labeled vd ld))))
+    (hA : availLe ell.A ld.A) (h : labelLe l ld) :
+    LIOReach ell rc.cfg
+      ⟨rc.cfg.lcur, rc.cfg.lclr, plug E (.ret (.val (.labeled v l)))⟩ :=
+  lioReach_of_redex_step hFind (LIOStep.fetchValid hA h)
+
+/-- A fetch redex that finds nothing steps to the default. -/
+theorem lioReach_fetchNothing {Msg PubKey PrivKey : Type} {ell : Label}
+    {rc : RealCfg Msg PubKey PrivKey} {E : ECtx} {k vd : Val} {ld : Label}
+    (hFind : findRedex rc.cfg.term =
+      some (E, .fetch (.val k) (.val (.labeled vd ld))))
+    (hA : availLe ell.A ld.A) :
+    LIOReach ell rc.cfg
+      ⟨rc.cfg.lcur, rc.cfg.lclr, plug E (.ret (.val (.labeled vd ld)))⟩ :=
+  lioReach_of_redex_step hFind (LIOStep.fetchInvalidNothing hA)
+
+/-- A fetch redex whose entry has too high a label steps to the default. -/
+theorem lioReach_fetchInvalidLabel {Msg PubKey PrivKey : Type} {ell : Label}
+    {rc : RealCfg Msg PubKey PrivKey} {E : ECtx} {k vd : Val} {ld : Label}
+    {v : Val} {l : Label}
+    (hFind : findRedex rc.cfg.term =
+      some (E, .fetch (.val k) (.val (.labeled vd ld))))
+    (hA : availLe ell.A ld.A) (h : ¬ labelLe l ld) :
+    LIOReach ell rc.cfg
+      ⟨rc.cfg.lcur, rc.cfg.lclr, plug E (.ret (.val (.labeled vd ld)))⟩ :=
+  -- The stored value `v` (which appears only in the `.got` event, not
+  -- in the resulting configuration) must be given explicitly.
+  lioReach_of_redex_step hFind (LIOStep.fetchInvalidLabel (v := v) hA h)
+
+/-- A pure redex step lifts to reachability of the whole configuration.
+    Note `pureStep_sound` is stated for `pureStep ell c c.term`; here
+    it is applied with `c := ⟨rc.cfg.lcur, rc.cfg.lclr, r⟩`, whose
+    `.term` is `r` and whose labels are `rc.cfg`'s, so the application
+    is definitionally the same call. -/
+theorem lioReach_pureStep {Msg PubKey PrivKey : Type} {ell : Label}
+    {rc : RealCfg Msg PubKey PrivKey} {E : ECtx} {r : Term}
+    {c' : LIOCfg}
+    (hFind : findRedex rc.cfg.term = some (E, r))
+    (hPure : pureStep ell rc.cfg r = some (c', .skip)) :
+    LIOReach ell rc.cfg ⟨c'.lcur, c'.lclr, plug E c'.term⟩ := by
+  have hStep : LIOStep ell ⟨rc.cfg.lcur, rc.cfg.lclr, r⟩ .skip c' :=
+    pureStep_sound (c := ⟨rc.cfg.lcur, rc.cfg.lclr, r⟩) hPure
+  exact lioReach_of_redex_step hFind hStep
+
+/-- **Soundness of the real step function** (the work of §13.1): every
+    outcome of one real step is reachable from the starting
+    configuration by the ideal step relation `LIOReach`. Case by case:
+
+    - no redex: the outcome is the starting configuration itself;
+    - store redex with both premises: the ideal `store` rule;
+    - store redex without a premise: no step (self-loop);
+    - fetch redex with availability: the ideal `fetchValid` rule if a
+      valid entry deserializes with a low enough label, else one of the
+      two "invalid" rules returning the default;
+    - fetch redex without availability: no step (self-loop);
+    - any other redex: the ideal pure step, via `pureStep_sound`;
+    - a pure step that does not apply (or is not `.skip`): no step.
+
+    No crypto assumptions are used: the store/fetch cases only need
+    the decidable premises to hold, and the fetch cases only need the
+    *shape* of what `deserialize` returns. -/
+theorem realStepFn_sound {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature) (ell : Label)
+    (rc : RealCfg Msg PubKey PrivKey) (rc' : RealCfg Msg PubKey PrivKey) :
+    rc' ∈ (realStepFn cs codec ell rc).map Prod.fst →
+    LIOReach ell rc.cfg rc'.cfg := by
+  intro hmem
+  cases hFind : findRedex rc.cfg.term with
+  | none =>
+      have hEq : realStepFn cs codec ell rc = Dist.pure rc := by
+        simp only [realStepFn, hFind]
+      rw [hEq, mem_dist_pure] at hmem
+      subst hmem
+      exact LIOReach.refl
+  | some ER =>
+      obtain ⟨E, r⟩ := ER
+      by_cases hStore : ∃ k v l1,
+        r = .store (.val k) (.val (.labeled v l1))
+      · obtain ⟨k, v, l1, rfl⟩ := hStore
+        by_cases hc : (labelLeDec rc.cfg.lcur ell &&
+            labelLeDec rc.cfg.lcur l1) = true
+        · have hEq : realStepFn cs codec ell rc =
+              Dist.bind (serialize cs codec rc.keystore l1 v k (rc.versions k + 1))
+                fun c =>
+                  Dist.pure
+                    { cfg := ⟨rc.cfg.lcur, rc.cfg.lclr,
+                        plug E (.ret (.val .unit))⟩,
+                      inters := distMap (fun R => R ++ [.putBits c l1 k]) rc.inters,
+                      versions := fun k' =>
+                        if k' = k then rc.versions k + 1 else rc.versions k',
+                      keystore := rc.keystore } := by
+            simp only [realStepFn, hFind, hc, if_true, if_false]
+          rw [hEq, mem_bind_map_fst] at hmem
+          obtain ⟨c, _hc, hmem⟩ := hmem
+          rw [mem_dist_pure] at hmem
+          subst hmem
+          obtain ⟨h1, h2⟩ := (Bool.and_eq_true_iff _ _).mp hc
+          exact lioReach_store hFind ((labelLeDec_iff _ _).mp h1)
+            ((labelLeDec_iff _ _).mp h2)
+        · have hEq : realStepFn cs codec ell rc = Dist.pure rc := by
+            simp only [realStepFn, hFind, hc, if_true, if_false]
+          rw [hEq, mem_dist_pure] at hmem
+          subst hmem
+          exact LIOReach.refl
+      · by_cases hFetch : ∃ k vd ld,
+          r = .fetch (.val k) (.val (.labeled vd ld))
+        · obtain ⟨k, vd, ld, rfl⟩ := hFetch
+          by_cases hA : impDec ell.A ld.A = true
+          · have hEq : realStepFn cs codec ell rc =
+                Dist.bind rc.inters fun R =>
+                  match realStoreOf R k with
+                  | none =>
+                      Dist.pure { rc with cfg :=
+                        ⟨rc.cfg.lcur, rc.cfg.lclr,
+                          plug E (.ret (.val (.labeled vd ld)))⟩ }
+                  | some (c, _l) =>
+                      match deserialize cs codec rc.keystore ld c k (rc.versions k) with
+                      | none =>
+                          Dist.pure { rc with cfg :=
+                            ⟨rc.cfg.lcur, rc.cfg.lclr,
+                              plug E (.ret (.val (.labeled vd ld)))⟩ }
+                      | some (v, l') =>
+                          if labelLeDec l' ld then
+                            Dist.pure { rc with cfg :=
+                              ⟨rc.cfg.lcur, rc.cfg.lclr,
+                                plug E (.ret (.val (.labeled v l')))⟩ }
+                          else
+                            Dist.pure { rc with cfg :=
+                              ⟨rc.cfg.lcur, rc.cfg.lclr,
+                                plug E (.ret (.val (.labeled vd ld)))⟩ } := by
+              simp only [realStepFn, hFind, hA, if_true, if_false]
+            rw [hEq, mem_bind_map_fst] at hmem
+            obtain ⟨R, _hR, hmem⟩ := hmem
+            cases hσ : realStoreOf R k with
+            | none =>
+                simp only [hσ] at hmem
+                rw [mem_dist_pure] at hmem
+                subst hmem
+                exact lioReach_fetchNothing hFind (impDec_sound hA)
+            | some sc =>
+                obtain ⟨c, _l⟩ := sc
+                simp only [hσ] at hmem
+                cases hDes : deserialize cs codec rc.keystore ld c k (rc.versions k) with
+                | none =>
+                    simp only [hDes] at hmem
+                    rw [mem_dist_pure] at hmem
+                    subst hmem
+                    exact lioReach_fetchNothing hFind (impDec_sound hA)
+                | some vl =>
+                    obtain ⟨v, l'⟩ := vl
+                    simp only [hDes] at hmem
+                    by_cases hl : labelLeDec l' ld = true
+                    · simp only [hl, if_true] at hmem
+                      rw [mem_dist_pure] at hmem
+                      subst hmem
+                      exact lioReach_fetchValid hFind (impDec_sound hA)
+                        ((labelLeDec_iff _ _).mp hl)
+                    · have hl' : labelLeDec l' ld = false := by
+                        cases h : labelLeDec l' ld with
+                        | true => exact absurd h hl
+                        | false => rfl
+                      have hnl : ¬ labelLe l' ld :=
+                        fun h => hl ((labelLeDec_iff l' ld).mpr h)
+                      simp only [hl', if_false] at hmem
+                      rw [mem_dist_pure] at hmem
+                      subst hmem
+                      exact lioReach_fetchInvalidLabel (v := v) hFind
+                        (impDec_sound hA) hnl
+          · have hEq : realStepFn cs codec ell rc = Dist.pure rc := by
+              simp only [realStepFn, hFind, hA, if_true, if_false]
+            rw [hEq, mem_dist_pure] at hmem
+            subst hmem
+            exact LIOReach.refl
+        · -- Pure case: `r` is neither a store nor a fetch redex.
+          have hEq : realStepFn cs codec ell rc =
+              match pureStep ell rc.cfg r with
+              | some (c', .skip) =>
+                  Dist.pure { rc with cfg := ⟨c'.lcur, c'.lclr, plug E c'.term⟩ }
+              | _ => Dist.pure rc := by
+            unfold realStepFn
+            rw [hFind]
+            cases r with
+            | store t1 t2 =>
+                cases t1 with
+                | val k =>
+                    cases t2 with
+                    | val v =>
+                        cases v with
+                        | labeled v l1 => exact (hStore ⟨k, v, l1, rfl⟩).elim
+                        | _ => rfl
+                    | _ => rfl
+                | _ => rfl
+            | fetch t1 t2 =>
+                cases t1 with
+                | val k =>
+                    cases t2 with
+                    | val v =>
+                        cases v with
+                        | labeled vd ld => exact (hFetch ⟨k, vd, ld, rfl⟩).elim
+                        | _ => rfl
+                    | _ => rfl
+                | _ => rfl
+            | _ => rfl
+          rw [hEq] at hmem
+          obtain ⟨po, hP⟩ : ∃ po, pureStep ell rc.cfg r = po := ⟨_, rfl⟩
+          cases po with
+          | none =>
+              rw [hP] at hmem
+              change rc' ∈ (Dist.pure rc).map Prod.fst at hmem
+              rw [mem_dist_pure] at hmem
+              subst hmem
+              exact LIOReach.refl
+          | some pe =>
+              obtain ⟨c', α⟩ := pe
+              cases α with
+              | skip =>
+                  rw [hP] at hmem
+                  change rc' ∈
+                    (Dist.pure { rc with cfg := ⟨c'.lcur, c'.lclr, plug E c'.term⟩ }).map
+                      Prod.fst at hmem
+                  rw [mem_dist_pure] at hmem
+                  subst hmem
+                  exact lioReach_pureStep hFind hP
+              | _ =>
+                  rw [hP] at hmem
+                  change rc' ∈ (Dist.pure rc).map Prod.fst at hmem
+                  rw [mem_dist_pure] at hmem
+                  subst hmem
+                  exact LIOReach.refl
+
+
+/-! #### §13.2 — Lemma B.6: preservation of low equivalence
+
+    App. A.5 defines `=Cℓ` (confidentiality-only low equivalence).
+    Two deviations from the printed definition, both forced by the
+    proof (see the `label` counterexample `label_breaks_printed_lowEquiv`
+    below, and the `bind` case of the lock-step theorem):
+
+    (1) The printed labeled-value rule says `⟨v₁ : l₁⟩ =Cℓ ⟨v₂ : l₁⟩`
+        when `C(l₁) ⊑C C(ℓ)` requires `v₁ = v₂` (syntactic equality).
+        That makes lock-step preservation FALSE: labeling two
+        `=Cℓ`-related but unequal high values with a low label produces
+        low-labeled values with different contents. The corrected rule
+        (the one LIO / Stefan et al. use) requires `v₁ =Cℓ v₂`
+        recursively when the label is low. `valLowEquivC.labeled`
+        below is the corrected rule.
+    (2) The printed pair/application rules are asymmetric (first
+        component `=Cℓ`, second component full `=ℓ`). The componentwise
+        reading is used instead: the asymmetric reading breaks the
+        `bind` case (the result `.app t2 v` would need `v =ℓ v'`, but
+        the hypothesis only gives `v =Cℓ v'`). -/
+
+/-- Bare-value low equivalence `=Cℓ` (App. A.5, with the corrected
+    recursive labeled rule — see the §13.2 header). Booleans and strings
+    must be equal (they decide branches and keys); pairs are
+    componentwise; a labeled value keeps its label, and when the label
+    is low its contents must be low-equivalent, otherwise only the type
+    tag must agree. -/
+inductive valLowEquivC (ell : Label) : Val → Val → Prop
+  | unit : valLowEquivC ell .unit .unit
+  | bool {b : Bool} : valLowEquivC ell (.bool b) (.bool b)
+  | str {s : String} : valLowEquivC ell (.str s) (.str s)
+  | pair {v1 v2 v1' v2' : Val}
+      (h1 : valLowEquivC ell v1 v1') (h2 : valLowEquivC ell v2 v2') :
+      valLowEquivC ell (.pair v1 v2) (.pair v1' v2')
+  | labeled {v v' : Val} {l : Label}
+      (hLow : confLe l.C ell.C → valLowEquivC ell v v')
+      (hType : valType v = valType v') :
+      valLowEquivC ell (.labeled v l) (.labeled v' l)
+
+/-- Term low equivalence `=Cℓ` (App. A.5, componentwise — see the
+    §13.2 header). Labels embedded in terms (`labLit`, `comp`) must be
+    equal; every subterm is related by `=Cℓ`. -/
+inductive termLowEquivC (ell : Label) : Term → Term → Prop
+  | var {n : Nat} : termLowEquivC ell (.var n) (.var n)
+  | lam {t t' : Term} (h : termLowEquivC ell t t') :
+      termLowEquivC ell (.lam t) (.lam t')
+  | app {t1 t2 t1' t2' : Term}
+      (h1 : termLowEquivC ell t1 t1') (h2 : termLowEquivC ell t2 t2') :
+      termLowEquivC ell (.app t1 t2) (.app t1' t2')
+  | fix {t t' : Term} (h : termLowEquivC ell t t') :
+      termLowEquivC ell (.fix t) (.fix t')
+  | if_ {t1 t2 t3 t1' t2' t3' : Term}
+      (h1 : termLowEquivC ell t1 t1') (h2 : termLowEquivC ell t2 t2')
+      (h3 : termLowEquivC ell t3 t3') :
+      termLowEquivC ell (.if_ t1 t2 t3) (.if_ t1' t2' t3')
+  | ret {t t' : Term} (h : termLowEquivC ell t t') :
+      termLowEquivC ell (.ret t) (.ret t')
+  | done {t t' : Term} (h : termLowEquivC ell t t') :
+      termLowEquivC ell (.done t) (.done t')
+  | bind {t1 t2 t1' t2' : Term}
+      (h1 : termLowEquivC ell t1 t1') (h2 : termLowEquivC ell t2 t2') :
+      termLowEquivC ell (.bind t1 t2) (.bind t1' t2')
+  | label {t1 t2 t1' t2' : Term}
+      (h1 : termLowEquivC ell t1 t1') (h2 : termLowEquivC ell t2 t2') :
+      termLowEquivC ell (.label t1 t2) (.label t1' t2')
+  | labelOf {t t' : Term} (h : termLowEquivC ell t t') :
+      termLowEquivC ell (.labelOf t) (.labelOf t')
+  | unlabel {t t' : Term} (h : termLowEquivC ell t t') :
+      termLowEquivC ell (.unlabel t) (.unlabel t')
+  | getLabel : termLowEquivC ell .getLabel .getLabel
+  | getClearance : termLowEquivC ell .getClearance .getClearance
+  | lowerClearance {t t' : Term} (h : termLowEquivC ell t t') :
+      termLowEquivC ell (.lowerClearance t) (.lowerClearance t')
+  | toLabeled {t1 t2 t1' t2' : Term}
+      (h1 : termLowEquivC ell t1 t1') (h2 : termLowEquivC ell t2 t2') :
+      termLowEquivC ell (.toLabeled t1 t2) (.toLabeled t1' t2')
+  | comp {l1 l3 l2 : Label} {t t' : Term} (h : termLowEquivC ell t t') :
+      termLowEquivC ell (.comp l1 l3 l2 t) (.comp l1 l3 l2 t')
+  | store {t1 t2 t1' t2' : Term}
+      (h1 : termLowEquivC ell t1 t1') (h2 : termLowEquivC ell t2 t2') :
+      termLowEquivC ell (.store t1 t2) (.store t1' t2')
+  | fetch {t1 t2 t1' t2' : Term}
+      (h1 : termLowEquivC ell t1 t1') (h2 : termLowEquivC ell t2 t2') :
+      termLowEquivC ell (.fetch t1 t2) (.fetch t1' t2')
+  | labLit {l : Label} : termLowEquivC ell (.labLit l) (.labLit l)
+  | joinOp {t1 t2 t1' t2' : Term}
+      (h1 : termLowEquivC ell t1 t1') (h2 : termLowEquivC ell t2 t2') :
+      termLowEquivC ell (.joinOp t1 t2) (.joinOp t1' t2')
+  | meetOp {t1 t2 t1' t2' : Term}
+      (h1 : termLowEquivC ell t1 t1') (h2 : termLowEquivC ell t2 t2') :
+      termLowEquivC ell (.meetOp t1 t2) (.meetOp t1' t2')
+  | val {v v' : Val} (h : valLowEquivC ell v v') :
+      termLowEquivC ell (.val v) (.val v')
+
+/-- Context low equivalence: same shape, stored terms `=Cℓ`. -/
+inductive ctxLowEquivC (ell : Label) : ECtx → ECtx → Prop
+  | hole : ctxLowEquivC ell .hole .hole
+  | appL {E E' : ECtx} {t t' : Term}
+      (hE : ctxLowEquivC ell E E') (ht : termLowEquivC ell t t') :
+      ctxLowEquivC ell (.appL E t) (.appL E' t')
+  | appR {v v' : Term} {E E' : ECtx}
+      (hv : termLowEquivC ell v v') (hE : ctxLowEquivC ell E E') :
+      ctxLowEquivC ell (.appR v E) (.appR v' E')
+  | ifC {E E' : ECtx} {t2 t3 t2' t3' : Term}
+      (hE : ctxLowEquivC ell E E') (h2 : termLowEquivC ell t2 t2')
+      (h3 : termLowEquivC ell t3 t3') :
+      ctxLowEquivC ell (.ifC E t2 t3) (.ifC E' t2' t3')
+  | bindL {E E' : ECtx} {t t' : Term}
+      (hE : ctxLowEquivC ell E E') (ht : termLowEquivC ell t t') :
+      ctxLowEquivC ell (.bindL E t) (.bindL E' t')
+  | labelL {E E' : ECtx} {t t' : Term}
+      (hE : ctxLowEquivC ell E E') (ht : termLowEquivC ell t t') :
+      ctxLowEquivC ell (.labelL E t) (.labelL E' t')
+  | labelR {v v' : Term} {E E' : ECtx}
+      (hv : termLowEquivC ell v v') (hE : ctxLowEquivC ell E E') :
+      ctxLowEquivC ell (.labelR v E) (.labelR v' E')
+  | labelOfC {E E' : ECtx} (hE : ctxLowEquivC ell E E') :
+      ctxLowEquivC ell (.labelOfC E) (.labelOfC E')
+  | unlabelC {E E' : ECtx} (hE : ctxLowEquivC ell E E') :
+      ctxLowEquivC ell (.unlabelC E) (.unlabelC E')
+  | lowerClearanceC {E E' : ECtx} (hE : ctxLowEquivC ell E E') :
+      ctxLowEquivC ell (.lowerClearanceC E) (.lowerClearanceC E')
+  | toLabeledL {E E' : ECtx} {t t' : Term}
+      (hE : ctxLowEquivC ell E E') (ht : termLowEquivC ell t t') :
+      ctxLowEquivC ell (.toLabeledL E t) (.toLabeledL E' t')
+  | compC {l1 l3 l2 : Label} {E E' : ECtx} (hE : ctxLowEquivC ell E E') :
+      ctxLowEquivC ell (.compC l1 l3 l2 E) (.compC l1 l3 l2 E')
+  | storeL {E E' : ECtx} {t t' : Term}
+      (hE : ctxLowEquivC ell E E') (ht : termLowEquivC ell t t') :
+      ctxLowEquivC ell (.storeL E t) (.storeL E' t')
+  | storeR {v v' : Term} {E E' : ECtx}
+      (hv : termLowEquivC ell v v') (hE : ctxLowEquivC ell E E') :
+      ctxLowEquivC ell (.storeR v E) (.storeR v' E')
+  | fetchL {E E' : ECtx} {t t' : Term}
+      (hE : ctxLowEquivC ell E E') (ht : termLowEquivC ell t t') :
+      ctxLowEquivC ell (.fetchL E t) (.fetchL E' t')
+  | fetchR {v v' : Term} {E E' : ECtx}
+      (hv : termLowEquivC ell v v') (hE : ctxLowEquivC ell E E') :
+      ctxLowEquivC ell (.fetchR v E) (.fetchR v' E')
+  | joinL {E E' : ECtx} {t t' : Term}
+      (hE : ctxLowEquivC ell E E') (ht : termLowEquivC ell t t') :
+      ctxLowEquivC ell (.joinL E t) (.joinL E' t')
+  | joinR {v v' : Term} {E E' : ECtx}
+      (hv : termLowEquivC ell v v') (hE : ctxLowEquivC ell E E') :
+      ctxLowEquivC ell (.joinR v E) (.joinR v' E')
+  | meetL {E E' : ECtx} {t t' : Term}
+      (hE : ctxLowEquivC ell E E') (ht : termLowEquivC ell t t') :
+      ctxLowEquivC ell (.meetL E t) (.meetL E' t')
+  | meetR {v v' : Term} {E E' : ECtx}
+      (hv : termLowEquivC ell v v') (hE : ctxLowEquivC ell E E') :
+      ctxLowEquivC ell (.meetR v E) (.meetR v' E')
+
+/-- Configuration low equivalence `=Cℓ` (App. A.5): the low clause
+    (equal labels, low-equivalent terms) and the both-high clause
+    (all four labels' confidentiality above `ℓ`'s; terms unconstrained). -/
+inductive cfgLowEquiv (ell : Label) : LIOCfg → LIOCfg → Prop
+  | low {lcur lclr : Label} {t t' : Term} (h : termLowEquivC ell t t') :
+      cfgLowEquiv ell ⟨lcur, lclr, t⟩ ⟨lcur, lclr, t'⟩
+  | high {lcur lclr lcur' lclr' : Label} {t t' : Term}
+      (h1 : ¬ confLe lcur.C ell.C) (h2 : ¬ confLe lcur'.C ell.C)
+      (h3 : ¬ confLe lclr.C ell.C) (h4 : ¬ confLe lclr'.C ell.C) :
+      cfgLowEquiv ell ⟨lcur, lclr, t⟩ ⟨lcur', lclr', t'⟩
+
+/-- Event low equivalence: `skip` with `skip`; `put`/`got` with the
+    same key and label and low-equivalent labeled values; `nothing`
+    with the same key. -/
+inductive evLowEquivC (ell : Label) : Event → Event → Prop
+  | skip : evLowEquivC ell .skip .skip
+  | put {v v' : Val} {l : Label} {k : Val}
+      (h : valLowEquivC ell (.labeled v l) (.labeled v' l)) :
+      evLowEquivC ell (.put v l k) (.put v' l k)
+  | got {v v' : Val} {l : Label} {k : Val}
+      (h : valLowEquivC ell (.labeled v l) (.labeled v' l)) :
+      evLowEquivC ell (.got v l k) (.got v' l k)
+  | nothing {k : Val} : evLowEquivC ell (.nothing k) (.nothing k)
+
+/-- Reflexivity of value low equivalence. -/
+theorem valLowEquivC_refl (ell : Label) (v : Val) : valLowEquivC ell v v := by
+  induction v with
+  | unit => exact .unit
+  | bool b => exact .bool
+  | str s => exact .str
+  | pair v1 v2 ih1 ih2 => exact .pair ih1 ih2
+  | labeled v l ih => exact .labeled (fun _ => ih) rfl
+
+/-- Reflexivity of term low equivalence. -/
+theorem termLowEquivC_refl (ell : Label) (t : Term) : termLowEquivC ell t t := by
+  induction t with
+  | var n => exact .var
+  | lam _ ih => exact .lam ih
+  | app _ _ ih1 ih2 => exact .app ih1 ih2
+  | fix _ ih => exact .fix ih
+  | if_ _ _ _ ih1 ih2 ih3 => exact .if_ ih1 ih2 ih3
+  | ret _ ih => exact .ret ih
+  | done _ ih => exact .done ih
+  | bind _ _ ih1 ih2 => exact .bind ih1 ih2
+  | label _ _ ih1 ih2 => exact .label ih1 ih2
+  | labelOf _ ih => exact .labelOf ih
+  | unlabel _ ih => exact .unlabel ih
+  | getLabel => exact .getLabel
+  | getClearance => exact .getClearance
+  | lowerClearance _ ih => exact .lowerClearance ih
+  | toLabeled _ _ ih1 ih2 => exact .toLabeled ih1 ih2
+  | comp _ _ _ _ ih => exact .comp ih
+  | store _ _ ih1 ih2 => exact .store ih1 ih2
+  | fetch _ _ ih1 ih2 => exact .fetch ih1 ih2
+  | labLit _ => exact .labLit
+  | joinOp _ _ ih1 ih2 => exact .joinOp ih1 ih2
+  | meetOp _ _ ih1 ih2 => exact .meetOp ih1 ih2
+  | val v => exact .val (valLowEquivC_refl ell v)
+
+/-- Reflexivity of context low equivalence. -/
+theorem ctxLowEquivC_refl (ell : Label) (E : ECtx) : ctxLowEquivC ell E E := by
+  induction E with
+  | hole => exact .hole
+  | appL _ _ ih => exact .appL ih (termLowEquivC_refl ell _)
+  | appR _ _ ih => exact .appR (termLowEquivC_refl ell _) ih
+  | ifC _ _ _ ih => exact .ifC ih (termLowEquivC_refl ell _) (termLowEquivC_refl ell _)
+  | bindL _ _ ih => exact .bindL ih (termLowEquivC_refl ell _)
+  | labelL _ _ ih => exact .labelL ih (termLowEquivC_refl ell _)
+  | labelR _ _ ih => exact .labelR (termLowEquivC_refl ell _) ih
+  | labelOfC _ ih => exact .labelOfC ih
+  | unlabelC _ ih => exact .unlabelC ih
+  | lowerClearanceC _ ih => exact .lowerClearanceC ih
+  | toLabeledL _ _ ih => exact .toLabeledL ih (termLowEquivC_refl ell _)
+  | compC _ _ _ _ ih => exact .compC ih
+  | storeL _ _ ih => exact .storeL ih (termLowEquivC_refl ell _)
+  | storeR _ _ ih => exact .storeR (termLowEquivC_refl ell _) ih
+  | fetchL _ _ ih => exact .fetchL ih (termLowEquivC_refl ell _)
+  | fetchR _ _ ih => exact .fetchR (termLowEquivC_refl ell _) ih
+  | joinL _ _ ih => exact .joinL ih (termLowEquivC_refl ell _)
+  | joinR _ _ ih => exact .joinR (termLowEquivC_refl ell _) ih
+  | meetL _ _ ih => exact .meetL ih (termLowEquivC_refl ell _)
+  | meetR _ _ ih => exact .meetR (termLowEquivC_refl ell _) ih
+
+/-- Low-equivalent values have the same type tag. -/
+theorem valType_of_valLowEquivC {ell : Label} {v v' : Val}
+    (h : valLowEquivC ell v v') : valType v = valType v' := by
+  induction h with
+  | unit => rfl
+  | bool => rfl
+  | str => rfl
+  | pair _ _ ih1 ih2 => simp [valType, ih1, ih2]
+  | labeled _ _ => rfl
+
+/-- Labeling preserves value low equivalence: the corrected rule is
+    closed under `label`, which is exactly what the printed
+    (syntactic) rule fails — see `label_breaks_printed_lowEquiv`. -/
+theorem valLowEquivC_labeled {ell : Label} {v v' : Val} {l : Label}
+    (h : valLowEquivC ell v v') : valLowEquivC ell (.labeled v l) (.labeled v' l) :=
+  .labeled (fun _ => h) (valType_of_valLowEquivC h)
+
+/-- Low equivalence preserves being a value. -/
+theorem termLowEquivC_isValue {ell : Label} {t t' : Term}
+    (h : termLowEquivC ell t t') : isValue t = isValue t' := by
+  cases h <;> rfl
+
+/-- The existing `lowEquivC` (the printed labeled-value rule, with
+    syntactic equality when the label is low) implies the corrected
+    `valLowEquivC`. The converse fails — that is the `label`
+    counterexample below. -/
+theorem valLowEquivC_of_lowEquivC {ell : Label} {v v' : Val} {l : Label}
+    (h : lowEquivC ell (v, l) (v', l)) :
+    valLowEquivC ell (.labeled v l) (.labeled v' l) := by
+  obtain ⟨_, hType, hLow⟩ := h
+  exact .labeled
+    (fun hl => by have hEq : v = v' := hLow hl; rw [hEq]; exact valLowEquivC_refl ell v')
+    hType
+
+/-- **Counterexample: the printed labeled-value rule is not closed
+    under `label`.** Take `ℓ` with `C(ℓ) = [["p"]]`, a low label
+    `l₁` with `C(l₁) = [["p"]]`, and a high label `l₂` with
+    `C(l₂) = [["q"]]`. The high labeled booleans `⟨true : l₂⟩` and
+    `⟨false : l₂⟩` are low-equivalent under the printed rule (same
+    label, same type, label high so contents may differ) — but after
+    labeling both with the LOW label `l₁`, the results are NOT
+    low-equivalent under the printed rule, because `l₁` is low so it
+    demands the contents be syntactically equal, and they are not.
+    Hence lock-step preservation fails for the `label` rule under the
+    printed rule: two low-equivalent configurations running
+    `label l₁ ⟨true : l₂⟩` and `label l₁ ⟨false : l₂⟩` step to
+    configurations whose terms are not `=Cℓ` (and whose labels are
+    low, so the both-high clause does not save them either). The
+    corrected recursive rule (`valLowEquivC`) does not have this
+    defect: `valLowEquivC_labeled` above. -/
+theorem label_breaks_printed_lowEquiv :
+    lowEquivC ⟨[["p"]], [], []⟩
+        (.labeled (.bool true) ⟨[["q"]], [], []⟩, ⟨[["q"]], [], []⟩)
+        (.labeled (.bool false) ⟨[["q"]], [], []⟩, ⟨[["q"]], [], []⟩) ∧
+    ¬ lowEquivC ⟨[["p"]], [], []⟩
+        (.labeled (.labeled (.bool true) ⟨[["q"]], [], []⟩) ⟨[["p"]], [], []⟩,
+          ⟨[["p"]], [], []⟩)
+        (.labeled (.labeled (.bool false) ⟨[["q"]], [], []⟩) ⟨[["p"]], [], []⟩,
+          ⟨[["p"]], [], []⟩) := by
+  have hHigh : ¬ confLe (⟨[["q"]], [], []⟩ : Label).C (⟨[["p"]], [], []⟩ : Label).C := by
+    intro h
+    have hDec := (labelLeDec_iff ⟨[["q"]], [], []⟩ ⟨[["p"]], [], []⟩).mpr
+      ⟨h, imp_refl _, imp_refl _⟩
+    exact Bool.false_ne_true hDec
+  have hLow : confLe (⟨[["p"]], [], []⟩ : Label).C (⟨[["p"]], [], []⟩ : Label).C :=
+    (labelLeDec_iff ⟨[["p"]], [], []⟩ ⟨[["p"]], [], []⟩).mp rfl |>.1
+  constructor
+  · exact ⟨rfl, rfl, fun h => absurd h hHigh⟩
+  · intro h
+    obtain ⟨_, _, h3⟩ := h
+    have hEq := h3 hLow
+    simp only [Val.labeled.injEq] at hEq
+    obtain ⟨⟨hBool, _⟩, _⟩ := hEq
+    simp at hBool
+
+/-- Joining with a high label stays high (confidentiality of a join
+    is the conjunction, and `imp` eliminates the right conjunct). -/
+theorem not_confLe_join {ell : Label} {lcur l : Label}
+    (h : ¬ confLe l.C ell.C) : ¬ confLe (labelJoin lcur l).C ell.C := by
+  intro hJoin
+  exact h (imp_trans hJoin (imp_and_right lcur.C l.C))
+
+/-- The `unlabel` premise (`lcur ⊔ l ⊑ lclr`) forces the clearance
+    high whenever the unlabelled label is high: if `lclr` were low,
+    transitivity through the join would make `l` low. -/
+theorem not_confLe_clr_of_unlabel {ell : Label} {lcur lclr l : Label}
+    (hLe : labelLe (labelJoin lcur l) lclr) (h : ¬ confLe l.C ell.C) :
+    ¬ confLe lclr.C ell.C := by
+  intro hClr
+  exact h (imp_trans (imp_trans hClr hLe.1) (imp_and_right lcur.C l.C))
+
+/-- If `lcur ⊑ lclr` and `lcur` is high, so is `lclr`. -/
+theorem not_confLe_clr_of_cur {ell : Label} {lcur lclr : Label}
+    (hLe : labelLe lcur lclr) (h : ¬ confLe lcur.C ell.C) :
+    ¬ confLe lclr.C ell.C := by
+  intro hClr
+  exact h (imp_trans hClr hLe.1)
+
+/-- Shifting preserves term low equivalence. -/
+theorem termLowEquivC_shift (ell : Label) (c : Nat) {t t' : Term}
+    (h : termLowEquivC ell t t') :
+    termLowEquivC ell (Term.shift c t) (Term.shift c t') := by
+  induction h generalizing c with
+  | var => simp only [Term.shift]; split <;> exact .var
+  | lam _ ih => exact .lam (ih (c + 1))
+  | app _ _ ih1 ih2 => exact .app (ih1 c) (ih2 c)
+  | fix _ ih => exact .fix (ih (c + 1))
+  | if_ _ _ _ ih1 ih2 ih3 => exact .if_ (ih1 c) (ih2 c) (ih3 c)
+  | ret _ ih => exact .ret (ih c)
+  | done _ ih => exact .done (ih c)
+  | bind _ _ ih1 ih2 => exact .bind (ih1 c) (ih2 c)
+  | label _ _ ih1 ih2 => exact .label (ih1 c) (ih2 c)
+  | labelOf _ ih => exact .labelOf (ih c)
+  | unlabel _ ih => exact .unlabel (ih c)
+  | getLabel => exact .getLabel
+  | getClearance => exact .getClearance
+  | lowerClearance _ ih => exact .lowerClearance (ih c)
+  | toLabeled _ _ ih1 ih2 => exact .toLabeled (ih1 c) (ih2 c)
+  | comp _ ih => exact .comp (ih c)
+  | store _ _ ih1 ih2 => exact .store (ih1 c) (ih2 c)
+  | fetch _ _ ih1 ih2 => exact .fetch (ih1 c) (ih2 c)
+  | labLit => exact .labLit
+  | joinOp _ _ ih1 ih2 => exact .joinOp (ih1 c) (ih2 c)
+  | meetOp _ _ ih1 ih2 => exact .meetOp (ih1 c) (ih2 c)
+  | val _ => exact .val ‹_›
+
+/-- Substitution preserves term low equivalence. -/
+theorem termLowEquivC_subst (ell : Label) (n : Nat) {t t' : Term} {s s' : Term}
+    (ht : termLowEquivC ell t t') (hs : termLowEquivC ell s s') :
+    termLowEquivC ell (Term.subst t n s) (Term.subst t' n s') := by
+  induction ht generalizing n s s' with
+  | var =>
+      rename_i m
+      by_cases hm : m = n
+      · subst hm
+        simp only [Term.subst, ↓reduceIte]
+        exact hs
+      · by_cases hm2 : m > n
+        · simp only [Term.subst, hm, ↓reduceIte, hm2, ↓reduceIte]
+          exact .var
+        · simp only [Term.subst, hm, ↓reduceIte, hm2, ↓reduceIte]
+          exact .var
+  | lam _ ih =>
+      exact .lam (ih (n + 1) (termLowEquivC_shift ell 0 hs))
+  | app _ _ ih1 ih2 =>
+      exact .app (ih1 n hs) (ih2 n hs)
+  | fix _ ih =>
+      exact .fix (ih (n + 1) (termLowEquivC_shift ell 0 hs))
+  | if_ _ _ _ ih1 ih2 ih3 =>
+      exact .if_ (ih1 n hs) (ih2 n hs) (ih3 n hs)
+  | ret _ ih =>
+      exact .ret (ih n hs)
+  | done _ ih =>
+      exact .done (ih n hs)
+  | bind _ _ ih1 ih2 =>
+      exact .bind (ih1 n hs) (ih2 n hs)
+  | label _ _ ih1 ih2 =>
+      exact .label (ih1 n hs) (ih2 n hs)
+  | labelOf _ ih =>
+      exact .labelOf (ih n hs)
+  | unlabel _ ih =>
+      exact .unlabel (ih n hs)
+  | getLabel =>
+      exact .getLabel
+  | getClearance =>
+      exact .getClearance
+  | lowerClearance _ ih =>
+      exact .lowerClearance (ih n hs)
+  | toLabeled _ _ ih1 ih2 =>
+      exact .toLabeled (ih1 n hs) (ih2 n hs)
+  | comp _ ih =>
+      exact .comp (ih n hs)
+  | store _ _ ih1 ih2 =>
+      exact .store (ih1 n hs) (ih2 n hs)
+  | fetch _ _ ih1 ih2 =>
+      exact .fetch (ih1 n hs) (ih2 n hs)
+  | labLit =>
+      exact .labLit
+  | joinOp _ _ ih1 ih2 =>
+      exact .joinOp (ih1 n hs) (ih2 n hs)
+  | meetOp _ _ ih1 ih2 =>
+      exact .meetOp (ih1 n hs) (ih2 n hs)
+  | val h =>
+      exact .val h
+
+/-- The direct (non-congruence) step rules: `LIOStep` without `ctx`.
+    The lock-step argument is first proved for these (where the redex
+    is at the root), and the `ctx` case is reduced to it by the
+    step decomposition `step_decomp`, which canonicalises every step
+    as a direct step under a composed context. -/
+inductive DirectStep (ell : Label) : LIOCfg → Event → LIOCfg → Prop
+  | beta {lcur lclr : Label} {t1 t2 : Term} (hv : isValue t2 = true) :
+      DirectStep ell ⟨lcur, lclr, .app (.lam t1) t2⟩ .skip
+        ⟨lcur, lclr, Term.subst t1 0 t2⟩
+  | fix {lcur lclr : Label} {t : Term} :
+      DirectStep ell ⟨lcur, lclr, .fix (.lam t)⟩ .skip
+        ⟨lcur, lclr, Term.subst t 0 (.fix (.lam t))⟩
+  | ifTrue {lcur lclr : Label} {t2 t3 : Term} :
+      DirectStep ell ⟨lcur, lclr, .if_ (.val (.bool true)) t2 t3⟩ .skip
+        ⟨lcur, lclr, t2⟩
+  | ifFalse {lcur lclr : Label} {t2 t3 : Term} :
+      DirectStep ell ⟨lcur, lclr, .if_ (.val (.bool false)) t2 t3⟩ .skip
+        ⟨lcur, lclr, t3⟩
+  | retStep {lcur lclr : Label} {v : Term} (hv : isValue v = true) :
+      DirectStep ell ⟨lcur, lclr, .ret v⟩ .skip ⟨lcur, lclr, .done v⟩
+  | bind {lcur lclr : Label} {v t2 : Term} :
+      DirectStep ell ⟨lcur, lclr, .bind (.done v) t2⟩ .skip
+        ⟨lcur, lclr, .app t2 v⟩
+  | label {lcur lclr : Label} {l1 : Label} {v : Val}
+      (h1 : labelLe lcur l1) (h2 : labelLe l1 lclr) :
+      DirectStep ell ⟨lcur, lclr, .label (.labLit l1) (.val v)⟩ .skip
+        ⟨lcur, lclr, .ret (.val (.labeled v l1))⟩
+  | labelOf {lcur lclr : Label} {v : Val} {l : Label} :
+      DirectStep ell ⟨lcur, lclr, .labelOf (.val (.labeled v l))⟩ .skip
+        ⟨lcur, lclr, .ret (.labLit l)⟩
+  | unlabel {lcur lclr : Label} {v : Val} {l : Label}
+      (h : labelLe (labelJoin lcur l) lclr) :
+      DirectStep ell ⟨lcur, lclr, .unlabel (.val (.labeled v l))⟩ .skip
+        ⟨labelJoin lcur l, lclr, .ret (.val v)⟩
+  | getLabel {lcur lclr : Label} :
+      DirectStep ell ⟨lcur, lclr, .getLabel⟩ .skip
+        ⟨lcur, lclr, .ret (.labLit lcur)⟩
+  | getClearance {lcur lclr : Label} :
+      DirectStep ell ⟨lcur, lclr, .getClearance⟩ .skip
+        ⟨lcur, lclr, .ret (.labLit lclr)⟩
+  | lowerClearance {lcur lclr : Label} {l1 : Label}
+      (h1 : labelLe lcur l1) (h2 : labelLe l1 lclr) :
+      DirectStep ell ⟨lcur, lclr, .lowerClearance (.labLit l1)⟩ .skip
+        ⟨lcur, l1, .ret (.val .unit)⟩
+  | labelJoinOp {lcur lclr : Label} {l1 l2 : Label} :
+      DirectStep ell ⟨lcur, lclr, .joinOp (.labLit l1) (.labLit l2)⟩ .skip
+        ⟨lcur, lclr, .labLit (labelJoin l1 l2)⟩
+  | labelMeetOp {lcur lclr : Label} {l1 l2 : Label} :
+      DirectStep ell ⟨lcur, lclr, .meetOp (.labLit l1) (.labLit l2)⟩ .skip
+        ⟨lcur, lclr, .labLit (labelMeet l1 l2)⟩
+  | toLabeled {lcur lclr : Label} {l1 : Label} {t : Term}
+      (h1 : labelLe lcur l1) (h2 : labelLe l1 lclr) :
+      DirectStep ell ⟨lcur, lclr, .toLabeled (.labLit l1) t⟩ .skip
+        ⟨lcur, lclr, .comp lcur lclr l1 t⟩
+  | reset {lcur lclr : Label} {l1 l3 l2 : Label} {v : Term}
+      (h : labelLe lcur l2) :
+      DirectStep ell ⟨lcur, lclr, .comp l1 l3 l2 (.done v)⟩ .skip
+        ⟨l1, l3, .label (.labLit l2) v⟩
+  | store {lcur lclr : Label} {k : Val} {v : Val} {l1 : Label}
+      (h1 : labelLe lcur ell) (h2 : labelLe lcur l1) :
+      DirectStep ell ⟨lcur, lclr, .store (.val k) (.val (.labeled v l1))⟩
+        (.put v l1 k) ⟨lcur, lclr, .ret (.val .unit)⟩
+  | fetchValid {lcur lclr : Label} {k : Val} {vd : Val} {ld : Label}
+      {v : Val} {l : Label}
+      (hA : availLe ell.A ld.A) (h : labelLe l ld) :
+      DirectStep ell ⟨lcur, lclr, .fetch (.val k) (.val (.labeled vd ld))⟩
+        (.got v l k) ⟨lcur, lclr, .ret (.val (.labeled v l))⟩
+  | fetchInvalidNothing {lcur lclr : Label} {k : Val} {vd : Val} {ld : Label}
+      (hA : availLe ell.A ld.A) :
+      DirectStep ell ⟨lcur, lclr, .fetch (.val k) (.val (.labeled vd ld))⟩
+        (.nothing k) ⟨lcur, lclr, .ret (.val (.labeled vd ld))⟩
+  | fetchInvalidLabel {lcur lclr : Label} {k : Val} {vd : Val} {ld : Label}
+      {v : Val} {l : Label}
+      (hA : availLe ell.A ld.A) (h : ¬ labelLe l ld) :
+      DirectStep ell ⟨lcur, lclr, .fetch (.val k) (.val (.labeled vd ld))⟩
+        (.got v l k) ⟨lcur, lclr, .ret (.val (.labeled vd ld))⟩
+
+/-- A direct step is a step. -/
+theorem lioStep_of_directStep {ell : Label} {c : LIOCfg} {α : Event} {c' : LIOCfg}
+    (h : DirectStep ell c α c') : LIOStep ell c α c' := by
+  cases h with
+  | beta hv => exact LIOStep.beta hv
+  | fix => exact LIOStep.fix
+  | ifTrue => exact LIOStep.ifTrue
+  | ifFalse => exact LIOStep.ifFalse
+  | retStep hv => exact LIOStep.retStep hv
+  | bind => exact LIOStep.bind
+  | label h1 h2 => exact LIOStep.label h1 h2
+  | labelOf => exact LIOStep.labelOf
+  | unlabel h => exact LIOStep.unlabel h
+  | getLabel => exact LIOStep.getLabel
+  | getClearance => exact LIOStep.getClearance
+  | lowerClearance h1 h2 => exact LIOStep.lowerClearance h1 h2
+  | labelJoinOp => exact LIOStep.labelJoinOp
+  | labelMeetOp => exact LIOStep.labelMeetOp
+  | toLabeled h1 h2 => exact LIOStep.toLabeled h1 h2
+  | reset h => exact LIOStep.reset h
+  | store h1 h2 => exact LIOStep.store h1 h2
+  | fetchValid hA h => exact LIOStep.fetchValid hA h
+  | fetchInvalidNothing hA => exact LIOStep.fetchInvalidNothing hA
+  | fetchInvalidLabel hA h => exact LIOStep.fetchInvalidLabel hA h
+
+/-- Context composition: plugging into the composed context is plugging
+    twice. -/
+def ECtx.comp : ECtx → ECtx → ECtx
+  | .hole, E2 => E2
+  | .appL E t, E2 => .appL (ECtx.comp E E2) t
+  | .appR v E, E2 => .appR v (ECtx.comp E E2)
+  | .ifC E t2 t3, E2 => .ifC (ECtx.comp E E2) t2 t3
+  | .bindL E t, E2 => .bindL (ECtx.comp E E2) t
+  | .labelL E t, E2 => .labelL (ECtx.comp E E2) t
+  | .labelR v E, E2 => .labelR v (ECtx.comp E E2)
+  | .labelOfC E, E2 => .labelOfC (ECtx.comp E E2)
+  | .unlabelC E, E2 => .unlabelC (ECtx.comp E E2)
+  | .lowerClearanceC E, E2 => .lowerClearanceC (ECtx.comp E E2)
+  | .toLabeledL E t, E2 => .toLabeledL (ECtx.comp E E2) t
+  | .compC l1 l3 l2 E, E2 => .compC l1 l3 l2 (ECtx.comp E E2)
+  | .storeL E t, E2 => .storeL (ECtx.comp E E2) t
+  | .storeR v E, E2 => .storeR v (ECtx.comp E E2)
+  | .fetchL E t, E2 => .fetchL (ECtx.comp E E2) t
+  | .fetchR v E, E2 => .fetchR v (ECtx.comp E E2)
+  | .joinL E t, E2 => .joinL (ECtx.comp E E2) t
+  | .joinR v E, E2 => .joinR v (ECtx.comp E E2)
+  | .meetL E t, E2 => .meetL (ECtx.comp E E2) t
+  | .meetR v E, E2 => .meetR v (ECtx.comp E E2)
+
+theorem plug_comp (E1 E2 : ECtx) (t : Term) :
+    plug (ECtx.comp E1 E2) t = plug E1 (plug E2 t) := by
+  induction E1 with
+  | hole => rfl
+  | appL _ _ ih => simp [ECtx.comp, plug, ih]
+  | appR _ _ ih => simp [ECtx.comp, plug, ih]
+  | ifC _ _ _ ih => simp [ECtx.comp, plug, ih]
+  | bindL _ _ ih => simp [ECtx.comp, plug, ih]
+  | labelL _ _ ih => simp [ECtx.comp, plug, ih]
+  | labelR _ _ ih => simp [ECtx.comp, plug, ih]
+  | labelOfC _ ih => simp [ECtx.comp, plug, ih]
+  | unlabelC _ ih => simp [ECtx.comp, plug, ih]
+  | lowerClearanceC _ ih => simp [ECtx.comp, plug, ih]
+  | toLabeledL _ _ ih => simp [ECtx.comp, plug, ih]
+  | compC _ _ _ _ ih => simp [ECtx.comp, plug, ih]
+  | storeL _ _ ih => simp [ECtx.comp, plug, ih]
+  | storeR _ _ ih => simp [ECtx.comp, plug, ih]
+  | fetchL _ _ ih => simp [ECtx.comp, plug, ih]
+  | fetchR _ _ ih => simp [ECtx.comp, plug, ih]
+  | joinL _ _ ih => simp [ECtx.comp, plug, ih]
+  | joinR _ _ ih => simp [ECtx.comp, plug, ih]
+  | meetL _ _ ih => simp [ECtx.comp, plug, ih]
+  | meetR _ _ ih => simp [ECtx.comp, plug, ih]
+
+theorem ok_comp {E1 E2 : ECtx} (h1 : E1.ok = true) (h2 : E2.ok = true) :
+    (ECtx.comp E1 E2).ok = true := by
+  induction E1 with
+  | hole => exact h2
+  | appL _ _ ih => exact ih h1
+  | appR _ _ ih =>
+      simp only [ECtx.ok, Bool.and_eq_true] at h1 ⊢
+      exact ⟨h1.1, ih h1.2⟩
+  | ifC _ _ _ ih => exact ih h1
+  | bindL _ _ ih => exact ih h1
+  | labelL _ _ ih => exact ih h1
+  | labelR _ _ ih =>
+      simp only [ECtx.ok, Bool.and_eq_true] at h1 ⊢
+      exact ⟨h1.1, ih h1.2⟩
+  | labelOfC _ ih => exact ih h1
+  | unlabelC _ ih => exact ih h1
+  | lowerClearanceC _ ih => exact ih h1
+  | toLabeledL _ _ ih => exact ih h1
+  | compC _ _ _ _ ih => exact ih h1
+  | storeL _ _ ih => exact ih h1
+  | storeR _ _ ih =>
+      simp only [ECtx.ok, Bool.and_eq_true] at h1 ⊢
+      exact ⟨h1.1, ih h1.2⟩
+  | fetchL _ _ ih => exact ih h1
+  | fetchR _ _ ih =>
+      simp only [ECtx.ok, Bool.and_eq_true] at h1 ⊢
+      exact ⟨h1.1, ih h1.2⟩
+  | joinL _ _ ih => exact ih h1
+  | joinR _ _ ih =>
+      simp only [ECtx.ok, Bool.and_eq_true] at h1 ⊢
+      exact ⟨h1.1, ih h1.2⟩
+  | meetL _ _ ih => exact ih h1
+  | meetR _ _ ih =>
+      simp only [ECtx.ok, Bool.and_eq_true] at h1 ⊢
+      exact ⟨h1.1, ih h1.2⟩
+
+/-- Context composition preserves context low equivalence. -/
+theorem ctxLowEquivC_comp {ell : Label} {E1 E1' E2 E2' : ECtx}
+    (h1 : ctxLowEquivC ell E1 E1') (h2 : ctxLowEquivC ell E2 E2') :
+    ctxLowEquivC ell (ECtx.comp E1 E2) (ECtx.comp E1' E2') := by
+  induction h1 with
+  | hole => exact h2
+  | appL _ ht ih => exact .appL ih ht
+  | appR hv _ ih => exact .appR hv ih
+  | ifC _ h2 h3 ih => exact .ifC ih h2 h3
+  | bindL _ ht ih => exact .bindL ih ht
+  | labelL _ ht ih => exact .labelL ih ht
+  | labelR hv _ ih => exact .labelR hv ih
+  | labelOfC _ ih => exact .labelOfC ih
+  | unlabelC _ ih => exact .unlabelC ih
+  | lowerClearanceC _ ih => exact .lowerClearanceC ih
+  | toLabeledL _ ht ih => exact .toLabeledL ih ht
+  | compC _ ih => exact .compC ih
+  | storeL _ ht ih => exact .storeL ih ht
+  | storeR hv _ ih => exact .storeR hv ih
+  | fetchL _ ht ih => exact .fetchL ih ht
+  | fetchR hv _ ih => exact .fetchR hv ih
+  | joinL _ ht ih => exact .joinL ih ht
+  | joinR hv _ ih => exact .joinR hv ih
+  | meetL _ ht ih => exact .meetL ih ht
+  | meetR hv _ ih => exact .meetR hv ih
+
+/-- Plugging preserves low equivalence. -/
+theorem plug_congr {ell : Label} {E E' : ECtx} (t t' : Term)
+    (hE : ctxLowEquivC ell E E') (ht : termLowEquivC ell t t') :
+    termLowEquivC ell (plug E t) (plug E' t') := by
+  induction hE generalizing t t' with
+  | hole => exact ht
+  | appL _ ht2 ih => exact .app (ih _ _ ht) ht2
+  | appR hv _ ih => exact .app hv (ih _ _ ht)
+  | ifC _ h2 h3 ih => exact .if_ (ih _ _ ht) h2 h3
+  | bindL _ ht2 ih => exact .bind (ih _ _ ht) ht2
+  | labelL _ ht2 ih => exact .label (ih _ _ ht) ht2
+  | labelR hv _ ih => exact .label hv (ih _ _ ht)
+  | labelOfC _ ih => exact .labelOf (ih _ _ ht)
+  | unlabelC _ ih => exact .unlabel (ih _ _ ht)
+  | lowerClearanceC _ ih => exact .lowerClearance (ih _ _ ht)
+  | toLabeledL _ ht2 ih => exact .toLabeled (ih _ _ ht) ht2
+  | compC _ ih => exact .comp (ih _ _ ht)
+  | storeL _ ht2 ih => exact .store (ih _ _ ht) ht2
+  | storeR hv _ ih => exact .store hv (ih _ _ ht)
+  | fetchL _ ht2 ih => exact .fetch (ih _ _ ht) ht2
+  | fetchR hv _ ih => exact .fetch hv (ih _ _ ht)
+  | joinL _ ht2 ih => exact .joinOp (ih _ _ ht) ht2
+  | joinR hv _ ih => exact .joinOp hv (ih _ _ ht)
+  | meetL _ ht2 ih => exact .meetOp (ih _ _ ht) ht2
+  | meetR hv _ ih => exact .meetOp hv (ih _ _ ht)
+
+/-- **Step decomposition**: every `LIOStep` is a direct step under a
+    (composed) context. This canonicalises the step position: two steps
+    on low-equivalent terms decompose at the same position (up to
+    `=Cℓ`), which is what makes the lock-step argument go through
+    despite `plug` not being injective. -/
+theorem step_decomp {ell : Label} {c c' : LIOCfg} {α : Event}
+    (h : LIOStep ell c α c') :
+    ∃ E r r', c.term = plug E r ∧ c'.term = plug E r' ∧ E.ok = true ∧
+      DirectStep ell ⟨c.lcur, c.lclr, r⟩ α ⟨c'.lcur, c'.lclr, r'⟩ := by
+  induction h with
+  | beta hv => exact ⟨.hole, _, _, rfl, rfl, rfl, .beta hv⟩
+  | fix => exact ⟨.hole, _, _, rfl, rfl, rfl, .fix⟩
+  | ifTrue => exact ⟨.hole, _, _, rfl, rfl, rfl, .ifTrue⟩
+  | ifFalse => exact ⟨.hole, _, _, rfl, rfl, rfl, .ifFalse⟩
+  | retStep hv => exact ⟨.hole, _, _, rfl, rfl, rfl, .retStep hv⟩
+  | bind => exact ⟨.hole, _, _, rfl, rfl, rfl, .bind⟩
+  | label h1 h2 => exact ⟨.hole, _, _, rfl, rfl, rfl, .label h1 h2⟩
+  | labelOf => exact ⟨.hole, _, _, rfl, rfl, rfl, .labelOf⟩
+  | unlabel h => exact ⟨.hole, _, _, rfl, rfl, rfl, .unlabel h⟩
+  | getLabel => exact ⟨.hole, _, _, rfl, rfl, rfl, .getLabel⟩
+  | getClearance => exact ⟨.hole, _, _, rfl, rfl, rfl, .getClearance⟩
+  | lowerClearance h1 h2 => exact ⟨.hole, _, _, rfl, rfl, rfl, .lowerClearance h1 h2⟩
+  | labelJoinOp => exact ⟨.hole, _, _, rfl, rfl, rfl, .labelJoinOp⟩
+  | labelMeetOp => exact ⟨.hole, _, _, rfl, rfl, rfl, .labelMeetOp⟩
+  | toLabeled h1 h2 => exact ⟨.hole, _, _, rfl, rfl, rfl, .toLabeled h1 h2⟩
+  | reset h => exact ⟨.hole, _, _, rfl, rfl, rfl, .reset h⟩
+  | store h1 h2 => exact ⟨.hole, _, _, rfl, rfl, rfl, .store h1 h2⟩
+  | fetchValid hA h => exact ⟨.hole, _, _, rfl, rfl, rfl, .fetchValid hA h⟩
+  | fetchInvalidNothing hA => exact ⟨.hole, _, _, rfl, rfl, rfl, .fetchInvalidNothing hA⟩
+  | fetchInvalidLabel hA h => exact ⟨.hole, _, _, rfl, rfl, rfl, .fetchInvalidLabel hA h⟩
+  | ctx hok _h ih =>
+      obtain ⟨E0, r, r', hT, hT', hOk0, hd⟩ := ih
+      exact ⟨ECtx.comp _ E0, r, r',
+        by rw [plug_comp]; exact congrArg (plug _) hT,
+        by rw [plug_comp]; exact congrArg (plug _) hT',
+        ok_comp hok hOk0, hd⟩
+
+/-- A plugged term is a value exactly when the context is the hole and
+    the plugged term is a value. -/
+theorem isValue_plug {E : ECtx} {t : Term} :
+    isValue (plug E t) = true ↔ E = .hole ∧ isValue t = true := by
+  cases E with
+  | hole => simp [plug]
+  | appL E t2 => simp [plug, isValue]
+  | appR v E => simp [plug, isValue]
+  | ifC E t2 t3 => simp [plug, isValue]
+  | bindL E t2 => simp [plug, isValue]
+  | labelL E t2 => simp [plug, isValue]
+  | labelR v E => simp [plug, isValue]
+  | labelOfC E => simp [plug, isValue]
+  | unlabelC E => simp [plug, isValue]
+  | lowerClearanceC E => simp [plug, isValue]
+  | toLabeledL E t2 => simp [plug, isValue]
+  | compC l1 l3 l2 E => simp [plug, isValue]
+  | storeL E t2 => simp [plug, isValue]
+  | storeR v E => simp [plug, isValue]
+  | fetchL E t2 => simp [plug, isValue]
+  | fetchR v E => simp [plug, isValue]
+  | joinL E t2 => simp [plug, isValue]
+  | joinR v E => simp [plug, isValue]
+  | meetL E t2 => simp [plug, isValue]
+  | meetR v E => simp [plug, isValue]
+
+/-- Values do not step. -/
+theorem values_dont_step {ell : Label} {c : LIOCfg}
+    {α : Event} {c' : LIOCfg} (hv : isValue c.term = true)
+    (h : LIOStep ell c α c') : False := by
+  induction h with
+  | beta _hv2 => simp [isValue] at hv
+  | fix => simp [isValue] at hv
+  | ifTrue => simp [isValue] at hv
+  | ifFalse => simp [isValue] at hv
+  | retStep _hv2 => simp [isValue] at hv
+  | bind => simp [isValue] at hv
+  | label _ _ => simp [isValue] at hv
+  | labelOf => simp [isValue] at hv
+  | unlabel _ => simp [isValue] at hv
+  | getLabel => simp [isValue] at hv
+  | getClearance => simp [isValue] at hv
+  | lowerClearance _ _ => simp [isValue] at hv
+  | labelJoinOp => simp [isValue] at hv
+  | labelMeetOp => simp [isValue] at hv
+  | toLabeled _ _ => simp [isValue] at hv
+  | reset _ => simp [isValue] at hv
+  | store _ _ => simp [isValue] at hv
+  | fetchValid _ _ => simp [isValue] at hv
+  | fetchInvalidNothing _ => simp [isValue] at hv
+  | fetchInvalidLabel _ _ => simp [isValue] at hv
+  | ctx _hok _h ih =>
+      rw [isValue_plug] at hv
+      exact ih hv.2
+
+/-- A direct redex is not a value. -/
+theorem directStep_not_value {ell : Label} {lcur lclr : Label} {r : Term}
+    {α : Event} {c' : LIOCfg} (h : DirectStep ell ⟨lcur, lclr, r⟩ α c') :
+    isValue r = false := by
+  cases h <;> rfl
+
+/-- Symmetry of value low equivalence. -/
+theorem valLowEquivC_symm {ell : Label} {v v' : Val} (h : valLowEquivC ell v v') :
+    valLowEquivC ell v' v := by
+  induction h with
+  | unit => exact .unit
+  | bool => exact .bool
+  | str => exact .str
+  | pair _ _ ih1 ih2 => exact .pair ih1 ih2
+  | labeled _hLow hType ih => exact .labeled (fun hl => ih hl) hType.symm
+
+/-- Symmetry of term low equivalence. -/
+theorem termLowEquivC_symm {ell : Label} {t t' : Term} (h : termLowEquivC ell t t') :
+    termLowEquivC ell t' t := by
+  induction h with
+  | var => exact .var
+  | lam _ ih => exact .lam ih
+  | app _ _ ih1 ih2 => exact .app ih1 ih2
+  | fix _ ih => exact .fix ih
+  | if_ _ _ _ ih1 ih2 ih3 => exact .if_ ih1 ih2 ih3
+  | ret _ ih => exact .ret ih
+  | done _ ih => exact .done ih
+  | bind _ _ ih1 ih2 => exact .bind ih1 ih2
+  | label _ _ ih1 ih2 => exact .label ih1 ih2
+  | labelOf _ ih => exact .labelOf ih
+  | unlabel _ ih => exact .unlabel ih
+  | getLabel => exact .getLabel
+  | getClearance => exact .getClearance
+  | lowerClearance _ ih => exact .lowerClearance ih
+  | toLabeled _ _ ih1 ih2 => exact .toLabeled ih1 ih2
+  | comp _ ih => exact .comp ih
+  | store _ _ ih1 ih2 => exact .store ih1 ih2
+  | fetch _ _ ih1 ih2 => exact .fetch ih1 ih2
+  | labLit => exact .labLit
+  | joinOp _ _ ih1 ih2 => exact .joinOp ih1 ih2
+  | meetOp _ _ ih1 ih2 => exact .meetOp ih1 ih2
+  | val h => exact .val (valLowEquivC_symm h)
+
+/-- A plugged non-value term cannot be low-equivalent to a value:
+    low equivalence preserves `isValue`, and a plugged term is a
+    value only when the context is the hole and the term is a value. -/
+theorem plug_eq_value_false {ell : Label} {E : ECtx} {t : Term} {v : Term}
+    (h : termLowEquivC ell (plug E t) v) (hv : isValue v = true)
+    (ht : isValue t = false) : False := by
+  have hEq := termLowEquivC_isValue h
+  rw [hv] at hEq
+  rw [isValue_plug] at hEq
+  obtain ⟨-, hVal⟩ := hEq
+  rw [hVal] at ht
+  simp at ht
+
+/-- Canonical decomposition inversion (Piece 4): if two plugged terms are
+    low-equivalent and both plugged terms are direct redexes (not values),
+    then the redexes themselves are low-equivalent and so are the contexts.
+    The `DirectStep` hypotheses are load-bearing: without them the statement
+    is false (`plug` is not injective). -/
+theorem plug_inv {ell : Label} {E1 E2 : ECtx} {r1 r2 : Term}
+    {lcur lclr : Label} {α1 α2 : Event} {c1' c2' : LIOCfg}
+    (h : termLowEquivC ell (plug E1 r1) (plug E2 r2))
+    (hOk1 : E1.ok = true) (hOk2 : E2.ok = true)
+    (d1 : DirectStep ell ⟨lcur, lclr, r1⟩ α1 c1')
+    (d2 : DirectStep ell ⟨lcur, lclr, r2⟩ α2 c2') :
+    termLowEquivC ell r1 r2 ∧ ctxLowEquivC ell E1 E2 := by
+  induction E1 generalizing E2 r2 with
+  | hole =>
+      cases E2 with
+      | hole => exact ⟨h, .hole⟩
+      | appL E2' s =>
+          cases d1 with
+          | beta hv =>
+              cases h with
+              | app h1 h2 =>
+                  exact (plug_eq_value_false (termLowEquivC_symm h1) rfl
+                    (directStep_not_value d2)).elim
+          | _ => cases h
+      | appR v E2' =>
+          cases d1 with
+          | beta hv =>
+              cases h with
+              | app h1 h2 =>
+                  exact (plug_eq_value_false (termLowEquivC_symm h2) hv
+                    (directStep_not_value d2)).elim
+          | _ => cases h
+      | ifC E2' t2 t3 =>
+          cases d1 with
+          | ifTrue =>
+              cases h with
+              | if_ h1 h2 h3 =>
+                  exact (plug_eq_value_false (termLowEquivC_symm h1) rfl
+                    (directStep_not_value d2)).elim
+          | ifFalse =>
+              cases h with
+              | if_ h1 h2 h3 =>
+                  exact (plug_eq_value_false (termLowEquivC_symm h1) rfl
+                    (directStep_not_value d2)).elim
+          | _ => cases h
+      | bindL E2' t2 =>
+          cases d1 with
+          | bind =>
+              cases h with
+              | bind h1 h2 =>
+                  exact (plug_eq_value_false (termLowEquivC_symm h1) rfl
+                    (directStep_not_value d2)).elim
+          | _ => cases h
+      | labelL E2' t2 =>
+          cases d1 with
+          | label =>
+              cases h with
+              | label h1 h2 =>
+                  exact (plug_eq_value_false (termLowEquivC_symm h1) rfl
+                    (directStep_not_value d2)).elim
+          | _ => cases h
+      | labelR l E2' =>
+          cases d1 with
+          | label =>
+              cases h with
+              | label h1 h2 =>
+                  exact (plug_eq_value_false (termLowEquivC_symm h2) rfl
+                    (directStep_not_value d2)).elim
+          | _ => cases h
+      | labelOfC E2' =>
+          cases d1 with
+          | labelOf =>
+              cases h with
+              | labelOf h1 =>
+                  exact (plug_eq_value_false (termLowEquivC_symm h1) rfl
+                    (directStep_not_value d2)).elim
+          | _ => cases h
+      | unlabelC E2' =>
+          cases d1 with
+          | unlabel =>
+              cases h with
+              | unlabel h1 =>
+                  exact (plug_eq_value_false (termLowEquivC_symm h1) rfl
+                    (directStep_not_value d2)).elim
+          | _ => cases h
+      | lowerClearanceC E2' =>
+          cases d1 with
+          | lowerClearance =>
+              cases h with
+              | lowerClearance h1 =>
+                  exact (plug_eq_value_false (termLowEquivC_symm h1) rfl
+                    (directStep_not_value d2)).elim
+          | _ => cases h
+      | toLabeledL E2' t2 =>
+          cases d1 with
+          | toLabeled =>
+              cases h with
+              | toLabeled h1 h2 =>
+                  exact (plug_eq_value_false (termLowEquivC_symm h1) rfl
+                    (directStep_not_value d2)).elim
+          | _ => cases h
+      | compC l1 l3 l2 E2' =>
+          cases d1 with
+          | reset =>
+              cases h with
+              | comp h1 =>
+                  exact (plug_eq_value_false (termLowEquivC_symm h1) rfl
+                    (directStep_not_value d2)).elim
+          | _ => cases h
+      | storeL E2' t2 =>
+          cases d1 with
+          | store =>
+              cases h with
+              | store h1 h2 =>
+                  exact (plug_eq_value_false (termLowEquivC_symm h1) rfl
+                    (directStep_not_value d2)).elim
+          | _ => cases h
+      | storeR k E2' =>
+          cases d1 with
+          | store =>
+              cases h with
+              | store h1 h2 =>
+                  exact (plug_eq_value_false (termLowEquivC_symm h2) rfl
+                    (directStep_not_value d2)).elim
+          | _ => cases h
+      | fetchL E2' t2 =>
+          cases d1 with
+          | fetchValid =>
+              cases h with
+              | fetch h1 h2 =>
+                  exact (plug_eq_value_false (termLowEquivC_symm h1) rfl
+                    (directStep_not_value d2)).elim
+          | fetchInvalidNothing =>
+              cases h with
+              | fetch h1 h2 =>
+                  exact (plug_eq_value_false (termLowEquivC_symm h1) rfl
+                    (directStep_not_value d2)).elim
+          | fetchInvalidLabel =>
+              cases h with
+              | fetch h1 h2 =>
+                  exact (plug_eq_value_false (termLowEquivC_symm h1) rfl
+                    (directStep_not_value d2)).elim
+          | _ => cases h
+      | fetchR k E2' =>
+          cases d1 with
+          | fetchValid =>
+              cases h with
+              | fetch h1 h2 =>
+                  exact (plug_eq_value_false (termLowEquivC_symm h2) rfl
+                    (directStep_not_value d2)).elim
+          | fetchInvalidNothing =>
+              cases h with
+              | fetch h1 h2 =>
+                  exact (plug_eq_value_false (termLowEquivC_symm h2) rfl
+                    (directStep_not_value d2)).elim
+          | fetchInvalidLabel =>
+              cases h with
+              | fetch h1 h2 =>
+                  exact (plug_eq_value_false (termLowEquivC_symm h2) rfl
+                    (directStep_not_value d2)).elim
+          | _ => cases h
+      | joinL E2' t2 =>
+          cases d1 with
+          | labelJoinOp =>
+              cases h with
+              | joinOp h1 h2 =>
+                  exact (plug_eq_value_false (termLowEquivC_symm h1) rfl
+                    (directStep_not_value d2)).elim
+          | _ => cases h
+      | joinR l E2' =>
+          cases d1 with
+          | labelJoinOp =>
+              cases h with
+              | joinOp h1 h2 =>
+                  exact (plug_eq_value_false (termLowEquivC_symm h2) rfl
+                    (directStep_not_value d2)).elim
+          | _ => cases h
+      | meetL E2' t2 =>
+          cases d1 with
+          | labelMeetOp =>
+              cases h with
+              | meetOp h1 h2 =>
+                  exact (plug_eq_value_false (termLowEquivC_symm h1) rfl
+                    (directStep_not_value d2)).elim
+          | _ => cases h
+      | meetR l E2' =>
+          cases d1 with
+          | labelMeetOp =>
+              cases h with
+              | meetOp h1 h2 =>
+                  exact (plug_eq_value_false (termLowEquivC_symm h2) rfl
+                    (directStep_not_value d2)).elim
+          | _ => cases h
+  | appL E1' s ih =>
+      cases E2 with
+      | hole =>
+          cases d2 with
+          | beta hv =>
+              cases h with
+              | app h1 h2 =>
+                  exact (plug_eq_value_false h1 rfl
+                    (directStep_not_value d1)).elim
+          | _ => cases h
+      | appL E2' s' =>
+          have hOk1' : E1'.ok = true := hOk1
+          have hOk2' : E2'.ok = true := hOk2
+          cases h with
+          | app h1 h2 =>
+              obtain ⟨hr, hE⟩ := ih h1 hOk1' hOk2' d2
+              exact ⟨hr, .appL hE h2⟩
+      | appR v E2' =>
+          have hv : isValue v = true := by
+            have h2 := hOk2
+            simp only [ECtx.ok, Bool.and_eq_true] at h2
+            exact h2.1
+          cases h with
+          | app h1 h2 =>
+              exact (plug_eq_value_false h1 hv
+                (directStep_not_value d1)).elim
+      | _ => cases h
+  | appR v E1' ih =>
+      cases E2 with
+      | hole =>
+          cases d2 with
+          | beta hv =>
+              cases h with
+              | app h1 h2 =>
+                  exact (plug_eq_value_false h2 hv
+                    (directStep_not_value d1)).elim
+          | _ => cases h
+      | appR v' E2' =>
+          have hOk1' : E1'.ok = true := by
+            have h1 := hOk1
+            simp only [ECtx.ok, Bool.and_eq_true] at h1
+            exact h1.2
+          have hOk2' : E2'.ok = true := by
+            have h2 := hOk2
+            simp only [ECtx.ok, Bool.and_eq_true] at h2
+            exact h2.2
+          cases h with
+          | app h1 h2 =>
+              obtain ⟨hr, hE⟩ := ih h2 hOk1' hOk2' d2
+              exact ⟨hr, .appR h1 hE⟩
+      | appL E2' s' =>
+          have hv : isValue v = true := by
+            have h1 := hOk1
+            simp only [ECtx.ok, Bool.and_eq_true] at h1
+            exact h1.1
+          cases h with
+          | app h1 h2 =>
+              exact (plug_eq_value_false (termLowEquivC_symm h1) hv
+                (directStep_not_value d2)).elim
+      | _ => cases h
+  | ifC E1' t2 t3 ih =>
+      cases E2 with
+      | hole =>
+          cases d2 with
+          | ifTrue =>
+              cases h with
+              | if_ h1 h2 h3 =>
+                  exact (plug_eq_value_false h1 rfl
+                    (directStep_not_value d1)).elim
+          | ifFalse =>
+              cases h with
+              | if_ h1 h2 h3 =>
+                  exact (plug_eq_value_false h1 rfl
+                    (directStep_not_value d1)).elim
+          | _ => cases h
+      | ifC E2' t2' t3' =>
+          have hOk1' : E1'.ok = true := hOk1
+          have hOk2' : E2'.ok = true := hOk2
+          cases h with
+          | if_ h1 h2 h3 =>
+              obtain ⟨hr, hE⟩ := ih h1 hOk1' hOk2' d2
+              exact ⟨hr, .ifC hE h2 h3⟩
+      | _ => cases h
+  | bindL E1' t2 ih =>
+      cases E2 with
+      | hole =>
+          cases d2 with
+          | bind =>
+              cases h with
+              | bind h1 h2 =>
+                  exact (plug_eq_value_false h1 rfl
+                    (directStep_not_value d1)).elim
+          | _ => cases h
+      | bindL E2' t2' =>
+          have hOk1' : E1'.ok = true := hOk1
+          have hOk2' : E2'.ok = true := hOk2
+          cases h with
+          | bind h1 h2 =>
+              obtain ⟨hr, hE⟩ := ih h1 hOk1' hOk2' d2
+              exact ⟨hr, .bindL hE h2⟩
+      | _ => cases h
+  | labelL E1' t2 ih =>
+      cases E2 with
+      | hole =>
+          cases d2 with
+          | label =>
+              cases h with
+              | label h1 h2 =>
+                  exact (plug_eq_value_false h1 rfl
+                    (directStep_not_value d1)).elim
+          | _ => cases h
+      | labelL E2' t2' =>
+          have hOk1' : E1'.ok = true := hOk1
+          have hOk2' : E2'.ok = true := hOk2
+          cases h with
+          | label h1 h2 =>
+              obtain ⟨hr, hE⟩ := ih h1 hOk1' hOk2' d2
+              exact ⟨hr, .labelL hE h2⟩
+      | labelR l E2' =>
+          have hv : isValue l = true := by
+            have h2 := hOk2
+            simp only [ECtx.ok, Bool.and_eq_true] at h2
+            exact h2.1
+          cases h with
+          | label h1 h2 =>
+              exact (plug_eq_value_false h1 hv
+                (directStep_not_value d1)).elim
+      | _ => cases h
+  | labelR l E1' ih =>
+      cases E2 with
+      | hole =>
+          cases d2 with
+          | label =>
+              cases h with
+              | label h1 h2 =>
+                  exact (plug_eq_value_false h2 rfl
+                    (directStep_not_value d1)).elim
+          | _ => cases h
+      | labelR l' E2' =>
+          have hOk1' : E1'.ok = true := by
+            have h1 := hOk1
+            simp only [ECtx.ok, Bool.and_eq_true] at h1
+            exact h1.2
+          have hOk2' : E2'.ok = true := by
+            have h2 := hOk2
+            simp only [ECtx.ok, Bool.and_eq_true] at h2
+            exact h2.2
+          cases h with
+          | label h1 h2 =>
+              obtain ⟨hr, hE⟩ := ih h2 hOk1' hOk2' d2
+              exact ⟨hr, .labelR h1 hE⟩
+      | labelL E2' t2' =>
+          have hv : isValue l = true := by
+            have h1 := hOk1
+            simp only [ECtx.ok, Bool.and_eq_true] at h1
+            exact h1.1
+          cases h with
+          | label h1 h2 =>
+              exact (plug_eq_value_false (termLowEquivC_symm h1) hv
+                (directStep_not_value d2)).elim
+      | _ => cases h
+  | labelOfC E1' ih =>
+      cases E2 with
+      | hole =>
+          cases d2 with
+          | labelOf =>
+              cases h with
+              | labelOf h1 =>
+                  exact (plug_eq_value_false h1 rfl
+                    (directStep_not_value d1)).elim
+          | _ => cases h
+      | labelOfC E2' =>
+          have hOk1' : E1'.ok = true := hOk1
+          have hOk2' : E2'.ok = true := hOk2
+          cases h with
+          | labelOf h1 =>
+              obtain ⟨hr, hE⟩ := ih h1 hOk1' hOk2' d2
+              exact ⟨hr, .labelOfC hE⟩
+      | _ => cases h
+  | unlabelC E1' ih =>
+      cases E2 with
+      | hole =>
+          cases d2 with
+          | unlabel =>
+              cases h with
+              | unlabel h1 =>
+                  exact (plug_eq_value_false h1 rfl
+                    (directStep_not_value d1)).elim
+          | _ => cases h
+      | unlabelC E2' =>
+          have hOk1' : E1'.ok = true := hOk1
+          have hOk2' : E2'.ok = true := hOk2
+          cases h with
+          | unlabel h1 =>
+              obtain ⟨hr, hE⟩ := ih h1 hOk1' hOk2' d2
+              exact ⟨hr, .unlabelC hE⟩
+      | _ => cases h
+  | lowerClearanceC E1' ih =>
+      cases E2 with
+      | hole =>
+          cases d2 with
+          | lowerClearance =>
+              cases h with
+              | lowerClearance h1 =>
+                  exact (plug_eq_value_false h1 rfl
+                    (directStep_not_value d1)).elim
+          | _ => cases h
+      | lowerClearanceC E2' =>
+          have hOk1' : E1'.ok = true := hOk1
+          have hOk2' : E2'.ok = true := hOk2
+          cases h with
+          | lowerClearance h1 =>
+              obtain ⟨hr, hE⟩ := ih h1 hOk1' hOk2' d2
+              exact ⟨hr, .lowerClearanceC hE⟩
+      | _ => cases h
+  | toLabeledL E1' t2 ih =>
+      cases E2 with
+      | hole =>
+          cases d2 with
+          | toLabeled =>
+              cases h with
+              | toLabeled h1 h2 =>
+                  exact (plug_eq_value_false h1 rfl
+                    (directStep_not_value d1)).elim
+          | _ => cases h
+      | toLabeledL E2' t2' =>
+          have hOk1' : E1'.ok = true := hOk1
+          have hOk2' : E2'.ok = true := hOk2
+          cases h with
+          | toLabeled h1 h2 =>
+              obtain ⟨hr, hE⟩ := ih h1 hOk1' hOk2' d2
+              exact ⟨hr, .toLabeledL hE h2⟩
+      | _ => cases h
+  | compC l1 l3 l2 E1' ih =>
+      cases E2 with
+      | hole =>
+          cases d2 with
+          | reset =>
+              cases h with
+              | comp h1 =>
+                  exact (plug_eq_value_false h1 rfl
+                    (directStep_not_value d1)).elim
+          | _ => cases h
+      | compC l1' l3' l2' E2' =>
+          have hOk1' : E1'.ok = true := hOk1
+          have hOk2' : E2'.ok = true := hOk2
+          cases h with
+          | comp h1 =>
+              obtain ⟨hr, hE⟩ := ih h1 hOk1' hOk2' d2
+              exact ⟨hr, .compC hE⟩
+      | _ => cases h
+  | storeL E1' t2 ih =>
+      cases E2 with
+      | hole =>
+          cases d2 with
+          | store =>
+              cases h with
+              | store h1 h2 =>
+                  exact (plug_eq_value_false h1 rfl
+                    (directStep_not_value d1)).elim
+          | _ => cases h
+      | storeL E2' t2' =>
+          have hOk1' : E1'.ok = true := hOk1
+          have hOk2' : E2'.ok = true := hOk2
+          cases h with
+          | store h1 h2 =>
+              obtain ⟨hr, hE⟩ := ih h1 hOk1' hOk2' d2
+              exact ⟨hr, .storeL hE h2⟩
+      | storeR k E2' =>
+          have hv : isValue k = true := by
+            have h2 := hOk2
+            simp only [ECtx.ok, Bool.and_eq_true] at h2
+            exact h2.1
+          cases h with
+          | store h1 h2 =>
+              exact (plug_eq_value_false h1 hv
+                (directStep_not_value d1)).elim
+      | _ => cases h
+  | storeR k E1' ih =>
+      cases E2 with
+      | hole =>
+          cases d2 with
+          | store =>
+              cases h with
+              | store h1 h2 =>
+                  exact (plug_eq_value_false h2 rfl
+                    (directStep_not_value d1)).elim
+          | _ => cases h
+      | storeR k' E2' =>
+          have hOk1' : E1'.ok = true := by
+            have h1 := hOk1
+            simp only [ECtx.ok, Bool.and_eq_true] at h1
+            exact h1.2
+          have hOk2' : E2'.ok = true := by
+            have h2 := hOk2
+            simp only [ECtx.ok, Bool.and_eq_true] at h2
+            exact h2.2
+          cases h with
+          | store h1 h2 =>
+              obtain ⟨hr, hE⟩ := ih h2 hOk1' hOk2' d2
+              exact ⟨hr, .storeR h1 hE⟩
+      | storeL E2' t2' =>
+          have hv : isValue k = true := by
+            have h1 := hOk1
+            simp only [ECtx.ok, Bool.and_eq_true] at h1
+            exact h1.1
+          cases h with
+          | store h1 h2 =>
+              exact (plug_eq_value_false (termLowEquivC_symm h1) hv
+                (directStep_not_value d2)).elim
+      | _ => cases h
+  | fetchL E1' t2 ih =>
+      cases E2 with
+      | hole =>
+          cases d2 with
+          | fetchValid =>
+              cases h with
+              | fetch h1 h2 =>
+                  exact (plug_eq_value_false h1 rfl
+                    (directStep_not_value d1)).elim
+          | fetchInvalidNothing =>
+              cases h with
+              | fetch h1 h2 =>
+                  exact (plug_eq_value_false h1 rfl
+                    (directStep_not_value d1)).elim
+          | fetchInvalidLabel =>
+              cases h with
+              | fetch h1 h2 =>
+                  exact (plug_eq_value_false h1 rfl
+                    (directStep_not_value d1)).elim
+          | _ => cases h
+      | fetchL E2' t2' =>
+          have hOk1' : E1'.ok = true := hOk1
+          have hOk2' : E2'.ok = true := hOk2
+          cases h with
+          | fetch h1 h2 =>
+              obtain ⟨hr, hE⟩ := ih h1 hOk1' hOk2' d2
+              exact ⟨hr, .fetchL hE h2⟩
+      | fetchR k E2' =>
+          have hv : isValue k = true := by
+            have h2 := hOk2
+            simp only [ECtx.ok, Bool.and_eq_true] at h2
+            exact h2.1
+          cases h with
+          | fetch h1 h2 =>
+              exact (plug_eq_value_false h1 hv
+                (directStep_not_value d1)).elim
+      | _ => cases h
+  | fetchR k E1' ih =>
+      cases E2 with
+      | hole =>
+          cases d2 with
+          | fetchValid =>
+              cases h with
+              | fetch h1 h2 =>
+                  exact (plug_eq_value_false h2 rfl
+                    (directStep_not_value d1)).elim
+          | fetchInvalidNothing =>
+              cases h with
+              | fetch h1 h2 =>
+                  exact (plug_eq_value_false h2 rfl
+                    (directStep_not_value d1)).elim
+          | fetchInvalidLabel =>
+              cases h with
+              | fetch h1 h2 =>
+                  exact (plug_eq_value_false h2 rfl
+                    (directStep_not_value d1)).elim
+          | _ => cases h
+      | fetchR k' E2' =>
+          have hOk1' : E1'.ok = true := by
+            have h1 := hOk1
+            simp only [ECtx.ok, Bool.and_eq_true] at h1
+            exact h1.2
+          have hOk2' : E2'.ok = true := by
+            have h2 := hOk2
+            simp only [ECtx.ok, Bool.and_eq_true] at h2
+            exact h2.2
+          cases h with
+          | fetch h1 h2 =>
+              obtain ⟨hr, hE⟩ := ih h2 hOk1' hOk2' d2
+              exact ⟨hr, .fetchR h1 hE⟩
+      | fetchL E2' t2' =>
+          have hv : isValue k = true := by
+            have h1 := hOk1
+            simp only [ECtx.ok, Bool.and_eq_true] at h1
+            exact h1.1
+          cases h with
+          | fetch h1 h2 =>
+              exact (plug_eq_value_false (termLowEquivC_symm h1) hv
+                (directStep_not_value d2)).elim
+      | _ => cases h
+  | joinL E1' t2 ih =>
+      cases E2 with
+      | hole =>
+          cases d2 with
+          | labelJoinOp =>
+              cases h with
+              | joinOp h1 h2 =>
+                  exact (plug_eq_value_false h1 rfl
+                    (directStep_not_value d1)).elim
+          | _ => cases h
+      | joinL E2' t2' =>
+          have hOk1' : E1'.ok = true := hOk1
+          have hOk2' : E2'.ok = true := hOk2
+          cases h with
+          | joinOp h1 h2 =>
+              obtain ⟨hr, hE⟩ := ih h1 hOk1' hOk2' d2
+              exact ⟨hr, .joinL hE h2⟩
+      | joinR l E2' =>
+          have hv : isValue l = true := by
+            have h2 := hOk2
+            simp only [ECtx.ok, Bool.and_eq_true] at h2
+            exact h2.1
+          cases h with
+          | joinOp h1 h2 =>
+              exact (plug_eq_value_false h1 hv
+                (directStep_not_value d1)).elim
+      | _ => cases h
+  | joinR l E1' ih =>
+      cases E2 with
+      | hole =>
+          cases d2 with
+          | labelJoinOp =>
+              cases h with
+              | joinOp h1 h2 =>
+                  exact (plug_eq_value_false h2 rfl
+                    (directStep_not_value d1)).elim
+          | _ => cases h
+      | joinR l' E2' =>
+          have hOk1' : E1'.ok = true := by
+            have h1 := hOk1
+            simp only [ECtx.ok, Bool.and_eq_true] at h1
+            exact h1.2
+          have hOk2' : E2'.ok = true := by
+            have h2 := hOk2
+            simp only [ECtx.ok, Bool.and_eq_true] at h2
+            exact h2.2
+          cases h with
+          | joinOp h1 h2 =>
+              obtain ⟨hr, hE⟩ := ih h2 hOk1' hOk2' d2
+              exact ⟨hr, .joinR h1 hE⟩
+      | joinL E2' t2' =>
+          have hv : isValue l = true := by
+            have h1 := hOk1
+            simp only [ECtx.ok, Bool.and_eq_true] at h1
+            exact h1.1
+          cases h with
+          | joinOp h1 h2 =>
+              exact (plug_eq_value_false (termLowEquivC_symm h1) hv
+                (directStep_not_value d2)).elim
+      | _ => cases h
+  | meetL E1' t2 ih =>
+      cases E2 with
+      | hole =>
+          cases d2 with
+          | labelMeetOp =>
+              cases h with
+              | meetOp h1 h2 =>
+                  exact (plug_eq_value_false h1 rfl
+                    (directStep_not_value d1)).elim
+          | _ => cases h
+      | meetL E2' t2' =>
+          have hOk1' : E1'.ok = true := hOk1
+          have hOk2' : E2'.ok = true := hOk2
+          cases h with
+          | meetOp h1 h2 =>
+              obtain ⟨hr, hE⟩ := ih h1 hOk1' hOk2' d2
+              exact ⟨hr, .meetL hE h2⟩
+      | meetR l E2' =>
+          have hv : isValue l = true := by
+            have h2 := hOk2
+            simp only [ECtx.ok, Bool.and_eq_true] at h2
+            exact h2.1
+          cases h with
+          | meetOp h1 h2 =>
+              exact (plug_eq_value_false h1 hv
+                (directStep_not_value d1)).elim
+      | _ => cases h
+  | meetR l E1' ih =>
+      cases E2 with
+      | hole =>
+          cases d2 with
+          | labelMeetOp =>
+              cases h with
+              | meetOp h1 h2 =>
+                  exact (plug_eq_value_false h2 rfl
+                    (directStep_not_value d1)).elim
+          | _ => cases h
+      | meetR l' E2' =>
+          have hOk1' : E1'.ok = true := by
+            have h1 := hOk1
+            simp only [ECtx.ok, Bool.and_eq_true] at h1
+            exact h1.2
+          have hOk2' : E2'.ok = true := by
+            have h2 := hOk2
+            simp only [ECtx.ok, Bool.and_eq_true] at h2
+            exact h2.2
+          cases h with
+          | meetOp h1 h2 =>
+              obtain ⟨hr, hE⟩ := ih h2 hOk1' hOk2' d2
+              exact ⟨hr, .meetR h1 hE⟩
+      | meetL E2' t2' =>
+          have hv : isValue l = true := by
+            have h1 := hOk1
+            simp only [ECtx.ok, Bool.and_eq_true] at h1
+            exact h1.1
+          cases h with
+          | meetOp h1 h2 =>
+              exact (plug_eq_value_false (termLowEquivC_symm h1) hv
+                (directStep_not_value d2)).elim
+      | _ => cases h
+
+/-- Lock-step preservation for direct steps (Piece 5): if two direct redexes
+    are low-equivalent and their events are low-equivalent, the resulting
+    configurations are low-equivalent (low clause or both-high clause).
+    The `unlabel` case is the only one that can land in the both-high clause:
+    when the unlabelled value's label is high, the joined current label is
+    high and the premise forces the clearance high as well. -/
+theorem directStep_lowEquiv {ell : Label}
+    {r1 r2 : Term} {lcur lclr : Label}
+    {α1 α2 : Event} {c1' c2' : LIOCfg}
+    (h : termLowEquivC ell r1 r2)
+    (d1 : DirectStep ell ⟨lcur, lclr, r1⟩ α1 c1')
+    (d2 : DirectStep ell ⟨lcur, lclr, r2⟩ α2 c2')
+    (hα : evLowEquivC ell α1 α2) :
+    cfgLowEquiv ell c1' c2' := by
+  cases d1 with
+  | beta _ =>
+      cases d2 with
+      | beta _ =>
+          cases h with
+          | app h1 h2 =>
+              cases h1 with
+              | lam hsub =>
+                  exact .low (termLowEquivC_subst ell 0 hsub h2)
+      | _ => cases h
+  | fix =>
+      cases d2 with
+      | fix =>
+          cases h with
+          | fix hsub =>
+              cases hsub with
+              | lam hsub' =>
+                  exact .low (termLowEquivC_subst ell 0 hsub' (.fix (.lam hsub')))
+      | _ => cases h
+  | ifTrue =>
+      cases d2 with
+      | ifTrue =>
+          cases h with
+          | if_ _ h2 _ => exact .low h2
+      | ifFalse =>
+          cases h with
+          | if_ h1 _ _ =>
+              cases h1 with
+              | val hv => cases hv
+      | _ => cases h
+  | ifFalse =>
+      cases d2 with
+      | ifFalse =>
+          cases h with
+          | if_ _ _ h3 => exact .low h3
+      | ifTrue =>
+          cases h with
+          | if_ h1 _ _ =>
+              cases h1 with
+              | val hv => cases hv
+      | _ => cases h
+  | retStep _ =>
+      cases d2 with
+      | retStep _ =>
+          cases h with
+          | ret hsub => exact .low (.done hsub)
+      | _ => cases h
+  | bind =>
+      cases d2 with
+      | bind =>
+          cases h with
+          | bind h1 h2 =>
+              cases h1 with
+              | done hv => exact .low (.app h2 hv)
+      | _ => cases h
+  | label _ _ =>
+      cases d2 with
+      | label _ _ =>
+          cases h with
+          | label h1' h2' =>
+              cases h1'
+              cases h2' with
+              | val hv => exact .low (.ret (.val (valLowEquivC_labeled hv)))
+      | _ => cases h
+  | labelOf =>
+      cases d2 with
+      | labelOf =>
+          cases h with
+          | labelOf hsub =>
+              cases hsub with
+              | val hv =>
+                  cases hv with
+                  | labeled _ _ => exact .low (.ret .labLit)
+      | _ => cases h
+  | unlabel hu =>
+      rename_i v l
+      cases d2 with
+      | unlabel _ =>
+          cases h with
+          | unlabel hsub =>
+              cases hsub with
+              | val hv =>
+                  cases hv with
+                  | labeled hLow _ =>
+                      by_cases hl : confLe l.C ell.C
+                      · exact .low (.ret (.val (hLow hl)))
+                      · exact .high (not_confLe_join hl) (not_confLe_join hl)
+                          (not_confLe_clr_of_unlabel hu hl)
+                          (not_confLe_clr_of_unlabel hu hl)
+      | _ => cases h
+  | getLabel =>
+      cases d2 with
+      | getLabel => exact .low (.ret .labLit)
+      | _ => cases h
+  | getClearance =>
+      cases d2 with
+      | getClearance => exact .low (.ret .labLit)
+      | _ => cases h
+  | lowerClearance _ _ =>
+      cases d2 with
+      | lowerClearance _ _ =>
+          cases h with
+          | lowerClearance hsub =>
+              cases hsub
+              exact .low (.ret (.val .unit))
+      | _ => cases h
+  | labelJoinOp =>
+      cases d2 with
+      | labelJoinOp =>
+          cases h with
+          | joinOp h1' h2' =>
+              cases h1'
+              cases h2'
+              exact .low .labLit
+      | _ => cases h
+  | labelMeetOp =>
+      cases d2 with
+      | labelMeetOp =>
+          cases h with
+          | meetOp h1' h2' =>
+              cases h1'
+              cases h2'
+              exact .low .labLit
+      | _ => cases h
+  | toLabeled _ _ =>
+      cases d2 with
+      | toLabeled _ _ =>
+          cases h with
+          | toLabeled h1' h2' =>
+              cases h1'
+              exact .low (.comp h2')
+      | _ => cases h
+  | reset _ =>
+      cases d2 with
+      | reset _ =>
+          cases h with
+          | comp hsub =>
+              cases hsub with
+              | done hv => exact .low (.label .labLit hv)
+      | _ => cases h
+  | store _ _ =>
+      cases d2 with
+      | store _ _ => exact .low (.ret (.val .unit))
+      | _ => cases h
+  | fetchValid hA hle =>
+      cases d2 with
+      | fetchValid _ _ =>
+          cases h with
+          | fetch _ h2' =>
+              cases h2' with
+              | val hl =>
+                  cases hl with
+                  | labeled _ _ =>
+                      cases hα with
+                      | got hg => exact .low (.ret (.val hg))
+      | fetchInvalidNothing _ =>
+          cases hα
+      | fetchInvalidLabel _ hle' =>
+          cases h with
+          | fetch _ h2' =>
+              cases h2' with
+              | val hl =>
+                  cases hl with
+                  | labeled _ _ =>
+                      cases hα with
+                      | got _ => exact absurd hle hle'
+      | _ => cases h
+  | fetchInvalidNothing hA =>
+      cases d2 with
+      | fetchInvalidNothing _ =>
+          cases h with
+          | fetch _ h2' =>
+              cases h2' with
+              | val hl =>
+                  cases hl with
+                  | labeled hLow hType => exact .low (.ret (.val (.labeled hLow hType)))
+      | fetchValid _ _ => cases hα
+      | fetchInvalidLabel _ _ => cases hα
+      | _ => cases h
+  | fetchInvalidLabel hA hle =>
+      cases d2 with
+      | fetchInvalidLabel _ _ =>
+          cases h with
+          | fetch _ h2' =>
+              cases h2' with
+              | val hl =>
+                  cases hl with
+                  | labeled hLow hType => exact .low (.ret (.val (.labeled hLow hType)))
+      | fetchValid _ hle' =>
+          cases h with
+          | fetch _ h2' =>
+              cases h2' with
+              | val hl =>
+                  cases hl with
+                  | labeled _ _ =>
+                      cases hα with
+                      | got _ => exact absurd hle' hle
+      | fetchInvalidNothing _ => cases hα
+      | _ => cases h
+
+/-- Lemma B.6, deterministic core (low clause): two configurations with
+    equal labels and low-equivalent terms, stepping with low-equivalent
+    events, step to low-equivalent configurations (low clause or both-high
+    clause — the latter only via `unlabel` on a high label). This is the
+    part of App. B.2 that the paper uses in Step 2 of Thm 5.3. The
+    both-high clause is NOT included as a hypothesis: it does not
+    lock-step-preserve for arbitrary terms (see `reset_breaks_bothHigh`
+    below); it holds for reachable terms, where every `.comp` subterm was
+    produced by `toLabeled` from a both-high configuration. -/
+theorem lowEquiv_step {ell : Label} {lcur lclr : Label} {t t' : Term}
+    {c1' c2' : LIOCfg} {α1 α2 : Event}
+    (hT : termLowEquivC ell t t')
+    (s1 : LIOStep ell ⟨lcur, lclr, t⟩ α1 c1')
+    (s2 : LIOStep ell ⟨lcur, lclr, t'⟩ α2 c2')
+    (hα : evLowEquivC ell α1 α2) :
+    cfgLowEquiv ell c1' c2' := by
+  obtain ⟨E1, r1, r1', hEq1, hEq1', hOk1, d1⟩ := step_decomp s1
+  obtain ⟨E2, r2, r2', hEq2, hEq2', hOk2, d2⟩ := step_decomp s2
+  change t = plug E1 r1 at hEq1
+  change t' = plug E2 r2 at hEq2
+  rw [hEq1, hEq2] at hT
+  obtain ⟨hr, hE⟩ := plug_inv hT hOk1 hOk2 d1 d2
+  obtain ⟨lcur1', lclr1', t1'⟩ := c1'
+  obtain ⟨lcur2', lclr2', t2'⟩ := c2'
+  change t1' = plug E1 r1' at hEq1'
+  change t2' = plug E2 r2' at hEq2'
+  have hRes := directStep_lowEquiv hr d1 d2 hα
+  rw [hEq1', hEq2']
+  cases hRes with
+  | low hLow => exact .low (plug_congr r1' r2' hE hLow)
+  | high h1 h2 h3 h4 => exact .high h1 h2 h3 h4
+
+/-- Inversion for `cfgLowEquiv` (generic indices, so `cases` unifies):
+    either the labels are equal with low-equivalent terms, or all four
+    labels are high. Used to refute `cfgLowEquiv` on concrete configs,
+    where `cases` on the concrete instance fails on the label equation. -/
+theorem cfgLowEquiv_cases {ell : Label} {c1 c2 : LIOCfg} (h : cfgLowEquiv ell c1 c2) :
+    (c1.lcur = c2.lcur ∧ c1.lclr = c2.lclr ∧ termLowEquivC ell c1.term c2.term) ∨
+    (¬ confLe c1.lcur.C ell.C ∧ ¬ confLe c2.lcur.C ell.C ∧
+     ¬ confLe c1.lclr.C ell.C ∧ ¬ confLe c2.lclr.C ell.C) := by
+  cases h with
+  | low hT => exact Or.inl ⟨rfl, rfl, hT⟩
+  | high h1 h2 h3 h4 => exact Or.inr ⟨h1, h2, h3, h4⟩
+
+/-- Both-high does NOT lock-step-preserve for arbitrary terms (Piece 6,
+    audit finding): `reset` restores the SAVED labels `l1, l3`, which the
+    reset premise does not constrain — only the restored label `l2` is
+    constrained (`labelLe lcur l2`). So a both-high configuration whose
+    `.comp` term carries LOW saved labels steps to a LOW configuration,
+    while a both-high `.getLabel` configuration stays high. The two
+    results are in neither clause of `=Cℓ`. For reachable terms this
+    cannot happen: every `.comp` subterm is produced by `toLabeled`,
+    which saves the (high) current labels. -/
+theorem reset_breaks_bothHigh :
+    ∃ (ell : Label) (c1 c2 c1' c2' : LIOCfg) (α1 α2 : Event),
+      cfgLowEquiv ell c1 c2 ∧ LIOStep ell c1 α1 c1' ∧ LIOStep ell c2 α2 c2' ∧
+      evLowEquivC ell α1 α2 ∧ ¬ cfgLowEquiv ell c1' c2' := by
+  have hHigh : ¬ confLe (⟨[["q"]], [], []⟩ : Label).C (⟨[["p"]], [], []⟩ : Label).C := by
+    intro h
+    have hDec := (labelLeDec_iff ⟨[["q"]], [], []⟩ ⟨[["p"]], [], []⟩).mpr
+      ⟨h, imp_refl _, imp_refl _⟩
+    exact Bool.false_ne_true hDec
+  have hLow : confLe (⟨[["p"]], [], []⟩ : Label).C (⟨[["p"]], [], []⟩ : Label).C :=
+    (labelLeDec_iff ⟨[["p"]], [], []⟩ ⟨[["p"]], [], []⟩).mp rfl |>.1
+  refine ⟨⟨[["p"]], [], []⟩,
+    ⟨⟨[["q"]], [], []⟩, ⟨[["q"]], [], []⟩,
+      .comp ⟨[["p"]], [], []⟩ ⟨[["p"]], [], []⟩ ⟨[["q"]], [], []⟩ (.done (.val .unit))⟩,
+    ⟨⟨[["q"]], [], []⟩, ⟨[["q"]], [], []⟩, .getLabel⟩,
+    ⟨⟨[["p"]], [], []⟩, ⟨[["p"]], [], []⟩,
+      .label (.labLit ⟨[["q"]], [], []⟩) (.val .unit)⟩,
+    ⟨⟨[["q"]], [], []⟩, ⟨[["q"]], [], []⟩, .ret (.labLit ⟨[["q"]], [], []⟩)⟩,
+    .skip, .skip, ?_, ?_, ?_, .skip, ?_⟩
+  · exact .high hHigh hHigh hHigh hHigh
+  · exact .reset (labelLe_refl _)
+  · exact .getLabel
+  · intro hEq
+    rcases cfgLowEquiv_cases hEq with ⟨h1, -, -⟩ | ⟨h1, -, -, -⟩
+    · exact absurd h1 (by decide)
+    · exact h1 hLow
+
+/-- Joining with a high *current* label stays high (confidentiality of a
+    join is the conjunction, and `imp` eliminates the left conjunct). -/
+theorem not_confLe_join_cur {ell : Label} {lcur l : Label}
+    (h : ¬ confLe lcur.C ell.C) : ¬ confLe (labelJoin lcur l).C ell.C := by
+  intro hJoin
+  exact h (imp_trans hJoin (imp_and_left lcur.C l.C))
+
+/-- Both-high preservation for direct steps that are not `reset`: if the
+    starting labels are high, so are the result labels. `unlabel` raises
+    the current label by joining (still high); `lowerClearance` lowers
+    the clearance only to a label above the (high) current label;
+    every other non-`reset` rule leaves the labels unchanged. The
+    `reset` case is excluded by hypothesis — it is exactly the
+    counterexample in `reset_breaks_bothHigh`. -/
+theorem directStep_bothHigh {ell : Label} {lcur lclr : Label} {r : Term}
+    {α : Event} {c' : LIOCfg}
+    (h1 : ¬ confLe lcur.C ell.C) (h3 : ¬ confLe lclr.C ell.C)
+    (d : DirectStep ell ⟨lcur, lclr, r⟩ α c')
+    (hnr : ∀ (l1 l3 l2 : Label) (v : Term), r ≠ .comp l1 l3 l2 (.done v)) :
+    ¬ confLe c'.lcur.C ell.C ∧ ¬ confLe c'.lclr.C ell.C := by
+  cases d with
+  | beta _ => exact ⟨h1, h3⟩
+  | fix => exact ⟨h1, h3⟩
+  | ifTrue => exact ⟨h1, h3⟩
+  | ifFalse => exact ⟨h1, h3⟩
+  | retStep _ => exact ⟨h1, h3⟩
+  | bind => exact ⟨h1, h3⟩
+  | label _ _ => exact ⟨h1, h3⟩
+  | labelOf => exact ⟨h1, h3⟩
+  | unlabel _ => exact ⟨not_confLe_join_cur h1, h3⟩
+  | getLabel => exact ⟨h1, h3⟩
+  | getClearance => exact ⟨h1, h3⟩
+  | lowerClearance hle _ => exact ⟨h1, not_confLe_clr_of_cur hle h1⟩
+  | labelJoinOp => exact ⟨h1, h3⟩
+  | labelMeetOp => exact ⟨h1, h3⟩
+  | toLabeled _ _ => exact ⟨h1, h3⟩
+  | reset _ => exact (hnr _ _ _ _ rfl).elim
+  | store _ _ => exact ⟨h1, h3⟩
+  | fetchValid _ _ => exact ⟨h1, h3⟩
+  | fetchInvalidNothing _ => exact ⟨h1, h3⟩
+  | fetchInvalidLabel _ _ => exact ⟨h1, h3⟩
+
+/-- Lemma B.6, both-high clause (corrected): low-equivalent configurations
+    stepping with low-equivalent events step to low-equivalent
+    configurations, provided neither step is a `reset` — i.e. neither
+    term is a reset redex under any context. The low clause is handled
+    by `lowEquiv_step`; the both-high clause by `directStep_bothHigh`
+    applied to the canonical decompositions. -/
+theorem lowEquiv_step_bothHigh {ell : Label} {c1 c2 c1' c2' : LIOCfg}
+    {α1 α2 : Event}
+    (h : cfgLowEquiv ell c1 c2)
+    (s1 : LIOStep ell c1 α1 c1') (s2 : LIOStep ell c2 α2 c2')
+    (hα : evLowEquivC ell α1 α2)
+    (hnr1 : ∀ (E : ECtx) (l1 l3 l2 : Label) (v : Term),
+      c1.term ≠ plug E (.comp l1 l3 l2 (.done v)))
+    (hnr2 : ∀ (E : ECtx) (l1 l3 l2 : Label) (v : Term),
+      c2.term ≠ plug E (.comp l1 l3 l2 (.done v))) :
+    cfgLowEquiv ell c1' c2' := by
+  cases h with
+  | low hT => exact lowEquiv_step hT s1 s2 hα
+  | high h1 h2 h3 h4 =>
+      obtain ⟨E1, r1, r1', hEq1, _hEq1', _hOk1, d1⟩ := step_decomp s1
+      obtain ⟨E2, r2, r2', hEq2, _hEq2', _hOk2, d2⟩ := step_decomp s2
+      have hnr1' : ∀ (l1 l3 l2 : Label) (v : Term), r1 ≠ .comp l1 l3 l2 (.done v) := by
+        intro l1 l3 l2 v heq
+        exact hnr1 E1 l1 l3 l2 v (hEq1.trans (congrArg (plug E1) heq))
+      have hnr2' : ∀ (l1 l3 l2 : Label) (v : Term), r2 ≠ .comp l1 l3 l2 (.done v) := by
+        intro l1 l3 l2 v heq
+        exact hnr2 E2 l1 l3 l2 v (hEq2.trans (congrArg (plug E2) heq))
+      obtain ⟨hb1, hb3⟩ := directStep_bothHigh h1 h3 d1 hnr1'
+      obtain ⟨hb2, hb4⟩ := directStep_bothHigh h2 h4 d2 hnr2'
+      exact .high hb1 hb2 hb3 hb4
