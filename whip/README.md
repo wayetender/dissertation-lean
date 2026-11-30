@@ -20,9 +20,10 @@ In `Whip.lean` (Lean 4.10, core Lean only — no Mathlib, no `Set`):
 | Preservation over process steps (App. A.5) | `process_preserves_wellFormed` |
 | Supporting transport lemmas | `blameConsistentAux_transport_pointwise`, `procBC_transport`, `procBC_subset` |
 
-The main theorem, side by side with the paper statement, is in
-[`Whip-formalisation-one-pager.pdf`](Whip-formalisation-one-pager.pdf)
-(also built by `make_one_pager.py`).
+The main theorem, side by side with the paper statement, is in the
+one-page summary `Whip-formalisation-one-pager.pdf`, built by
+`make_one_pager.py` (the PDF itself is not checked in — it is a
+generated binary; run the script to rebuild it).
 
 ## Checking it
 
