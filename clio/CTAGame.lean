@@ -1,21 +1,27 @@
 /-
   The CTA security game (Clio, §5) — a SKETCH in Lean 4
   ========================================================
-  Parts 1–10 are definitions only: they state what Theorem 5.3
+  Parts 4–10 are definitions only: they state what Theorem 5.3
   (CTA Security) is *about* — the game, the advantage, and what it
-  reduces to — before the (much larger) work of proving it. Part 11
+  reduces to — before the (much larger) work of proving it. Parts 1–3
+  prove the probability plumbing the games need (a sound `Frac`,
+  `Dist` weight lemmas, `CompIndist` reflexivity/symmetry). Part 11
   is the feasibility audit, and its conclusion is that the theorems
   as stated here are FALSE, proved below (`ctaSecurityTheorem_false`,
   `leveragedForgeryTheorem_false`): a cryptosystem and a model over
   it for which the hypothesis holds and the conclusion fails. Two
-  independent obstructions: the model is too thin (`ClioModel.step`
-  is an unconstrained oracle with no connection to the cryptosystem,
-  so a model can leak the secret input straight through the trace),
-  and the probability representation is broken (`Frac` admits junk
-  weights with `den = 0`, so `CompIndist` is not even reflexive and
-  `CPA_secure` is unsatisfiable for every scheme with non-empty key
-  generation — proved for the constant scheme in
-  `not_cpa_secure_const`). The paper's theorems are not impugned:
+  independent obstructions were found: the model is too thin
+  (`ClioModel.step` is an unconstrained oracle with no connection to
+  the cryptosystem, so a model can leak the secret input straight
+  through the trace) — still open — and the probability representation
+  was broken (`Frac` admitted junk weights with `den = 0`, so
+  `CompIndist` was not even reflexive and `CPA_secure` was
+  unsatisfiable for every scheme with non-empty key generation).
+  The second obstruction is FIXED (2026-11-30, Parts 1–3 and Part 11):
+  `Frac` now carries `0 < den` in the type, `CompIndist` is reflexive
+  and symmetric, and the constant scheme is CPA secure
+  (`cpa_secure_const`), replacing the removed `not_cpa_secure_const`.
+  The paper's theorems are not impugned:
   they are about the real Clio semantics, and what is false is this
   sketch's formal statement of them. See Part 11 and the README's
   "Proof status" section for the full audit and what would have to
@@ -143,9 +149,12 @@
   Abstracted (stated in the file, not hidden):
   * Distributions are finite lists of (outcome, weight) pairs, with
     weights as explicit fractions (see `Frac` below). This mirrors
-    Mathlib's `PMF` do-notation pattern from cryptolib, but it is a
-    sketch: no laws are proved (e.g. that `bind` preserves total weight
-    1), and sampling is over finite support only.
+    Mathlib's `PMF` do-notation pattern from cryptolib. The weight
+    laws the games need are proved in Parts 1–3: `bind` preserves
+    total weight 1 up to the cross-multiplication equality `≈`
+    (`Dist.totalWeight_bind_eq_one`), probability of a bind
+    (`Dist.prob_bind`), and `CompIndist` reflexivity/symmetry.
+    Sampling is over finite support only.
   * The adversary is an arbitrary probabilistic program in the model:
     a function from public keys to a distribution over choices, with the
     guess phase a function from traces to a distribution over bits.
@@ -178,14 +187,14 @@
   ----------------------------------------------------------------------
   The audit (Part 11) shows the statements as defined here are FALSE,
   so "what a proof would need" starts with fixing the statement, not
-  with the proof. Three things would have to change, in this order:
-  * A sound probability representation: well-formed fractions
-    (`den ≠ 0`) or a real rational type, a total-weight-1 invariant
-    on distributions, and the `Dist` monad/probability lemmas (or
-    Mathlib's `PMF` in place of the `Dist` list-of-pairs sketch).
-    As it stands, junk weights make `CompIndist` non-reflexive and
-    `CPA_secure` unsatisfiable for every scheme with non-empty key
-    generation.
+  with the proof. Three things had to change, in this order; the
+  first is DONE (2026-11-30) and the other two remain:
+  * DONE — A sound probability representation: `Frac` now carries
+    `0 < den` in the type, so junk weights are unrepresentable;
+    weight identities are stated up to the cross-multiplication
+    relation `≈`; distributions carry a proved total-weight-1
+    invariant for `pure`/`bind`; `CompIndist` is reflexive and
+    symmetric (transitivity stays open). See Parts 1–3 and Part 11.
   * A model that says what `step` does: assumption fields on
     `ClioModel` linking `step` to `cs` — traces built only from
     `enc`/`sign` outputs, low-equivalence preservation by `step`,
@@ -205,11 +214,13 @@
   its indistinguishability lemmas, Step 1; low equivalence
   preservation for the full step relation, Step 2; and the
   step-metafunction indistinguishability, Step 3) can only be built
-  once the three points above are in place.
+  once the two remaining points above are in place.
 
   Conventions: plain Lean 4.10.0 core, no Mathlib, no `sorry` / `admit` /
-  `axiom`. Parts 1–10 are definitions only; Part 11 contains the audit's
-  proved theorems (refutations, no `sorry`). A toy cryptosystem and a
+  `axiom`. Parts 4–10 are definitions only; Parts 1–3 prove the
+  probability plumbing; Part 11 contains the audit's proved theorems
+  (refutations, no `sorry`) plus the repaired positive results
+  (`cpa_secure_const`). A toy cryptosystem and a
   toy model at the end of Part 10 show the structures are inhabited
   (i.e. the definitions are not vacuous).
 -/
@@ -219,39 +230,64 @@
 /-- A probability weight as an explicit fraction `num / den` of naturals,
     kept unreduced. Core Lean 4.10 as installed here has no `Rat`
     (there is no `Init/Data/Rat.olean` and `#check Rat` fails in a bare
-    file), so weights are explicit fractions instead. Only the operations
-    the sketch needs are defined: `add`, `mul`, a truncated `sub` (used
-    only through `absDiff`, which calls it in the right order), and `<`
-    by cross-multiplication. No arithmetic lemmas are proved — this is a
-    definitions-only sketch. -/
+    file), so weights are explicit fractions instead.
+
+    FIX (2026-11-30; audit obstruction (2)): the original `Frac` was a
+    bare pair `(num, den)` and admitted junk weights with `den = 0`,
+    which broke `CompIndist` (not even reflexive) and made `CPA_secure`
+    unsatisfiable for every scheme with non-empty key generation. The
+    type now carries the invariant `0 < den` in the field `den_pos`,
+    so a junk weight is *unrepresentable*, not merely avoided. Only the
+    operations the sketch needs are defined: `add`, `mul`, a truncated
+    `sub` (used only through `absDiff`, which calls it in the right
+    order), and `<` by cross-multiplication.
+
+    Two things to know about equality here. Structural equality `=` on
+    `Frac` is *finer* than rational equality: `⟨1, 2⟩ ≠ ⟨2, 4⟩` as
+    terms, though they denote the same rational — e.g. `mul` does not
+    distribute over `add` as `=` (the denominators come out different),
+    and `totalWeight uniformBit` is `⟨4, 4⟩`, not `⟨1, 1⟩`. Rational
+    equality is the cross-multiplication relation `≈` (`Frac.Equiv`)
+    below, and weight identities (total weight of a distribution,
+    distributivity, probability of a bind) are stated up to `≈`. `<`
+    and `absDiff` are defined on representatives and respect `≈`. -/
 structure Frac where
   num : Nat
   den : Nat
+  den_pos : 0 < den
   deriving DecidableEq, Repr
 
 namespace Frac
 
 /-- The weight `0`. -/
-def zero : Frac := ⟨0, 1⟩
+def zero : Frac := ⟨0, 1, by decide⟩
 
 /-- The weight `1`. -/
-def one : Frac := ⟨1, 1⟩
+def one : Frac := ⟨1, 1, by decide⟩
 
 /-- The weight `1 / 2`. -/
-def half : Frac := ⟨1, 2⟩
+def half : Frac := ⟨1, 2, by decide⟩
+
+/-- `1 / (n+1)^c`, the inverse-polynomial bound used in `Negligible`.
+    The `+1` keeps the denominator positive at `n = 0` (where `0^c`
+    would be `0` for `c ≥ 1`); the notion is the standard one — "eventually
+    smaller than every inverse polynomial" — with the parameter shifted
+    by one, which defines the same class of negligible functions. -/
+def invSuccPow (n c : Nat) : Frac :=
+  ⟨1, (n + 1) ^ c, Nat.pos_pow_of_pos c (Nat.succ_pos n)⟩
 
 /-- Addition of fractions (unnormalised). -/
 def add (a b : Frac) : Frac :=
-  ⟨a.num * b.den + b.num * a.den, a.den * b.den⟩
+  ⟨a.num * b.den + b.num * a.den, a.den * b.den, Nat.mul_pos a.den_pos b.den_pos⟩
 
 /-- Multiplication of fractions (unnormalised). -/
 def mul (a b : Frac) : Frac :=
-  ⟨a.num * b.num, a.den * b.den⟩
+  ⟨a.num * b.num, a.den * b.den, Nat.mul_pos a.den_pos b.den_pos⟩
 
 /-- Truncated subtraction: correct when `a ≥ b`, junk (`⟨0, _⟩`)
     otherwise. Only ever used through `absDiff`. -/
 def sub (a b : Frac) : Frac :=
-  ⟨a.num * b.den - b.num * a.den, a.den * b.den⟩
+  ⟨a.num * b.den - b.num * a.den, a.den * b.den, Nat.mul_pos a.den_pos b.den_pos⟩
 
 /-- `|a − b|`, by subtracting in the right order. -/
 def absDiff (a b : Frac) : Frac :=
@@ -260,6 +296,148 @@ def absDiff (a b : Frac) : Frac :=
 /-- `a < b` by cross-multiplication. -/
 instance : LT Frac where
   lt a b := a.num * b.den < b.num * a.den
+
+/-- Two fractions with equal numerators and denominators are equal
+    (the positivity proofs are irrelevant). -/
+theorem eq_of_num_den {a b : Frac} (h1 : a.num = b.num) (h2 : a.den = b.den) :
+    a = b := by
+  cases a; cases b; simp_all
+
+theorem add_zero (a : Frac) : add a zero = a := by
+  apply eq_of_num_den <;> simp [add, zero]
+
+theorem zero_add (a : Frac) : add zero a = a := by
+  apply eq_of_num_den <;> simp [add, zero]
+
+theorem mul_one (a : Frac) : mul a one = a := by
+  apply eq_of_num_den <;> simp [mul, one]
+
+theorem one_mul (a : Frac) : mul one a = a := by
+  apply eq_of_num_den <;> simp [mul, one]
+
+theorem add_comm (a b : Frac) : add a b = add b a := by
+  apply eq_of_num_den <;> simp [add, Nat.add_comm, Nat.mul_comm]
+
+theorem add_assoc (a b c : Frac) : add (add a b) c = add a (add b c) := by
+  apply eq_of_num_den
+  · simp only [add]
+    simp only [Nat.add_mul, Nat.mul_add, ← Nat.mul_assoc]
+    ac_rfl
+  · simp [add, Nat.mul_assoc]
+
+/-- Rational equality: equality up to cross-multiplication. This is the
+    equality that matters for probabilities; structural `=` is finer. -/
+instance : HasEquiv Frac where
+  Equiv a b := a.num * b.den = b.num * a.den
+
+theorem equiv_refl (a : Frac) : a ≈ a := rfl
+
+theorem equiv_symm {a b : Frac} (h : a ≈ b) : b ≈ a := h.symm
+
+theorem equiv_of_eq {a b : Frac} (h : a = b) : a ≈ b := by
+  subst h
+  exact equiv_refl _
+
+theorem equiv_trans {a b c : Frac} (hab : a ≈ b) (hbc : b ≈ c) : a ≈ c := by
+  have h1 : a.num * b.den * c.den = b.num * a.den * c.den := by rw [hab]
+  have h2 : b.num * c.den * a.den = c.num * b.den * a.den := by rw [hbc]
+  have h3 : a.num * c.den * b.den = c.num * a.den * b.den := by
+    calc a.num * c.den * b.den = a.num * b.den * c.den := by ac_rfl
+    _ = b.num * a.den * c.den := h1
+    _ = b.num * c.den * a.den := by ac_rfl
+    _ = c.num * b.den * a.den := h2
+    _ = c.num * a.den * b.den := by ac_rfl
+  exact Nat.eq_of_mul_eq_mul_right b.den_pos h3
+
+theorem add_congr {a a' b b' : Frac} (ha : a ≈ a') (hb : b ≈ b') :
+    add a b ≈ add a' b' := by
+  show (a.num * b.den + b.num * a.den) * (a'.den * b'.den) =
+    (a'.num * b'.den + b'.num * a'.den) * (a.den * b.den)
+  have e1 : a.num * b.den * (a'.den * b'.den) = a'.num * b'.den * (a.den * b.den) := by
+    calc a.num * b.den * (a'.den * b'.den)
+        = (a.num * a'.den) * (b.den * b'.den) := by ac_rfl
+      _ = (a'.num * a.den) * (b.den * b'.den) := by rw [ha]
+      _ = a'.num * b'.den * (a.den * b.den) := by ac_rfl
+  have e2 : b.num * a.den * (a'.den * b'.den) = b'.num * a'.den * (a.den * b.den) := by
+    calc b.num * a.den * (a'.den * b'.den)
+        = (b.num * b'.den) * (a.den * a'.den) := by ac_rfl
+      _ = (b'.num * b.den) * (a.den * a'.den) := by rw [hb]
+      _ = b'.num * a'.den * (a.den * b.den) := by ac_rfl
+  rw [Nat.add_mul, Nat.add_mul, e1, e2]
+
+theorem mul_congr {a a' b b' : Frac} (ha : a ≈ a') (hb : b ≈ b') :
+    mul a b ≈ mul a' b' := by
+  show (a.num * b.num) * (a'.den * b'.den) = (a'.num * b'.num) * (a.den * b.den)
+  calc (a.num * b.num) * (a'.den * b'.den)
+      = (a.num * a'.den) * (b.num * b'.den) := by ac_rfl
+    _ = (a'.num * a.den) * (b'.num * b.den) := by rw [ha, hb]
+    _ = (a'.num * b'.num) * (a.den * b.den) := by ac_rfl
+
+/-- Multiplication distributes over addition, up to `≈` (as `=` it is
+    false for unreduced fractions: the denominators come out different). -/
+theorem mul_add_equiv (w a b : Frac) :
+    mul w (add a b) ≈ add (mul w a) (mul w b) := by
+  show w.num * (a.num * b.den + b.num * a.den) * ((w.den * a.den) * (w.den * b.den)) =
+    ((w.num * a.num) * (w.den * b.den) + (w.num * b.num) * (w.den * a.den)) *
+      (w.den * (a.den * b.den))
+  simp only [Nat.add_mul, Nat.mul_add, ← Nat.mul_assoc]
+  ac_rfl
+
+theorem mul_zero_equiv (w : Frac) : mul w zero ≈ zero := by
+  show (w.num * 0) * 1 = 0 * (w.den * 1)
+  simp
+
+theorem zero_mul_equiv (w : Frac) : mul zero w ≈ zero := by
+  show (0 * w.num) * 1 = 0 * (1 * w.den)
+  simp
+
+/-- The absolute difference of a weight from itself is `<` any
+    inverse-polynomial bound (its numerator is `0`). -/
+theorem absDiff_self_lt {a : Frac} {n c : Nat} :
+    absDiff a a < invSuccPow n c := by
+  unfold absDiff
+  rw [if_pos (Nat.le_refl _)]
+  show (a.num * a.den - a.num * a.den) * (n + 1) ^ c < 1 * (a.den * a.den)
+  rw [Nat.sub_self, Nat.zero_mul, Nat.one_mul]
+  exact Nat.mul_pos a.den_pos a.den_pos
+
+/-- Absolute difference is symmetric. -/
+theorem absDiff_comm (a b : Frac) : absDiff a b = absDiff b a := by
+  unfold absDiff
+  rcases Nat.lt_trichotomy (a.num * b.den) (b.num * a.den) with h | h | h
+  · rw [if_pos (Nat.le_of_lt h), if_neg (Nat.not_le_of_gt h)]
+  · rw [if_pos (Nat.le_of_eq h), if_pos (Nat.le_of_eq h.symm)]
+    apply eq_of_num_den
+    · simp [sub, h]
+    · simp [sub, Nat.mul_comm]
+  · rw [if_neg (Nat.not_le_of_gt h), if_pos (Nat.le_of_lt h)]
+
+/-- `1` is not `< 1/(n+1)^0 = 1`. -/
+theorem one_not_lt_invSuccPow_zero (n : Nat) : ¬ (one < invSuccPow n 0) := by
+  intro h
+  exact Nat.lt_irrefl 1 h
+
+/-- The sum of a list of weights. -/
+def sum (l : List Frac) : Frac := l.foldr add zero
+
+theorem sum_nil : sum [] = zero := rfl
+
+theorem sum_cons (x : Frac) (l : List Frac) : sum (x :: l) = add x (sum l) := rfl
+
+theorem sum_append (l1 l2 : List Frac) :
+    sum (l1 ++ l2) = add (sum l1) (sum l2) := by
+  induction l1 with
+  | nil => simp [sum_nil, zero_add]
+  | cons x xs ih => simp [sum_cons, ih, add_assoc]
+
+theorem sum_map_mul (w : Frac) (l : List Frac) :
+    sum (l.map (mul w)) ≈ mul w (sum l) := by
+  induction l with
+  | nil => exact equiv_symm (mul_zero_equiv w)
+  | cons x xs ih =>
+    show add (mul w x) (sum (xs.map (mul w))) ≈ mul w (add x (sum xs))
+    exact equiv_trans (add_congr (equiv_refl (mul w x)) ih)
+      (equiv_symm (mul_add_equiv w x (sum xs)))
 
 end Frac
 
@@ -271,8 +449,9 @@ end Frac
     this list, and `pure` / `bind` below are its monad operations.
     Weights are intended to sum to 1 (as they do for every distribution
     the games below construct: `pure`, `uniformBit`, and `bind` of
-    weight-1 distributions), but that invariant is not enforced or
-    proved here — it is part of what a real proof would need. -/
+    weight-1 distributions); that invariant is now *proved* below
+    (`Dist.totalWeight_bind_eq_one`, up to `≈` — see Part 1 for why
+    weight identities are stated up to cross-multiplication). -/
 abbrev Dist (α : Type) : Type := List (α × Frac)
 
 namespace Dist
@@ -293,12 +472,141 @@ def uniformBit : Dist Bool := [(false, Frac.half), (true, Frac.half)]
 def prob (d : Dist α) (p : α → Bool) : Frac :=
   (List.filter (fun (a, _) => p a) d).foldr (fun (_, w) acc => Frac.add w acc) Frac.zero
 
+/-- The total weight of a distribution: the probability of the
+    trivially-true event. A genuine distribution has total weight `1`
+    (up to `≈`); see `totalWeight_bind_eq_one`. -/
+def totalWeight (d : Dist α) : Frac :=
+  d.foldr (fun (_, w) acc => Frac.add w acc) Frac.zero
+
+theorem totalWeight_eq_sum (d : Dist α) :
+    totalWeight d = Frac.sum (d.map Prod.snd) := by
+  induction d with
+  | nil => rfl
+  | cons p rest ih =>
+    obtain ⟨_, w⟩ := p
+    show Frac.add w (totalWeight rest) = Frac.add w (Frac.sum (rest.map Prod.snd))
+    rw [ih]
+
+theorem totalWeight_pure (a : α) : totalWeight (pure a) = Frac.one := rfl
+
+theorem totalWeight_append (l1 l2 : Dist α) :
+    totalWeight (l1 ++ l2) = Frac.add (totalWeight l1) (totalWeight l2) := by
+  induction l1 with
+  | nil => exact (Frac.zero_add _).symm
+  | cons p rest ih =>
+    obtain ⟨_, w⟩ := p
+    show Frac.add w (totalWeight (rest ++ l2)) =
+      Frac.add (Frac.add w (totalWeight rest)) (totalWeight l2)
+    rw [ih, Frac.add_assoc]
+
+theorem totalWeight_map_mul (w : Frac) (l : Dist α) :
+    totalWeight (l.map fun (b, w') => (b, Frac.mul w w')) ≈
+      Frac.mul w (totalWeight l) := by
+  induction l with
+  | nil => exact Frac.equiv_symm (Frac.mul_zero_equiv w)
+  | cons p rest ih =>
+    obtain ⟨_, w'⟩ := p
+    show Frac.add (Frac.mul w w') (totalWeight (rest.map fun (b, w') => (b, Frac.mul w w'))) ≈
+      Frac.mul w (Frac.add w' (totalWeight rest))
+    exact Frac.equiv_trans (Frac.add_congr (Frac.equiv_refl (Frac.mul w w')) ih)
+      (Frac.equiv_symm (Frac.mul_add_equiv w w' (totalWeight rest)))
+
+/-- Binding preserves total weight, up to `≈`: if every distribution
+    `f` can return has total weight `1` (up to `≈`), then binding
+    preserves the total weight of `d`. -/
+theorem totalWeight_bind {d : Dist α} {f : α → Dist β}
+    (hf : ∀ a ∈ d.map Prod.fst, totalWeight (f a) ≈ Frac.one) :
+    totalWeight (bind d f) ≈ totalWeight d := by
+  induction d with
+  | nil => exact Frac.equiv_refl _
+  | cons p rest ih =>
+    obtain ⟨a, w⟩ := p
+    have hf' : ∀ a' ∈ rest.map Prod.fst, totalWeight (f a') ≈ Frac.one := by
+      intro a' ha'
+      exact hf a' (List.mem_cons_of_mem a ha')
+    have h1 : totalWeight ((f a).map (fun (b, w') => (b, Frac.mul w w'))) ≈
+        Frac.mul w (totalWeight (f a)) := totalWeight_map_mul w (f a)
+    have h2 : totalWeight (bind rest f) ≈ totalWeight rest := ih hf'
+    have h3 : Frac.mul w (totalWeight (f a)) ≈ w := by
+      have hfa : totalWeight (f a) ≈ Frac.one :=
+        hf a (List.mem_cons_self a (rest.map Prod.fst))
+      exact Frac.equiv_trans (Frac.mul_congr (Frac.equiv_refl w) hfa)
+        (Frac.equiv_of_eq (Frac.mul_one w))
+    show totalWeight ((f a).map (fun (b, w') => (b, Frac.mul w w')) ++ bind rest f) ≈
+      totalWeight ((a, w) :: rest)
+    rw [totalWeight_append]
+    exact Frac.equiv_trans (Frac.add_congr h1 h2)
+      (Frac.equiv_trans (Frac.add_congr h3 (Frac.equiv_refl (totalWeight rest)))
+        (Frac.equiv_of_eq rfl))
+
+/-- `bind` preserves total weight `1` (up to `≈`). -/
+theorem totalWeight_bind_eq_one {d : Dist α} {f : α → Dist β}
+    (hd : totalWeight d ≈ Frac.one)
+    (hf : ∀ a ∈ d.map Prod.fst, totalWeight (f a) ≈ Frac.one) :
+    totalWeight (bind d f) ≈ Frac.one :=
+  Frac.equiv_trans (totalWeight_bind hf) hd
+
+/-- Filtering a `map` that only rescales weights: the filter only sees
+    outcomes, so it commutes with rescaling. -/
+theorem List.filter_map_mul {w : Frac} {l : Dist β} {p : β → Bool} :
+    List.filter (fun (b, _) => p b) (l.map fun (b, w') => (b, Frac.mul w w')) =
+      (List.filter (fun (b, _) => p b) l).map fun (b, w') => (b, Frac.mul w w') := by
+  have hq : ((fun (b, _) => p b) : β × Frac → Bool) ∘
+      ((fun (b, w') => (b, Frac.mul w w')) : β × Frac → β × Frac) =
+      ((fun (b, _) => p b) : β × Frac → Bool) := by
+    funext x
+    obtain ⟨b, _⟩ := x
+    simp
+  rw [List.filter_map, hq]
+
+/-- Probability of a bind: the probability of `p` after binding is the
+    weighted sum, over the first distribution, of the probabilities of
+    `p` after the second. -/
+theorem prob_bind (d : Dist α) (f : α → Dist β) (p : β → Bool) :
+    prob (bind d f) p ≈
+      Frac.sum (d.map fun (a, w) => Frac.mul w (prob (f a) p)) := by
+  have hfilter : ∀ (l : Dist β), prob l p =
+      totalWeight (List.filter (fun (b, _) => p b) l) :=
+    fun _ => rfl
+  have hbind : ∀ (l : Dist α),
+      List.filter (fun (b, _) => p b) (bind l f) =
+        bind l (fun a => List.filter (fun (b, _) => p b) (f a)) := by
+    intro l
+    induction l with
+    | nil => rfl
+    | cons q rest ih =>
+      obtain ⟨a, w⟩ := q
+      show List.filter (fun (b, _) => p b)
+          ((f a).map (fun (b, w') => (b, Frac.mul w w')) ++ bind rest f) =
+        (List.filter (fun (b, _) => p b) (f a)).map
+          (fun (b, w') => (b, Frac.mul w w')) ++
+          bind rest (fun a => List.filter (fun (b, _) => p b) (f a))
+      rw [List.filter_append, ih, List.filter_map_mul]
+  rw [hfilter, hbind]
+  have hsum : ∀ (l : Dist α),
+      totalWeight (bind l (fun a => List.filter (fun (b, _) => p b) (f a))) ≈
+        Frac.sum (l.map fun (a, w) => Frac.mul w (prob (f a) p)) := by
+    intro l
+    induction l with
+    | nil => exact Frac.equiv_refl _
+    | cons q rest ih =>
+      obtain ⟨a, w⟩ := q
+      show totalWeight ((List.filter (fun (b, _) => p b) (f a)).map
+          (fun (b, w') => (b, Frac.mul w w')) ++
+          bind rest (fun a => List.filter (fun (b, _) => p b) (f a))) ≈
+        Frac.sum (((a, w) :: rest).map fun (a, w) => Frac.mul w (prob (f a) p))
+      rw [totalWeight_append]
+      exact Frac.add_congr (totalWeight_map_mul w _) ih
+  exact hsum d
+
 end Dist
 
 /-- The monad instance that makes `do`-notation work for `Dist`, so the
     games below read like cryptolib's PMF do-blocks. Only `pure`/`bind`
     are given; the other operations take their defaults. (No monad *laws*
-    are proved — again, definitions only.) -/
+    are proved — the instance is for notation only; the weight lemmas
+    that matter are the proved `Dist.totalWeight_*` / `Dist.prob_bind`
+    theorems above.) -/
 instance : Monad Dist where
   pure := Dist.pure
   bind := Dist.bind
@@ -307,11 +615,13 @@ instance : Monad Dist where
 
 /-- A function `f : ℕ → Frac` is *negligible* if it is eventually smaller
     than every inverse polynomial: for every `c` there is an `N` such that
-    `f n < 1 / n^c` for all `n ≥ N`. This is the textbook definition
+    `f n < 1 / (n+1)^c` for all `n ≥ N`. This is the textbook definition
     (cryptolib's `negligible.lean` proves the basic closure lemmas for
-    its own version of it); `⟨1, n ^ c⟩` is the fraction `1 / n^c`. -/
+    its own version of it); `Frac.invSuccPow n c` is the fraction
+    `1 / (n+1)^c`, with the `+1` keeping the denominator positive at
+    `n = 0` (see `Frac.invSuccPow`). -/
 def Negligible (f : Nat → Frac) : Prop :=
-  ∀ c : Nat, ∃ N : Nat, ∀ n : Nat, N ≤ n → f n < ⟨1, n ^ c⟩
+  ∀ c : Nat, ∃ N : Nat, ∀ n : Nat, N ≤ n → f n < Frac.invSuccPow n c
 
 /-- Two families of distributions over `Bool` are *computationally
     indistinguishable* (`{X_n} ≈ {Y_n}` in the paper, §5.1) if no
@@ -328,6 +638,28 @@ def CompIndist (X Y : Nat → Dist Bool) : Prop :=
       (Dist.prob (Dist.bind (X n) D) (fun b => b))
       (Dist.prob (Dist.bind (Y n) D) (fun b => b))
 
+/-- Computational indistinguishability is reflexive: a family is
+    indistinguishable from itself, since the absolute difference of a
+    probability from itself has numerator `0` (`Frac.absDiff_self_lt`).
+    This is the property the broken `Frac` representation violated
+    (`compIndist_not_refl`, now removed — see Part 11). -/
+theorem compIndist_refl (X : Nat → Dist Bool) : CompIndist X X := by
+  intro D c
+  exact ⟨0, fun n _ => Frac.absDiff_self_lt⟩
+
+/-- Computational indistinguishability is symmetric, since `absDiff`
+    is symmetric (`Frac.absDiff_comm`). -/
+theorem compIndist_symm {X Y : Nat → Dist Bool} (h : CompIndist X Y) :
+    CompIndist Y X := by
+  intro D c
+  have h' := h D c
+  have heq : (fun n => Frac.absDiff (Dist.prob (Dist.bind (Y n) D) (fun b => b))
+      (Dist.prob (Dist.bind (X n) D) (fun b => b))) =
+    (fun n => Frac.absDiff (Dist.prob (Dist.bind (X n) D) (fun b => b))
+      (Dist.prob (Dist.bind (Y n) D) (fun b => b))) :=
+    funext fun n => Frac.absDiff_comm _ _
+  rw [heq]
+  exact h'
 /-! ### Part 4 — The cryptosystem and the Clio model (the game's parameters) -/
 
 variable {Msg Cipher Signature PubKey PrivKey : Type}
@@ -688,38 +1020,58 @@ def toyModel : ClioModel String String String String String toyCryptosystem wher
   theorem's content was abstracted away together with the semantics.
   No proof can exist until the model says what `step` does.
 
-  (3) Representation bug: `CompIndist` is not reflexive. `Frac`
-  admits junk weights with `den = 0`, and `⟨0, 0⟩` is `<` nothing
-  (`0 * _ < _ * 0` is `0 < 0`), so a distribution can fail to be
-  indistinguishable from itself (`compIndist_not_refl`). Consequence:
-  `CPA_secure` is unsatisfiable for every scheme with non-empty key
-  generation — proved for the constant scheme (`not_cpa_secure_const`),
-  the one scheme that *should* be CPA secure, since its ciphertext
-  carries no information at all. A junk-weight adversary makes the
-  advantage the junk weight `⟨0, 0⟩`, which is negligible for no `c`.
-  So the hypothesis of Theorem 5.3 is unsatisfiable for
-  non-degenerate schemes even before the model-thinness issue.
+  (3) FIXED 2026-11-30 — Representation bug: `CompIndist` was not
+  reflexive. The original `Frac` was a bare pair `(num, den)` and
+  admitted junk weights with `den = 0`; `⟨0, 0⟩` is `<` nothing
+  (`0 * _ < _ * 0` is `0 < 0`), so a distribution could fail to be
+  indistinguishable from itself (`compIndist_not_refl`, now REMOVED)
+  and `CPA_secure` was unsatisfiable for every scheme with non-empty
+  key generation — proved for the constant scheme
+  (`not_cpa_secure_const`, now REMOVED), the one scheme that *should*
+  be CPA secure, since its ciphertext carries no information at all.
+  A junk-weight adversary made the advantage the junk weight `⟨0, 0⟩`,
+  which is negligible for no `c`.
+  The fix (Part 1): `Frac` is now a structure carrying `0 < den` in
+  the field `den_pos`, so a junk weight is unrepresentable; weight
+  identities are stated up to the cross-multiplication relation `≈`;
+  `Negligible` is bounded by `1 / (n+1)^c` (`Frac.invSuccPow`).
+  The two removed theorems were artifacts of the broken
+  representation and are false under the fix: `CompIndist` is now
+  reflexive and symmetric (`compIndist_refl`, `compIndist_symm`,
+  Part 3), `bind` preserves total weight 1 up to `≈`
+  (`Dist.totalWeight_bind_eq_one`, Part 2), and the constant scheme
+  IS CPA secure (`cpa_secure_const` below — its encryption is
+  constant, so the two experiments are the same distribution and
+  reflexivity closes it). The other audit theorems in this part
+  survive unchanged: they only ever use the well-formed weights
+  `0` and `1`.
 
-  (4) The two obstructions are independent. Fixing the fractions
-  (require `den ≠ 0`) would make constant encryption CPA secure, but
-  the leaking model would still refute the implication. Conversely,
-  constraining the model would not fix the fractions. Both have to
-  change.
+  (4) The two obstructions were independent. Fixing the fractions
+  (now done — see (3)) made constant encryption CPA secure, but the
+  leaking model still refutes the implication. Conversely,
+  constraining the model would not have fixed the fractions. The
+  model-thinness obstruction (1)–(2) is the one that survives.
 
   (5) The all-adversaries quantification is load-bearing. Even with
-  (3) and (2) fixed, `CPA_secure` as defined here — quantifying over
-  *all* adversaries, since ppt is not modelled — is satisfiable only
-  by degenerate schemes: an unbounded adversary can brute-force keys
+  (3) fixed, `CPA_secure` as defined here — quantifying over *all*
+  adversaries, since ppt is not modelled — is satisfiable only by
+  degenerate schemes: an unbounded adversary can brute-force keys
   (`Dist` is a finite list, so `gen` has finite support) and decrypt.
   The paper's ppt restriction is not incidental. Note also that
   `Cryptosystem` has no correctness field (no `dec ∘ enc = id`), so
   "a correct scheme" is not even expressible in the sketch.
 
-  What would have to change (all three, explicitly):
-  (a) Fix the probability representation — well-formed fractions
-  (`den ≠ 0`) or a real rational type, a total-weight-1 invariant
-  on distributions, and the `Dist` monad/probability lemmas (or
-  adopt Mathlib's `PMF`).
+  What would have to change (the representation item is now done;
+  the other two remain, explicitly):
+  (a) DONE 2026-11-30 — Fix the probability representation:
+  well-formed fractions (`0 < den` carried in the type), the
+  cross-multiplication equality `≈`, a total-weight-1 invariant on
+  distributions proved for `pure`/`bind` (`Dist.totalWeight_pure`,
+  `Dist.totalWeight_bind_eq_one`), and the probability-of-a-bind
+  lemma (`Dist.prob_bind`). `CompIndist` reflexivity and symmetry
+  are proved; transitivity is NOT proved (it needs a triangle
+  inequality for `absDiff` plus negligibility closed under addition)
+  and stays open.
   (b) Constrain the model — add assumption fields to `ClioModel`
   linking `step` to `cs`: traces built only from `enc`/`sign`
   outputs, low-equivalence preservation by `step`, the floor
@@ -741,24 +1093,16 @@ def toyModel : ClioModel String String String String String toyCryptosystem wher
   `Clio.lean` is unaffected. -/
 
 /-- The zero weight is negligible (helper). -/
-theorem negligible_zero : Negligible fun _ : Nat => (⟨0, 1⟩ : Frac) := by
+theorem negligible_zero : Negligible fun _ : Nat => Frac.zero := by
   intro c
-  exact ⟨0, fun n _ => by show (0 : Nat) * n ^ c < 1 * 1; simp⟩
+  exact ⟨0, fun n _ => by show (0 : Nat) * (n + 1) ^ c < 1 * 1; simp⟩
 
 /-- The constant weight `1` is not negligible. -/
-theorem not_negligible_one : ¬ Negligible fun _ : Nat => (⟨1, 1⟩ : Frac) := by
+theorem not_negligible_one : ¬ Negligible fun _ : Nat => Frac.one := by
   intro h
   obtain ⟨N, hN⟩ := h 0
   have h' := hN (N + 1) (Nat.le_succ N)
   change (1 : Nat) * (N + 1) ^ 0 < 1 * 1 at h'
-  simp at h'
-
-/-- The junk weight `⟨0, 0⟩` is not negligible either — it is not `<` anything. -/
-theorem not_negligible_zero_zero : ¬ Negligible fun _ : Nat => (⟨0, 0⟩ : Frac) := by
-  intro h
-  obtain ⟨N, hN⟩ := h 0
-  have h' := hN (N + 1) (Nat.le_succ N)
-  change (0 : Nat) * (N + 1) ^ 0 < 1 * 0 at h'
   simp at h'
 
 /-- A cryptosystem that never generates keys. -/
@@ -772,7 +1116,7 @@ def emptyCryptosystem : Cryptosystem Bool Unit Unit Unit Unit where
 
 /-- A constant cryptosystem: every message encrypts to the same ciphertext.
     This is the one scheme that *should* be CPA secure (the ciphertext
-    carries no information at all) — see `not_cpa_secure_const` below. -/
+    carries no information at all) — see `cpa_secure_const` below. -/
 def constCryptosystem : Cryptosystem Bool Unit Unit Unit Unit where
   gen := fun _ => Dist.pure ((), ())
   enc := fun _ _ => Dist.pure ()
@@ -804,13 +1148,13 @@ def hostileModel : ClioModel Bool Unit Unit Unit Unit emptyCryptosystem where
     advantage is the zero weight and CPA security holds — vacuously. -/
 theorem cpa_secure_empty : CPA_secure emptyCryptosystem := by
   intro A _ _
-  show Negligible fun _ : Nat => (⟨0, 1⟩ : Frac)
+  show Negligible fun _ : Nat => Frac.zero
   exact negligible_zero
 
 /-- Same for EUF-CMA. -/
 theorem euf_cma_secure_empty : EUF_CMA_secure emptyCryptosystem := by
   intro _
-  show Negligible fun _ : Nat => (⟨0, 1⟩ : Frac)
+  show Negligible fun _ : Nat => Frac.zero
   exact negligible_zero
 
 /-- The leaking CTA adversary: term ignored, `v0 = false`, `v1 = true`,
@@ -836,7 +1180,7 @@ theorem not_cta_secure_hostile : ¬ CTA_secure hostileModel := by
   have hneg := hci (fun b => Dist.pure b)
   obtain ⟨N, hN⟩ := hneg 0
   have h' := hN (N + 1) (Nat.le_succ N)
-  change (⟨1, 1⟩ : Frac) < ⟨1, (N + 1) ^ 0⟩ at h'
+  change Frac.one < Frac.invSuccPow (N + 1) 0 at h'
   change (1 : Nat) * (N + 1) ^ 0 < 1 * 1 at h'
   simp at h'
 
@@ -851,7 +1195,7 @@ theorem not_lf_secure_hostile : ¬ LF_secure hostileModel := by
   have hneg := h forgeAdversary () "p" 0 0
   obtain ⟨N, hN⟩ := hneg 0
   have h' := hN (N + 1) (Nat.le_succ N)
-  change (⟨1, 1⟩ : Frac) < ⟨1, (N + 1) ^ 0⟩ at h'
+  change Frac.one < Frac.invSuccPow (N + 1) 0 at h'
   change (1 : Nat) * (N + 1) ^ 0 < 1 * 1 at h'
   simp at h'
 
@@ -870,51 +1214,17 @@ theorem leveragedForgeryTheorem_false :
       EUF_CMA_secure cs ∧ ¬ LF_secure M :=
   ⟨emptyCryptosystem, hostileModel, euf_cma_secure_empty, not_lf_secure_hostile⟩
 
-/-- `CompIndist` is not even reflexive: the junk weight `⟨1, 0⟩` makes
-    a distribution indistinguishable from *itself* fail. -/
-theorem compIndist_not_refl :
-    ∃ X : Nat → Dist Bool, ¬ CompIndist X X := by
-  refine ⟨fun _ => [(true, (⟨1, 0⟩ : Frac))], ?_⟩
-  intro h
-  have hneg := h (fun b => Dist.pure b)
-  obtain ⟨N, hN⟩ := hneg 0
-  have h' := hN (N + 1) (Nat.le_succ N)
-  change (⟨0, 0⟩ : Frac) < ⟨1, (N + 1) ^ 0⟩ at h'
-  change (0 : Nat) * (N + 1) ^ 0 < 1 * 0 at h'
-  simp at h'
-
-/-- A junk-weight CPA adversary: it returns one pair of equal messages
-    with weight `⟨1, 0⟩` and a continuation that always answers `true`
-    with weight `⟨1, 0⟩`. -/
-def junkAdversary : CPAAdversary Bool Unit Unit :=
-  fun _ => [((false, false, fun _ => [(true, (⟨1, 0⟩ : Frac))]), (⟨1, 0⟩ : Frac))]
-
-/-- Even the constant cryptosystem — the one scheme that should be CPA
-    secure — is not, in this framework: the junk-weight adversary makes
-    the advantage the junk weight `⟨0, 0⟩`, which is negligible for no
-    `c`. The hypothesis of Theorem 5.3 is unsatisfiable for every
-    scheme with non-empty key generation. -/
-theorem not_cpa_secure_const : ¬ CPA_secure constCryptosystem := by
-  intro h
-  have hlen : ∀ (pk : Unit) (m0 m1 : Bool) (A2 : Unit → Dist Bool),
-      (m0, m1, A2) ∈ (junkAdversary pk).map Prod.fst →
-        constCryptosystem.len m0 = constCryptosystem.len m1 := by
-    intro pk m0 m1 A2 hmem
-    have h1 : (junkAdversary pk).map Prod.fst =
-        [(false, false, fun _ => [(true, (⟨1, 0⟩ : Frac))])] := rfl
-    rw [h1] at hmem
-    have h2 := List.mem_singleton.mp hmem
-    injection h2 with hm0 hrest
-    injection hrest with hm1 _
-    rw [hm0, hm1]
-  have hci := h junkAdversary hlen
-  have hneg := hci (fun b => Dist.pure b)
-  obtain ⟨N, hN⟩ := hneg 0
-  have h' := hN (N + 1) (Nat.le_succ N)
-  change (⟨0, 0⟩ : Frac) < ⟨1, (N + 1) ^ 0⟩ at h'
-  change (0 : Nat) * (N + 1) ^ 0 < 1 * 0 at h'
-  simp at h'
-
+/-- The constant cryptosystem IS CPA secure — the counterpart, under the
+    fixed representation, of the removed `not_cpa_secure_const`, which
+    was an artifact of junk weights (see (3) above). Its encryption is
+    constant (`Dist.pure ()` for every message), so the two CPA
+    experiments are the same distribution for every adversary and
+    every `n`, and `CompIndist` reflexivity (`compIndist_refl`,
+    Part 3) closes it. Note the length condition is irrelevant here:
+    the proof never uses it. -/
+theorem cpa_secure_const : CPA_secure constCryptosystem := by
+  intro A _hlen
+  exact compIndist_refl _
 /-! ### Part 12 — The LIO semantics as the step function
 
   This part replaces the oracle `ClioModel.step` with the actual LIO /
@@ -926,9 +1236,9 @@ theorem not_cpa_secure_const : ¬ CPA_secure constCryptosystem := by
   runs. This addresses the audit's first obstruction (Part 11, finding
   (2)): `step` is no longer an arbitrary function with no connection to
   the cryptosystem; it is the specific runtime whose no-leakage property
-  the paper proves. The other two audit obstructions are NOT fixed here
-  and are still open: the `Frac` probability representation is still
-  broken (finding (3)), and ppt is still unmodelled (finding (5)). The
+  the paper proves. The `Frac` probability representation (finding (3))
+  has since been fixed too (Parts 1–3, 2026-11-30); the remaining open
+  obstruction is the ppt model (finding (5)). The
   statements `ctaSecurityTheorem` / `leveragedForgeryTheorem` quantify
   over *all* `ClioModel`s, so they remain false as stated — what this
   part provides is the concrete model on which a *restated* theorem
@@ -6264,3 +6574,4 @@ theorem lowEquiv_step_bothHigh {ell : Label} {c1 c2 c1' c2' : LIOCfg}
       obtain ⟨hb1, hb3⟩ := directStep_bothHigh h1 h3 d1 hnr1'
       obtain ⟨hb2, hb4⟩ := directStep_bothHigh h2 h4 d2 hnr2'
       exact .high hb1 hb2 hb3 hb4
+

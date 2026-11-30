@@ -210,9 +210,9 @@ instead of an oracle — but the theorems in Parts 5–9 still quantify
 over *all* models, so they remain false as stated (Part 11), and a
 restated theorem for `lioModel` is the next step. Well-typedness of
 the adversary's terms is not modelled. See the file header for the
-full list, and for what a proof would need: a real probability
-library, a PPT adversary model, and the game-hopping argument
-itself.
+full list, and for what a proof would need: a PPT adversary model,
+and the game-hopping argument itself (the probability
+representation was fixed 2026-11-30 — see "Proof status").
 
 ## The LIO semantics as the step function
 
@@ -221,9 +221,11 @@ the actual LIO / Clio semantics of the paper (§3, Fig. 3–7;
 App. A.4–A.8) and builds a concrete model, `lioModel`, on which
 the CTA game runs. The audit's first obstruction — `step` an
 arbitrary function with no connection to the cryptosystem — is
-addressed for this model; the other two obstructions (broken
-`Frac`, unmodelled ppt) are still open, and the abstract theorems
-remain false as stated (see "Proof status" below).
+addressed for this model; the probability representation has
+since been fixed too (2026-11-30 — see "Proof status" below),
+and the remaining open obstruction is the unmodelled ppt
+adversary. The abstract theorems remain false as stated
+(see "Proof status" below).
 
 **The term language** (`Term`, `Val`, `ECtx`). De Bruijn terms:
 `var`, `lam`, `app`, `fix`, `if_`, monadic `ret`/`done`/`bind`,
@@ -348,8 +350,9 @@ constrain, so a both-high configuration whose `.comp` term
 carries low saved labels steps to a low configuration
 (`reset_breaks_bothHigh`); the corrected both-high statement,
 excluding resets, is proved as `lowEquiv_step_bothHigh` (via
-`directStep_bothHigh`). The probability representation and
-the ppt restriction are still open (see "Proof status"). Two
+`directStep_bothHigh`). The probability representation was
+fixed 2026-11-30 (see "Proof status"); the ppt restriction
+is still open. Two
 deviations from the paper: a stuck
 configuration self-loops in `realStepFn` instead of returning
 the empty distribution, and `runUntilLow` / `stepP` carry a
@@ -373,11 +376,12 @@ step to `LIOReach`), (2) the ≍ relation and its hybrid argument
 (Step 1) and step-metafunction indistinguishability (Step 3),
 which need the probability machinery — Lemma B.6, Step 2's
 deterministic core, is now proved for the low clause, with the
-both-high clause corrected as above — and (3) the two still-open
-audit obstructions: a sound probability representation and a
-ppt adversary model, without which the security definitions
-remain unsatisfiable or vacuous for real schemes. So: the
-first obstruction is addressed, the deterministic core is now
+both-high clause corrected as above — and (3) the still-open
+audit obstruction: a ppt adversary model, without which the
+security definitions remain vacuous for real schemes (the
+probability representation was fixed 2026-11-30 — see "Proof
+status"). So: the first obstruction and the probability
+representation are addressed, the deterministic core is now
 in place, but the reduction itself is still several substantial
 pieces away.
 
@@ -419,20 +423,39 @@ together with the semantics. No proof can exist until the model
 says what `step` does.
 
 **A second, independent obstruction: the probability representation
-is broken.** `Frac` admits junk weights with `den = 0`, and
-`⟨0, 0⟩` is `<` nothing, so `CompIndist` is not even reflexive —
-a distribution can fail to be indistinguishable from itself
-(`compIndist_not_refl`). Consequence: `CPA_secure` is unsatisfiable
+— FIXED 2026-11-30.** The original `Frac` admitted junk weights
+with `den = 0`, and `⟨0, 0⟩` is `<` nothing, so `CompIndist` was
+not even reflexive — a distribution could fail to be
+indistinguishable from itself (`compIndist_not_refl`, now
+removed). Consequence at the time: `CPA_secure` was unsatisfiable
 for every scheme with non-empty key generation, proved for the
-constant scheme (`not_cpa_secure_const`) — the one scheme that
-*should* be CPA secure, since its ciphertext carries no information
-at all. A junk-weight adversary makes the advantage the junk weight
-`⟨0, 0⟩`, which is negligible for no `c`. So the hypothesis of
-Theorem 5.3 is unsatisfiable for non-degenerate schemes even before
-the model-thinness issue. The two obstructions are independent:
-fixing the fractions would make constant encryption CPA secure,
-but the leaking model would still refute the implication, and
-constraining the model would not fix the fractions.
+constant scheme (`not_cpa_secure_const`, now removed) — the one
+scheme that *should* be CPA secure, since its ciphertext carries
+no information at all. A junk-weight adversary made the advantage
+the junk weight `⟨0, 0⟩`, which is negligible for no `c`. So the
+hypothesis of Theorem 5.3 was unsatisfiable for non-degenerate
+schemes even before the model-thinness issue. The two obstructions
+were independent: fixing the fractions made constant encryption
+CPA secure, but the leaking model still refutes the implication,
+and constraining the model would not have fixed the fractions.
+
+The fix (Parts 1–3 of `CTAGame.lean`): `Frac` is now a structure
+carrying `0 < den` in the field `den_pos`, so a junk weight is
+unrepresentable, not merely avoided; rational equality is the
+cross-multiplication relation `≈`, and weight identities (total
+weight of a distribution, distributivity, probability of a bind)
+are stated up to `≈`; `Negligible` is bounded by `1 / (n+1)^c`
+(`Frac.invSuccPow`), the `+1` keeping the denominator positive
+at `n = 0`. `CompIndist` is now reflexive and symmetric
+(`compIndist_refl`, `compIndist_symm`); `bind` preserves total
+weight 1 up to `≈` (`Dist.totalWeight_bind_eq_one`); probability
+of a bind is proved (`Dist.prob_bind`); and the constant scheme
+IS CPA secure (`cpa_secure_const` — its encryption is constant,
+so the two experiments are the same distribution and reflexivity
+closes it). The two removed theorems were artifacts of the broken
+representation and are false under the fix. What is NOT proved:
+`CompIndist` transitivity (it needs a triangle inequality for
+`absDiff` plus negligibility closed under addition).
 
 **A third point: the all-adversaries quantification is load-bearing
 — the ppt strengthening, and the brute-force adversary.**
@@ -448,9 +471,11 @@ unsatisfiable for every real scheme.
 The shape of the damage: this does not make the implication
 false, it makes it vacuous — if no real scheme satisfies the
 hypothesis, "CPA-secure implies CTA-secure" holds for no
-interesting reason. (The audit proved the other two obstructions
-as theorems — the leaking model and the junk `Frac` weights;
-this one is flagged as an argument, not a proved refutation.)
+interesting reason. (The audit proved the leaking-model
+obstruction as a theorem; the junk-`Frac` obstruction was
+likewise proved as a theorem at the time, but has since been
+fixed — see above; this one is flagged as an argument, not a
+proved refutation.)
 
 The way out, for when the theorem is restated for `lioModel`:
 concrete bounds instead of the asymptotic statement — for every
@@ -469,9 +494,14 @@ Note also that `Cryptosystem` has no correctness field (no
 in the sketch.
 
 **What would have to change**, in order: (a) a sound probability
-representation — well-formed fractions (`den ≠ 0`) or a real
-rational type, a total-weight-1 invariant on distributions, and
-the `Dist` monad/probability lemmas (or Mathlib's `PMF`); (b) a
+representation — **DONE 2026-11-30**: `Frac` now carries `0 < den`
+in the type, weight identities are stated up to the
+cross-multiplication relation `≈`, distributions carry a proved
+total-weight-1 invariant for `pure`/`bind`, and `CompIndist`
+reflexivity/symmetry plus the probability-of-a-bind lemma are
+proved (`compIndist_refl`, `compIndist_symm`,
+`Dist.totalWeight_bind_eq_one`, `Dist.prob_bind`); `CompIndist`
+transitivity stays open; (b) a
 model that says what `step` does — **now addressed for the
 concrete model**: Part 12 provides the real LIO/store semantics
 as `lioModel`, with `step = stepP`, traces built only from
@@ -547,8 +577,10 @@ from this directory:
 
 ```sh
 lean Clio.lean     # exits 0, no errors
-lean CTAGame.lean  # exits 0, no errors (Parts 1–10 definitions only;
-                   # Part 11 is the audit's proved refutation theorems)
+lean CTAGame.lean  # exits 0, no errors (Parts 1–3 prove the
+                   # probability plumbing; Parts 4–10 are definitions
+                   # only; Part 11 is the audit's proved refutation
+                   # theorems plus the repaired positive results)
 ```
 
 There is no `sorry` anywhere. Axioms, checked with
@@ -566,8 +598,13 @@ There is no `sorry` anywhere. Axioms, checked with
 - The audit theorems in `CTAGame.lean` (`ctaSecurityTheorem_false`,
   `leveragedForgeryTheorem_false`, `not_cta_secure_hostile`,
   `not_lf_secure_hostile`, `cpa_secure_empty`, `euf_cma_secure_empty`,
-  `compIndist_not_refl`, `not_cpa_secure_const`, `negligible_zero`):
-  `[propext]`.
+  `negligible_zero`, `not_negligible_one`): `[propext]`.
+- The repaired probability plumbing in `CTAGame.lean`:
+  `compIndist_refl`, `cpa_secure_const`, `Frac.absDiff_self_lt`,
+  `Dist.totalWeight_pure`: no axioms. `compIndist_symm`,
+  `Dist.totalWeight_bind`, `Dist.totalWeight_bind_eq_one`,
+  `Dist.prob_bind`, `Frac.equiv_trans`, `Frac.sum_map_mul`:
+  `[propext, Quot.sound]`. `Frac.absDiff_comm`: `[propext]`.
 - Part 12 (`CTAGame.lean`): `lio_inv_step`, `lio_inv_reachable`,
   `inv_idealStep`, `inv_highSteps`, `inv_lowStep`,
   `deserialize_serialize` (sketch version), `decLayers_encLayers`,
@@ -586,12 +623,14 @@ There is no `sorry` anywhere. Axioms, checked with
   status" — the audit shows the theorems *as stated in
   `CTAGame.lean`* are false in this framework (explicit
   counterexample in Part 11 of that file), so they are not merely
-  unproved: the statement itself needs the three fixes listed in
-  the audit (sound probability representation, a model that says
-  what `step` does, a ppt adversary model) before a proof can even
-  be attempted. The games themselves are *defined* in
-  `CTAGame.lean` (see "The CTA game, sketched in Lean"), but
-  defining a game is not proving the theorem about it.
+  unproved: the statement itself needs the fixes listed in
+  the audit before a proof can even be attempted. The
+  probability-representation fix is done (2026-11-30); what
+  remains is a model that says what `step` does (addressed for
+  `lioModel` in Part 12, but the theorems still quantify over
+  all models) and a ppt adversary model. The games themselves are
+  *defined* in `CTAGame.lean` (see "The CTA game, sketched in
+  Lean"), but defining a game is not proving the theorem about it.
 - Low equivalence (App. A.5) and its preservation (Lemma B.6):
   low equivalence itself is now encoded (`lowEquivC`, App. A.5)
   in Part 12, and its preservation under steps is now proved
@@ -636,12 +675,16 @@ There is no `sorry` anywhere. Axioms, checked with
   invariant and Lemma B.9 (Part 5), the deterministic core of
   Theorem 5.4 / B.11 (Part 6), and abstract cryptography with
   the serialize/deserialize round trip (Part 7).
-- `CTAGame.lean` — the CTA security game (§5) as definitions only
-  (Parts 1–10): finite distributions, negligibility, computational
+- `CTAGame.lean` — the CTA security game (§5). Parts 1–3 prove
+  the probability plumbing (a sound `Frac`, `Dist` weight lemmas,
+  `CompIndist` reflexivity/symmetry); Parts 4–10 are definitions
+  only: finite distributions, negligibility, computational
   indistinguishability, the CTA/CPA/EUF-CMA games, the
   leveraged-forgery game, and Theorems 5.3/5.4 stated, not proved.
   Part 11 is the feasibility audit: proved refutations showing the
-  statements as defined are false, with the exact obstructions.
+  statements as defined are false, with the exact obstructions —
+  and the repaired positive results (the constant scheme is CPA
+  secure, `cpa_secure_const`) after the 2026-11-30 `Frac` fix.
   Part 12 is the LIO semantics as the step function: the concrete
   term language, small-step rules, ideal and real store layers,
   serialization, decidable implication, and the concrete model
