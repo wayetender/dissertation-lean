@@ -12,7 +12,7 @@ A Lean 4 formalisation of Lucas Waye's PhD dissertation
 |---|---|---|
 | Whip: Higher-Order Contracts for Modern Services | Formalised — Correct Blame, lift/lower preservation, Thm A.5 | [`whip/`](whip/) |
 | Restricted privileges for DC-labels | Formalised (pilot) — DC-label lattice, Thms 1–2 (robust declassification/endorsement checks), Cors. 1–2 | [`restricted-privileges/`](restricted-privileges/) |
-| Clio: a cryptographic store | Not yet formalised | — |
+| Clio: Cryptographically Secure Information Flow Control on Key-Value Stores | Formalised (pilot) — label lattice, keystores, floor invariant (Lemma B.9, corrected reading), deterministic core of Thm 5.4/B.11, abstract crypto round trip. Bug hunt: Lemma B.9 false as literally stated (syntactic ⋨) — counterexample proved; Start(P) ⊑ Clr(P) needs a private key | [`clio/`](clio/) |
 
 Each chapter is a self-contained Lean project in its own subdirectory
 (see the chapter's own README for how to check it).
