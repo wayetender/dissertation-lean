@@ -446,16 +446,23 @@ cross-multiplication relation `≈`, and weight identities (total
 weight of a distribution, distributivity, probability of a bind)
 are stated up to `≈`; `Negligible` is bounded by `1 / (n+1)^c`
 (`Frac.invSuccPow`), the `+1` keeping the denominator positive
-at `n = 0`. `CompIndist` is now reflexive and symmetric
-(`compIndist_refl`, `compIndist_symm`); `bind` preserves total
-weight 1 up to `≈` (`Dist.totalWeight_bind_eq_one`); probability
-of a bind is proved (`Dist.prob_bind`); and the constant scheme
-IS CPA secure (`cpa_secure_const` — its encryption is constant,
-so the two experiments are the same distribution and reflexivity
-closes it). The two removed theorems were artifacts of the broken
-representation and are false under the fix. What is NOT proved:
-`CompIndist` transitivity (it needs a triangle inequality for
-`absDiff` plus negligibility closed under addition).
+at `n = 0`. `CompIndist` is now reflexive, symmetric, and
+transitive (`compIndist_refl`, `compIndist_symm`,
+`compIndist_trans`) — an equivalence relation on families of
+distributions over `Bool`. Transitivity is the part that needs
+real work: a triangle inequality for `absDiff`
+(`Frac.absDiff_triangle`, proved by clearing denominators to the
+integer triangle inequality) plus negligibility closed under
+pointwise `≤` and under addition (`negligible_mono`,
+`negligible_add`, via `Frac.add_invSuccPow_self_le` — two copies
+of `1/(n+1)^(c+1)` fit under `1/(n+1)^c` once `n ≥ 1`). `bind`
+preserves total weight 1 up to `≈`
+(`Dist.totalWeight_bind_eq_one`); probability of a bind is proved
+(`Dist.prob_bind`); and the constant scheme IS CPA secure
+(`cpa_secure_const` — its encryption is constant, so the two
+experiments are the same distribution and reflexivity closes it).
+The two removed theorems were artifacts of the broken
+representation and are false under the fix.
 
 **A third point: the all-adversaries quantification is load-bearing
 — the ppt strengthening, and the brute-force adversary.**
@@ -498,10 +505,10 @@ representation — **DONE 2026-11-30**: `Frac` now carries `0 < den`
 in the type, weight identities are stated up to the
 cross-multiplication relation `≈`, distributions carry a proved
 total-weight-1 invariant for `pure`/`bind`, and `CompIndist`
-reflexivity/symmetry plus the probability-of-a-bind lemma are
-proved (`compIndist_refl`, `compIndist_symm`,
-`Dist.totalWeight_bind_eq_one`, `Dist.prob_bind`); `CompIndist`
-transitivity stays open; (b) a
+reflexivity/symmetry/transitivity plus the probability-of-a-bind
+lemma are proved (`compIndist_refl`, `compIndist_symm`,
+`compIndist_trans`, `Dist.totalWeight_bind_eq_one`,
+`Dist.prob_bind`); (b) a
 model that says what `step` does — **now addressed for the
 concrete model**: Part 12 provides the real LIO/store semantics
 as `lioModel`, with `step = stepP`, traces built only from
@@ -509,7 +516,22 @@ as `lioModel`, with `step = stepP`, traces built only from
 concrete semantics. The key lemmas *for* that semantics are now
 proved in §13: `realStepFn_sound` and Lemma B.6
 (low-equivalence preservation, low clause; both-high clause
-corrected — see above). What remains under this heading is the
+corrected — see above). §14 adds real-layer invariant
+preservation: `RealInv` (floor invariant on the configuration,
+plus every `putBits` label in every history has integrity
+implied by `max(P0)`) is preserved by one real step
+(`realInv_realStepFn`), by running until low again
+(`realInv_runUntilLow`), and by `j` low steps
+(`realInv_stepPGo`, `realInv_stepP`) — the last two under a
+validity hypothesis on the strategy (`StrategyValid`: the
+strategy must preserve the history property, since an arbitrary
+`S` could append a `putBits` with any label; the paper's
+adversary interactions are likewise validity-constrained).
+What is NOT claimed is any invariant about *deserialized*
+values — for a general cryptosystem `deserialize` can return
+arbitrary values, which is exactly EUF-CMA security, a
+hypothesis of the reduction, not a theorem about `realStepFn`.
+What remains under this heading is the
 ≍ relation and the step-metafunction indistinguishability
 (Steps 1 and 3) — and restating the theorems for `lioModel`
 instead of quantifying over all models, in the concrete-bounds
@@ -603,8 +625,21 @@ There is no `sorry` anywhere. Axioms, checked with
   `compIndist_refl`, `cpa_secure_const`, `Frac.absDiff_self_lt`,
   `Dist.totalWeight_pure`: no axioms. `compIndist_symm`,
   `Dist.totalWeight_bind`, `Dist.totalWeight_bind_eq_one`,
-  `Dist.prob_bind`, `Frac.equiv_trans`, `Frac.sum_map_mul`:
+  `Dist.prob_bind`, `Frac.equiv_trans`, `Frac.sum_map_mul`,
+  `Frac.absDiff_triangle`, `Frac.absDiff_triangle_key`,
+  `Frac.natAbsDiff_le`, `Frac.add_invSuccPow_self_le`,
+  `Frac.add_lt_add`, `Frac.le_trans`, `mem_distMap`:
   `[propext, Quot.sound]`. `Frac.absDiff_comm`: `[propext]`.
+  `compIndist_trans`, `negligible_add`, `negligible_mono`,
+  `Frac.lt_of_le_of_lt`, `Frac.lt_of_lt_of_le`:
+  `[propext, Classical.choice, Quot.sound]` (the `Classical.choice`
+  comes from the core `Nat` cancellation lemmas used in the
+  `≤`/`<` API for `Frac`).
+- §14 (`CTAGame.lean`): `realInv_realStepFn`,
+  `realInv_runUntilLow`, `realInv_lowStepFn`, `realInv_stepPGo`,
+  `realInv_stepP`: `[propext, Classical.choice, Quot.sound]`
+  (inherited from `realStepFn_sound`). `RealInv`: no axioms
+  (it is a definition).
 - Part 12 (`CTAGame.lean`): `lio_inv_step`, `lio_inv_reachable`,
   `inv_idealStep`, `inv_highSteps`, `inv_lowStep`,
   `deserialize_serialize` (sketch version), `decLayers_encLayers`,
@@ -652,10 +687,12 @@ There is no `sorry` anywhere. Axioms, checked with
   `runUntilLow`, `lowStepFn`, `stepP`) — and `realStepFn_sound`
   (each real step reachable by `LIOReach`) is now proved in
   §13.1, so the real layer is connected to the ideal step
-  relation. The real layer's *invariant* preservation is still
-  future work. The version map's increment rule and the fetch
-  replay/missing cases are in the encoding; the paper's
-  assumption that programs always take `j` low steps is
+  relation. The real layer's *invariant* preservation is now
+  proved in §14 (`RealInv`, preserved by `realStepFn`,
+  `runUntilLow`, and `j` low steps — the last under a valid
+  strategy, `StrategyValid`). The version map's increment rule
+  and the fetch replay/missing cases are in the encoding; the
+  paper's assumption that programs always take `j` low steps is
   replaced by a fuel bound of 1024 per low step and a
   self-loop on stuck configurations.
 - The dissertation PDF's text is garbled (custom font

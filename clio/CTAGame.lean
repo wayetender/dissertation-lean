@@ -5,7 +5,8 @@
   (CTA Security) is *about* — the game, the advantage, and what it
   reduces to — before the (much larger) work of proving it. Parts 1–3
   prove the probability plumbing the games need (a sound `Frac`,
-  `Dist` weight lemmas, `CompIndist` reflexivity/symmetry). Part 11
+  `Dist` weight lemmas, `CompIndist` reflexivity/symmetry/transitivity
+  — an equivalence relation). Part 11
   is the feasibility audit, and its conclusion is that the theorems
   as stated here are FALSE, proved below (`ctaSecurityTheorem_false`,
   `leveragedForgeryTheorem_false`): a cryptosystem and a model over
@@ -18,8 +19,8 @@
   `CompIndist` was not even reflexive and `CPA_secure` was
   unsatisfiable for every scheme with non-empty key generation).
   The second obstruction is FIXED (2026-11-30, Parts 1–3 and Part 11):
-  `Frac` now carries `0 < den` in the type, `CompIndist` is reflexive
-  and symmetric, and the constant scheme is CPA secure
+  `Frac` now carries `0 < den` in the type, `CompIndist` is reflexive,
+  symmetric, and transitive, and the constant scheme is CPA secure
   (`cpa_secure_const`), replacing the removed `not_cpa_secure_const`.
   The paper's theorems are not impugned:
   they are about the real Clio semantics, and what is false is this
@@ -153,7 +154,7 @@
     laws the games need are proved in Parts 1–3: `bind` preserves
     total weight 1 up to the cross-multiplication equality `≈`
     (`Dist.totalWeight_bind_eq_one`), probability of a bind
-    (`Dist.prob_bind`), and `CompIndist` reflexivity/symmetry.
+    (`Dist.prob_bind`), and `CompIndist` reflexivity/symmetry/transitivity.
     Sampling is over finite support only.
   * The adversary is an arbitrary probabilistic program in the model:
     a function from public keys to a distribution over choices, with the
@@ -439,6 +440,232 @@ theorem sum_map_mul (w : Frac) (l : List Frac) :
     exact equiv_trans (add_congr (equiv_refl (mul w x)) ih)
       (equiv_symm (mul_add_equiv w x (sum xs)))
 
+
+/-! ### `≤` on fractions, the triangle inequality, and negligibility closure
+
+    The last piece of the probability plumbing: `CompIndist` should be
+    an equivalence relation, and transitivity is the part that needs
+    real work — a triangle inequality for `Frac.absDiff` (proved
+    here, via the integer triangle inequality after clearing
+    denominators) plus negligibility closed under addition. -/
+
+/-- `a ≤ b` by cross-multiplication, the `≤` companion of the `<`
+    instance above. -/
+instance : LE Frac where
+  le a b := a.num * b.den ≤ b.num * a.den
+
+theorem le_refl (a : Frac) : a ≤ a := Nat.le_refl _
+
+theorem le_of_lt {a b : Frac} (h : a < b) : a ≤ b := Nat.le_of_lt h
+
+/-- Cancelling a positive factor on the right of a `≤` between
+    products. (Core Lean 4.10 has `Nat.lt_of_mul_lt_mul_right` but no
+    `≤` analogue, so this is proved here by contradiction.) -/
+theorem le_of_mul_le_mul_right' {a b c : Nat} (h : a * c ≤ b * c)
+    (hc : 0 < c) : a ≤ b := by
+  by_cases hle : a ≤ b
+  · exact hle
+  · have hcon' : b < a := by omega
+    have hlt : b * c < a * c := Nat.mul_lt_mul_of_pos_right hcon' hc
+    exact absurd h (fun hle => Nat.lt_irrefl _ (Nat.lt_of_le_of_lt hle hlt))
+
+theorem le_trans {a b c : Frac} (hab : a ≤ b) (hbc : b ≤ c) : a ≤ c := by
+  have hab' : a.num * b.den ≤ b.num * a.den := hab
+  have hbc' : b.num * c.den ≤ c.num * b.den := hbc
+  have e1 : a.num * c.den * b.den ≤ c.num * a.den * b.den := by
+    calc a.num * c.den * b.den = (a.num * b.den) * c.den := by ac_rfl
+      _ ≤ (b.num * a.den) * c.den := Nat.mul_le_mul_right _ hab'
+      _ = (b.num * c.den) * a.den := by ac_rfl
+      _ ≤ (c.num * b.den) * a.den := Nat.mul_le_mul_right _ hbc'
+      _ = c.num * a.den * b.den := by ac_rfl
+  exact le_of_mul_le_mul_right' e1 b.den_pos
+
+theorem lt_of_le_of_lt {a b c : Frac} (hab : a ≤ b) (hbc : b < c) :
+    a < c := by
+  have hab' : a.num * b.den ≤ b.num * a.den := hab
+  have hbc' : b.num * c.den < c.num * b.den := hbc
+  have e1 : a.num * c.den * b.den < c.num * a.den * b.den := by
+    calc a.num * c.den * b.den = (a.num * b.den) * c.den := by ac_rfl
+      _ ≤ (b.num * a.den) * c.den := Nat.mul_le_mul_right _ hab'
+      _ = (b.num * c.den) * a.den := by ac_rfl
+      _ < (c.num * b.den) * a.den :=
+          Nat.mul_lt_mul_of_pos_right hbc' a.den_pos
+      _ = c.num * a.den * b.den := by ac_rfl
+  show a.num * c.den < c.num * a.den
+  exact Nat.lt_of_mul_lt_mul_right e1
+
+theorem lt_of_lt_of_le {a b c : Frac} (hab : a < b) (hbc : b ≤ c) :
+    a < c := by
+  have hab' : a.num * b.den < b.num * a.den := hab
+  have hbc' : b.num * c.den ≤ c.num * b.den := hbc
+  have e1 : a.num * c.den * b.den < c.num * a.den * b.den := by
+    calc a.num * c.den * b.den = (a.num * b.den) * c.den := by ac_rfl
+      _ < (b.num * a.den) * c.den :=
+          Nat.mul_lt_mul_of_pos_right hab' c.den_pos
+      _ = (b.num * c.den) * a.den := by ac_rfl
+      _ ≤ (c.num * b.den) * a.den := Nat.mul_le_mul_right _ hbc'
+      _ = c.num * a.den * b.den := by ac_rfl
+  show a.num * c.den < c.num * a.den
+  exact Nat.lt_of_mul_lt_mul_right e1
+
+/-- Addition is strictly monotone in both arguments. -/
+theorem add_lt_add {a b c d : Frac} (h1 : a < b) (h2 : c < d) :
+    add a c < add b d := by
+  have h1' : a.num * b.den < b.num * a.den := h1
+  have h2' : c.num * d.den < d.num * c.den := h2
+  have hK : 0 < c.den * d.den := Nat.mul_pos c.den_pos d.den_pos
+  have hN : 0 < a.den * b.den := Nat.mul_pos a.den_pos b.den_pos
+  show (a.num * c.den + c.num * a.den) * (b.den * d.den) <
+    (b.num * d.den + d.num * b.den) * (a.den * c.den)
+  calc (a.num * c.den + c.num * a.den) * (b.den * d.den)
+      = (a.num * b.den) * (c.den * d.den) +
+          (c.num * d.den) * (a.den * b.den) := by
+        rw [Nat.add_mul]
+        congr 1 <;> ac_rfl
+    _ < (b.num * a.den) * (c.den * d.den) +
+          (d.num * c.den) * (a.den * b.den) :=
+        Nat.add_lt_add (Nat.mul_lt_mul_of_pos_right h1' hK)
+          (Nat.mul_lt_mul_of_pos_right h2' hN)
+    _ = (b.num * d.den + d.num * b.den) * (a.den * c.den) := by
+        rw [Nat.add_mul]
+        congr 1 <;> ac_rfl
+
+/-- Two copies of `1/(n+1)^(c+1)` fit under `1/(n+1)^c` once `n ≥ 1`:
+    `2/(n+1)^(c+1) = 2/((n+1)·(n+1)^c) ≤ 1/(n+1)^c` since `2 ≤ n+1`. -/
+theorem add_invSuccPow_self_le {n c : Nat} (hn : 1 ≤ n) :
+    add (invSuccPow n (c + 1)) (invSuccPow n (c + 1)) ≤ invSuccPow n c := by
+  have hD : (n + 1) ^ (c + 1) = (n + 1) ^ c * (n + 1) := Nat.pow_succ _ _
+  have hn2 : 2 ≤ n + 1 := by omega
+  show (1 * (n + 1) ^ (c + 1) + 1 * (n + 1) ^ (c + 1)) * (n + 1) ^ c ≤
+    1 * ((n + 1) ^ (c + 1) * (n + 1) ^ (c + 1))
+  rw [hD]
+  calc (1 * ((n + 1) ^ c * (n + 1)) + 1 * ((n + 1) ^ c * (n + 1))) * (n + 1) ^ c
+      = 2 * ((n + 1) ^ c * (n + 1) * (n + 1) ^ c) := by
+        rw [Nat.add_mul, ← Nat.two_mul]
+        simp only [Nat.one_mul]
+    _ ≤ (n + 1) * ((n + 1) ^ c * (n + 1) * (n + 1) ^ c) :=
+        Nat.mul_le_mul_right _ hn2
+    _ = 1 * (((n + 1) ^ c * (n + 1)) * ((n + 1) ^ c * (n + 1))) := by
+        simp only [Nat.one_mul]
+        ac_rfl
+
+/-- Truncated subtraction distributes over multiplication on the
+    right. (Core Lean 4.10 has no `Nat.sub_mul`.) -/
+theorem sub_mul' (a b c : Nat) : (a - b) * c = a * c - b * c := by
+  rcases Nat.le_total a b with h | h
+  · rw [Nat.sub_eq_zero_of_le h, Nat.zero_mul,
+      Nat.sub_eq_zero_of_le (Nat.mul_le_mul_right c h)]
+  · obtain ⟨d, rfl⟩ : ∃ d, a = b + d := ⟨a - b, (Nat.add_sub_of_le h).symm⟩
+    rw [Nat.add_sub_cancel_left, Nat.add_mul, Nat.add_sub_cancel_left]
+
+/-- The triangle inequality for truncated absolute difference of
+    naturals, with the grouping the fraction proof needs. -/
+theorem natAbsDiff_le (p q r : Nat) :
+    (p - r) + (r - p) ≤
+      ((p - q) + (q - p)) + ((q - r) + (r - q)) := by omega
+
+/-- The numerator of `absDiff a b` is the absolute difference of the
+    cross-products, as a sum of two truncated subtractions (exactly
+    one of which is non-zero). -/
+theorem absDiff_num (a b : Frac) :
+    (absDiff a b).num =
+      (a.num * b.den - b.num * a.den) + (b.num * a.den - a.num * b.den) := by
+  unfold absDiff
+  by_cases h : a.num * b.den ≤ b.num * a.den
+  · rw [if_pos h]
+    show b.num * a.den - a.num * b.den =
+      (a.num * b.den - b.num * a.den) + (b.num * a.den - a.num * b.den)
+    rw [Nat.sub_eq_zero_of_le h, Nat.zero_add]
+  · rw [if_neg h]
+    show a.num * b.den - b.num * a.den =
+      (a.num * b.den - b.num * a.den) + (b.num * a.den - a.num * b.den)
+    rw [Nat.sub_eq_zero_of_le (show b.num * a.den ≤ a.num * b.den by omega),
+      Nat.add_zero]
+
+/-- The denominator of `absDiff a b` is the product of the
+    denominators. -/
+theorem absDiff_den (a b : Frac) : (absDiff a b).den = a.den * b.den := by
+  unfold absDiff
+  by_cases h : a.num * b.den ≤ b.num * a.den
+  · rw [if_pos h]
+    exact Nat.mul_comm _ _
+  · rw [if_neg h]
+    rfl
+
+/-- The triangle inequality, cleared of denominators: with
+    `p = a.num·b.den·c.den`, `q = b.num·a.den·c.den`,
+    `r = c.num·a.den·b.den`, the three scaled absolute differences
+    are `|p − r|`, `|p − q|`, `|q − r|`, since `B·Cd·Ad = q` and
+    `C·Bd·Ad = r` (the cross-term identity
+    `A·Cd·Bd − C·Ad·Bd = (A·Bd·Cd − B·Ad·Cd) + (B·Cd·Ad − C·Bd·Ad)`). -/
+theorem absDiff_triangle_key (a b c : Frac) :
+    (absDiff a c).num * b.den ≤
+      (absDiff a b).num * c.den + (absDiff b c).num * a.den := by
+  have e1 : ((a.num * c.den - c.num * a.den) +
+        (c.num * a.den - a.num * c.den)) * b.den
+      = (a.num * b.den * c.den - c.num * a.den * b.den) +
+        (c.num * a.den * b.den - a.num * b.den * c.den) := by
+    rw [Nat.add_mul, sub_mul', sub_mul',
+      show a.num * c.den * b.den = a.num * b.den * c.den from by ac_rfl]
+  have e2 : ((a.num * b.den - b.num * a.den) +
+        (b.num * a.den - a.num * b.den)) * c.den
+      = (a.num * b.den * c.den - b.num * a.den * c.den) +
+        (b.num * a.den * c.den - a.num * b.den * c.den) := by
+    rw [Nat.add_mul, sub_mul', sub_mul']
+  have e3 : ((b.num * c.den - c.num * b.den) +
+        (c.num * b.den - b.num * c.den)) * a.den
+      = (b.num * a.den * c.den - c.num * a.den * b.den) +
+        (c.num * a.den * b.den - b.num * a.den * c.den) := by
+    rw [Nat.add_mul, sub_mul', sub_mul',
+      show b.num * c.den * a.den = b.num * a.den * c.den from by ac_rfl,
+      show c.num * b.den * a.den = c.num * a.den * b.den from by ac_rfl]
+  rw [absDiff_num, absDiff_num, absDiff_num, e1, e2, e3]
+  exact natAbsDiff_le _ _ _
+
+/-- The triangle inequality for `absDiff`: `|a − c| ≤ |a − b| + |b − c|`,
+    as `≤` on fractions. The `absDiff` definition (truncated
+    subtraction in the right order) is exactly what this needs — no
+    definition change was required. -/
+theorem absDiff_triangle (a b c : Frac) :
+    absDiff a c ≤ add (absDiff a b) (absDiff b c) := by
+  show (absDiff a c).num * (add (absDiff a b) (absDiff b c)).den ≤
+    (add (absDiff a b) (absDiff b c)).num * (absDiff a c).den
+  have hden : (add (absDiff a b) (absDiff b c)).den
+      = (a.den * b.den) * (b.den * c.den) := by
+    show (absDiff a b).den * (absDiff b c).den = _
+    rw [absDiff_den, absDiff_den]
+  have hnum : (add (absDiff a b) (absDiff b c)).num
+      = (absDiff a b).num * (b.den * c.den) +
+        (absDiff b c).num * (a.den * b.den) := by
+    show (absDiff a b).num * (absDiff b c).den +
+      (absDiff b c).num * (absDiff a b).den = _
+    rw [absDiff_den, absDiff_den]
+  rw [hden, hnum, absDiff_den]
+  calc (absDiff a c).num * ((a.den * b.den) * (b.den * c.den))
+      = ((absDiff a c).num * b.den) * (a.den * c.den * b.den) := by ac_rfl
+    _ ≤ ((absDiff a b).num * c.den + (absDiff b c).num * a.den) *
+          (a.den * c.den * b.den) :=
+        Nat.mul_le_mul_right _ (absDiff_triangle_key a b c)
+    _ = ((absDiff a b).num * (b.den * c.den) +
+          (absDiff b c).num * (a.den * b.den)) * (a.den * c.den) := by
+        have e1 : (absDiff a b).num * c.den * (a.den * c.den * b.den)
+            = (absDiff a b).num * (b.den * c.den) * (a.den * c.den) := by
+          ac_rfl
+        have e2 : (absDiff b c).num * a.den * (a.den * c.den * b.den)
+            = (absDiff b c).num * (a.den * b.den) * (a.den * c.den) := by
+          ac_rfl
+        calc ((absDiff a b).num * c.den + (absDiff b c).num * a.den) *
+              (a.den * c.den * b.den)
+            = (absDiff a b).num * c.den * (a.den * c.den * b.den) +
+              (absDiff b c).num * a.den * (a.den * c.den * b.den) :=
+              Nat.add_mul _ _ _
+          _ = (absDiff a b).num * (b.den * c.den) * (a.den * c.den) +
+              (absDiff b c).num * (a.den * b.den) * (a.den * c.den) := by
+              rw [e1, e2]
+          _ = ((absDiff a b).num * (b.den * c.den) +
+              (absDiff b c).num * (a.den * b.den)) * (a.den * c.den) :=
+              (Nat.add_mul _ _ _).symm
+
 end Frac
 
 /-! ### Part 2 — Finite distributions (the `PMF` pattern, without Mathlib) -/
@@ -660,6 +887,50 @@ theorem compIndist_symm {X Y : Nat → Dist Bool} (h : CompIndist X Y) :
     funext fun n => Frac.absDiff_comm _ _
   rw [heq]
   exact h'
+
+/-- Negligibility is closed under pointwise `≤`: if `f n ≤ g n` for
+    all `n` and `g` is negligible, so is `f`. -/
+theorem negligible_mono {f g : Nat → Frac} (h : ∀ n, f n ≤ g n)
+    (hg : Negligible g) : Negligible f := by
+  intro c
+  obtain ⟨N, hN⟩ := hg c
+  exact ⟨N, fun n hn => Frac.lt_of_le_of_lt (h n) (hN n hn)⟩
+
+/-- Negligibility is closed under addition (pointwise `Frac.add`):
+    bound each summand by `1/(n+1)^(c+1)` and use
+    `Frac.add_invSuccPow_self_le` (which needs `n ≥ 1`, hence the
+    `max … 1` in the threshold). -/
+theorem negligible_add {f g : Nat → Frac} (hf : Negligible f)
+    (hg : Negligible g) :
+    Negligible fun n => Frac.add (f n) (g n) := by
+  intro c
+  obtain ⟨N1, hN1⟩ := hf (c + 1)
+  obtain ⟨N2, hN2⟩ := hg (c + 1)
+  refine ⟨max (max N1 N2) 1, fun n hn => ?_⟩
+  have hn1 : N1 ≤ n := by omega
+  have hn2 : N2 ≤ n := by omega
+  have hn0 : 1 ≤ n := by omega
+  exact Frac.lt_of_lt_of_le (Frac.add_lt_add (hN1 n hn1) (hN2 n hn2))
+    (Frac.add_invSuccPow_self_le hn0)
+
+/-- Computational indistinguishability is transitive: the absolute
+    difference of the extreme probabilities is at most the sum of the
+    two intermediate differences (`Frac.absDiff_triangle`), and the
+    sum of two negligible functions is negligible (`negligible_add`).
+    Together with `compIndist_refl` and `compIndist_symm`,
+    `CompIndist` is an equivalence relation on families of
+    distributions over `Bool`. -/
+theorem compIndist_trans {X Y Z : Nat → Dist Bool}
+    (hXY : CompIndist X Y) (hYZ : CompIndist Y Z) : CompIndist X Z := by
+  intro D
+  refine negligible_mono (g := fun n => Frac.add
+      (Frac.absDiff (Dist.prob (Dist.bind (X n) D) (fun b => b))
+        (Dist.prob (Dist.bind (Y n) D) (fun b => b)))
+      (Frac.absDiff (Dist.prob (Dist.bind (Y n) D) (fun b => b))
+        (Dist.prob (Dist.bind (Z n) D) (fun b => b))))
+    (fun n => Frac.absDiff_triangle _ _ _)
+    (negligible_add (hXY D) (hYZ D))
+
 /-! ### Part 4 — The cryptosystem and the Clio model (the game's parameters) -/
 
 variable {Msg Cipher Signature PubKey PrivKey : Type}
@@ -6575,3 +6846,393 @@ theorem lowEquiv_step_bothHigh {ell : Label} {c1 c2 c1' c2' : LIOCfg}
       obtain ⟨hb2, hb4⟩ := directStep_bothHigh h2 h4 d2 hnr2'
       exact .high hb1 hb2 hb3 hb4
 
+
+/-! #### §14 — Real-layer invariant preservation
+
+    The floor invariant at the real layer. `RealInv P0 rc` is the
+    real analogue of `IdealInv P0` (§12.4): the LIO configuration
+    satisfies the floor invariant, and every `putBits` in every
+    interaction history carries a label whose integrity is already
+    implied by `max(P0)` — the real version of "the store only ever
+    holds labels the program was entitled to write" (cf.
+    `lio_store_label` and the store part of `IdealInv`). The
+    outer label on a `putBits` is what the fetch rule ignores
+    (`realStepFn` discards it, `_l`), but it is still the right
+    thing to track: it is the label the program *claimed* when it
+    stored the value, and the store rule only lets the program claim
+    labels above its current label, which the floor invariant bounds.
+
+    One real step preserves it unconditionally (`realInv_realStepFn`,
+    via `realStepFn_sound` + `lio_inv_reachable` for the LIO part and
+    a case analysis for the histories — the store case is the only
+    one that extends a history, and the new label is good by the
+    store rule's `labelLe` premise). `runUntilLow` preserves it by
+    induction on fuel. A low step (`lowStepFn`) and `j` low steps
+    (`stepPGo`, `stepP`) preserve it under a validity hypothesis on
+    the strategy `S` (`StrategyValid`): `S` is an arbitrary function
+    on distributions, so without the hypothesis it could append a
+    `putBits` with an arbitrary (bad) label — the paper's adversary
+    interactions are likewise validity-constrained (`advValid`, §3.2),
+    so the constraint belongs on the strategy, and it is stated
+    here rather than smuggled into the invariant. What is NOT
+    claimed: any invariant about *deserialized* values — for a
+    general `Cryptosystem`, `deserialize` can return arbitrary
+    values (that is exactly EUF-CMA security, a hypothesis of the
+    reduction, not a theorem about `realStepFn`). -/
+
+/-- The real-layer invariant for keystore `P0`: the floor invariant
+    on the LIO configuration, and every `putBits` label in every
+    interaction history has integrity implied by `max(P0)`. -/
+def RealInv {Msg PubKey PrivKey : Type} (P0 : Keystore PubKey PrivKey)
+    (rc : RealCfg Msg PubKey PrivKey) : Prop :=
+  LIOInv P0 rc.cfg ∧
+  ∀ R ∈ rc.inters.map Prod.fst, ∀ c l k,
+    RealInt.putBits c l k ∈ R → imp (maxFormula P0) l.I
+
+/-- Membership in a mapped distribution: `b` is in the support of
+    `distMap f d` iff it is `f a` for some `a` in the support of `d`. -/
+theorem mem_distMap {α β : Type} {f : α → β} {d : Dist α} {b : β} :
+    b ∈ (distMap f d).map Prod.fst ↔ ∃ a ∈ d.map Prod.fst, b = f a := by
+  constructor
+  · intro hb
+    rw [distMap, List.map_map] at hb
+    rw [List.mem_map] at hb
+    obtain ⟨⟨a, w⟩, ha, hba⟩ := hb
+    exact ⟨a, List.mem_map.mpr ⟨(a, w), ha, rfl⟩, hba.symm⟩
+  · rintro ⟨a, ha, rfl⟩
+    rw [distMap, List.map_map, List.mem_map]
+    rw [List.mem_map] at ha
+    obtain ⟨⟨a', w⟩, ha', hba⟩ := ha
+    exact ⟨(a', w), ha', congrArg f hba⟩
+
+/-- One real step preserves the real-layer invariant. -/
+theorem realInv_realStepFn {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature) (ell : Label)
+    (P0 : Keystore PubKey PrivKey)
+    (rc rc' : RealCfg Msg PubKey PrivKey) :
+    RealInv P0 rc → rc' ∈ (realStepFn cs codec ell rc).map Prod.fst →
+    RealInv P0 rc' := by
+  intro hInv hmem
+  refine ⟨lio_inv_reachable (realStepFn_sound cs codec ell rc rc' hmem) hInv.1, ?_⟩
+  cases hFind : findRedex rc.cfg.term with
+  | none =>
+      have hEq : realStepFn cs codec ell rc = Dist.pure rc := by
+        simp only [realStepFn, hFind]
+      rw [hEq, mem_dist_pure] at hmem
+      subst hmem
+      exact hInv.2
+  | some ER =>
+      obtain ⟨E, r⟩ := ER
+      by_cases hStore : ∃ k v l1,
+        r = .store (.val k) (.val (.labeled v l1))
+      · obtain ⟨k, v, l1, rfl⟩ := hStore
+        by_cases hc : (labelLeDec rc.cfg.lcur ell &&
+            labelLeDec rc.cfg.lcur l1) = true
+        · have hImp : imp (maxFormula P0) l1.I := by
+            obtain ⟨_, h2⟩ := (Bool.and_eq_true_iff _ _).mp hc
+            have hle : labelLe rc.cfg.lcur l1 := (labelLeDec_iff _ _).mp h2
+            exact imp_trans hInv.1.1 hle.2.1
+          have hEq : realStepFn cs codec ell rc =
+              Dist.bind (serialize cs codec rc.keystore l1 v k (rc.versions k + 1))
+                fun c =>
+                  Dist.pure
+                    { cfg := ⟨rc.cfg.lcur, rc.cfg.lclr,
+                        plug E (.ret (.val .unit))⟩,
+                      inters := distMap (fun R => R ++ [.putBits c l1 k]) rc.inters,
+                      versions := fun k' =>
+                        if k' = k then rc.versions k + 1 else rc.versions k',
+                      keystore := rc.keystore } := by
+            simp only [realStepFn, hFind, hc, if_true, if_false]
+          rw [hEq, mem_bind_map_fst] at hmem
+          obtain ⟨c, _hc, hmem⟩ := hmem
+          rw [mem_dist_pure] at hmem
+          subst hmem
+          show ∀ R' ∈ (distMap (fun R => R ++ [.putBits c l1 k])
+              rc.inters).map Prod.fst,
+            ∀ c' l' k', RealInt.putBits c' l' k' ∈ R' →
+              imp (maxFormula P0) l'.I
+          intro R' hR' c' l' k' hmem'
+          rw [mem_distMap] at hR'
+          obtain ⟨R, hR, rfl⟩ := hR'
+          rw [List.mem_append] at hmem'
+          cases hmem' with
+          | inl h => exact hInv.2 R hR c' l' k' h
+          | inr h =>
+              rw [List.mem_singleton] at h
+              injection h with _hc' hl' _hk'
+              subst hl'
+              exact hImp
+        · have hEq : realStepFn cs codec ell rc = Dist.pure rc := by
+            simp only [realStepFn, hFind, hc, if_true, if_false]
+          rw [hEq, mem_dist_pure] at hmem
+          subst hmem
+          exact hInv.2
+      · by_cases hFetch : ∃ k vd ld,
+          r = .fetch (.val k) (.val (.labeled vd ld))
+        · obtain ⟨k, vd, ld, rfl⟩ := hFetch
+          by_cases hA : impDec ell.A ld.A = true
+          · have hEq : realStepFn cs codec ell rc =
+                Dist.bind rc.inters fun R =>
+                  match realStoreOf R k with
+                  | none =>
+                      Dist.pure { rc with cfg :=
+                        ⟨rc.cfg.lcur, rc.cfg.lclr,
+                          plug E (.ret (.val (.labeled vd ld)))⟩ }
+                  | some (c, _l) =>
+                      match deserialize cs codec rc.keystore ld c k (rc.versions k) with
+                      | none =>
+                          Dist.pure { rc with cfg :=
+                            ⟨rc.cfg.lcur, rc.cfg.lclr,
+                              plug E (.ret (.val (.labeled vd ld)))⟩ }
+                      | some (v, l') =>
+                          if labelLeDec l' ld then
+                            Dist.pure { rc with cfg :=
+                              ⟨rc.cfg.lcur, rc.cfg.lclr,
+                                plug E (.ret (.val (.labeled v l')))⟩ }
+                          else
+                            Dist.pure { rc with cfg :=
+                              ⟨rc.cfg.lcur, rc.cfg.lclr,
+                                plug E (.ret (.val (.labeled vd ld)))⟩ } := by
+              simp only [realStepFn, hFind, hA, if_true, if_false]
+            rw [hEq, mem_bind_map_fst] at hmem
+            obtain ⟨R, _hR, hmem⟩ := hmem
+            cases hσ : realStoreOf R k with
+            | none =>
+                simp only [hσ] at hmem
+                rw [mem_dist_pure] at hmem
+                subst hmem
+                exact hInv.2
+            | some sc =>
+                obtain ⟨c, _l⟩ := sc
+                simp only [hσ] at hmem
+                cases hDes : deserialize cs codec rc.keystore ld c k (rc.versions k) with
+                | none =>
+                    simp only [hDes] at hmem
+                    rw [mem_dist_pure] at hmem
+                    subst hmem
+                    exact hInv.2
+                | some vl =>
+                    obtain ⟨v, l'⟩ := vl
+                    simp only [hDes] at hmem
+                    by_cases hl : labelLeDec l' ld = true
+                    · simp only [hl, if_true] at hmem
+                      rw [mem_dist_pure] at hmem
+                      subst hmem
+                      exact hInv.2
+                    · have hl' : labelLeDec l' ld = false := by
+                        cases h : labelLeDec l' ld with
+                        | true => exact absurd h hl
+                        | false => rfl
+                      simp only [hl', if_false] at hmem
+                      rw [mem_dist_pure] at hmem
+                      subst hmem
+                      exact hInv.2
+          · have hEq : realStepFn cs codec ell rc = Dist.pure rc := by
+              simp only [realStepFn, hFind, hA, if_true, if_false]
+            rw [hEq, mem_dist_pure] at hmem
+            subst hmem
+            exact hInv.2
+        · -- Pure case: `r` is neither a store nor a fetch redex.
+          have hEq : realStepFn cs codec ell rc =
+              match pureStep ell rc.cfg r with
+              | some (c', .skip) =>
+                  Dist.pure { rc with cfg := ⟨c'.lcur, c'.lclr, plug E c'.term⟩ }
+              | _ => Dist.pure rc := by
+            unfold realStepFn
+            rw [hFind]
+            cases r with
+            | store t1 t2 =>
+                cases t1 with
+                | val k =>
+                    cases t2 with
+                    | val v =>
+                        cases v with
+                        | labeled v l1 => exact (hStore ⟨k, v, l1, rfl⟩).elim
+                        | _ => rfl
+                    | _ => rfl
+                | _ => rfl
+            | fetch t1 t2 =>
+                cases t1 with
+                | val k =>
+                    cases t2 with
+                    | val v =>
+                        cases v with
+                        | labeled vd ld => exact (hFetch ⟨k, vd, ld, rfl⟩).elim
+                        | _ => rfl
+                    | _ => rfl
+                | _ => rfl
+            | _ => rfl
+          rw [hEq] at hmem
+          obtain ⟨po, hP⟩ : ∃ po, pureStep ell rc.cfg r = po := ⟨_, rfl⟩
+          cases po with
+          | none =>
+              rw [hP] at hmem
+              change rc' ∈ (Dist.pure rc).map Prod.fst at hmem
+              rw [mem_dist_pure] at hmem
+              subst hmem
+              exact hInv.2
+          | some pe =>
+              obtain ⟨c', α⟩ := pe
+              cases α with
+              | skip =>
+                  rw [hP] at hmem
+                  change rc' ∈
+                    (Dist.pure { rc with cfg := ⟨c'.lcur, c'.lclr, plug E c'.term⟩ }).map
+                      Prod.fst at hmem
+                  rw [mem_dist_pure] at hmem
+                  subst hmem
+                  exact hInv.2
+              | _ =>
+                  rw [hP] at hmem
+                  change rc' ∈ (Dist.pure rc).map Prod.fst at hmem
+                  rw [mem_dist_pure] at hmem
+                  subst hmem
+                  exact hInv.2
+
+/-- Running real steps until low again preserves the real-layer
+    invariant (induction on fuel; the low test either stops
+    immediately or takes one real step and recurses). -/
+theorem realInv_runUntilLow {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature) (ell : Label)
+    (P0 : Keystore PubKey PrivKey) :
+    ∀ (fuel : Nat) (rc rc' : RealCfg Msg PubKey PrivKey),
+    RealInv P0 rc → rc' ∈ (runUntilLow cs codec ell fuel rc).map Prod.fst →
+    RealInv P0 rc' := by
+  intro fuel
+  induction fuel with
+  | zero =>
+      intro rc rc' hInv hmem
+      have hEq : runUntilLow cs codec ell 0 rc = Dist.pure rc := rfl
+      rw [hEq, mem_dist_pure] at hmem
+      subst hmem
+      exact hInv
+  | succ fuel ih =>
+      intro rc rc' hInv hmem
+      by_cases hl : labelLeDec rc.cfg.lcur ell = true
+      · have hEq : runUntilLow cs codec ell (fuel + 1) rc = Dist.pure rc := by
+          simp only [runUntilLow, hl, if_true]
+        rw [hEq, mem_dist_pure] at hmem
+        subst hmem
+        exact hInv
+      · have hEq : runUntilLow cs codec ell (fuel + 1) rc =
+            Dist.bind (realStepFn cs codec ell rc)
+              (runUntilLow cs codec ell fuel) := by
+          simp only [runUntilLow, hl, if_true, if_false]
+        rw [hEq, mem_bind_map_fst] at hmem
+        obtain ⟨rc'', hmem'', hmem'⟩ := hmem
+        exact ih rc'' rc' (realInv_realStepFn cs codec ell P0 rc rc'' hInv hmem'') hmem'
+
+/-- A strategy is *valid* (for the real-layer invariant) if it
+    preserves the history property: every history it produces, from
+    inputs whose histories all satisfy the property, satisfies the
+    property too. The paper's adversary interactions are likewise
+    validity-constrained (`advValid`, §3.2); here the constraint is
+    stated directly on the strategy, since `S` is an arbitrary
+    function on distributions. Without it, `lowStepFn` would not
+    preserve `RealInv` — `S` could append a `putBits` with an
+    arbitrary label. -/
+def StrategyValid {Msg PubKey PrivKey : Type} (P0 : Keystore PubKey PrivKey)
+    (S : Dist (List (RealInt Msg)) → Dist (List (RealInt Msg))) : Prop :=
+  ∀ d : Dist (List (RealInt Msg)),
+    (∀ R ∈ d.map Prod.fst, ∀ c l k,
+      RealInt.putBits c l k ∈ R → imp (maxFormula P0) l.I) →
+    ∀ R' ∈ (S d).map Prod.fst, ∀ c l k,
+      RealInt.putBits c l k ∈ R' → imp (maxFormula P0) l.I
+
+/-- One low step preserves the real-layer invariant, for a valid
+    strategy: the strategy's output keeps the history property, the
+    real step preserves it, and the run-until-low preserves it. -/
+theorem realInv_lowStepFn {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature) (ell : Label)
+    (P0 : Keystore PubKey PrivKey)
+    (S : Dist (List (RealInt Msg)) → Dist (List (RealInt Msg)))
+    (hS : StrategyValid P0 S) (fuel : Nat)
+    (rc rc' : RealCfg Msg PubKey PrivKey) :
+    RealInv P0 rc → rc' ∈ (lowStepFn cs codec ell S fuel rc).map Prod.fst →
+    RealInv P0 rc' := by
+  intro hInv hmem
+  have hInvS : RealInv P0 { rc with inters := S rc.inters } :=
+    ⟨hInv.1, hS rc.inters hInv.2⟩
+  have hEq : lowStepFn cs codec ell S fuel rc =
+      Dist.bind (realStepFn cs codec ell { rc with inters := S rc.inters })
+        (runUntilLow cs codec ell fuel) := rfl
+  rw [hEq, mem_bind_map_fst] at hmem
+  obtain ⟨rc'', hmem'', hmem'⟩ := hmem
+  exact realInv_runUntilLow cs codec ell P0 fuel rc'' rc'
+    (realInv_realStepFn cs codec ell P0 _ rc'' hInvS hmem'') hmem'
+
+/-- `j` low steps preserve the real-layer invariant, for a valid
+    strategy (induction on `j`). -/
+theorem realInv_stepPGo {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature) (ell : Label)
+    (P0 : Keystore PubKey PrivKey)
+    (S : Dist (List (RealInt Msg)) → Dist (List (RealInt Msg)))
+    (hS : StrategyValid P0 S) (fuel : Nat) :
+    ∀ (j : Nat) (d : Dist (RealCfg Msg PubKey PrivKey)),
+    (∀ rc ∈ d.map Prod.fst, RealInv P0 rc) →
+    ∀ rc' ∈ (stepPGo cs codec ell S fuel j d).map Prod.fst,
+    RealInv P0 rc' := by
+  intro j
+  induction j with
+  | zero =>
+      intro d hInv rc' hmem
+      exact hInv rc' hmem
+  | succ j ih =>
+      intro d hInv rc' hmem
+      have hEq : stepPGo cs codec ell S fuel (j + 1) d =
+          stepPGo cs codec ell S fuel j
+            (Dist.bind d (lowStepFn cs codec ell S fuel)) := rfl
+      rw [hEq] at hmem
+      refine ih _ ?_ _ hmem
+      intro rc'' hmem''
+      rw [mem_bind_map_fst] at hmem''
+      obtain ⟨rc, hrc, hmem2⟩ := hmem''
+      exact realInv_lowStepFn cs codec ell P0 S hS fuel rc rc'' (hInv rc hrc) hmem2
+
+/-- `step^ℓ_P` preserves the real-layer invariant: every interaction
+    history in every interaction distribution the game can observe,
+    after `j` low steps from an invariant-satisfying start, only
+    carries `putBits` labels whose integrity is implied by `max(P0)`
+    — for a valid strategy. The start configuration is `stepP`'s
+    `init` (`⟨lcur0, Clr(P) | t⟩`, empty history, versions at 0), and
+    the invariant there is a hypothesis: in the CTA game
+    `lcur0 = Start(P)`, and `LIOInv` at the start is what the
+    corrected Lemma B.9 / `start_le_clearance` side condition is
+    about (see `Clio.lean`). -/
+theorem realInv_stepP {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature) (ell : Label)
+    (P0 : Keystore PubKey PrivKey)
+    (S : Dist (List (RealInt Msg)) → Dist (List (RealInt Msg)))
+    (hS : StrategyValid P0 S)
+    (lcur0 : Label) (t : Term) (j : Nat)
+    (hInv : @RealInv Msg PubKey PrivKey P0
+      { cfg := ⟨lcur0, clearanceLabel P0, t⟩,
+        inters := Dist.pure [],
+        versions := fun _ => 0,
+        keystore := P0 }) :
+    ∀ d ∈ (stepP cs codec P0 ell lcur0 t S j).map Prod.fst,
+    ∀ R ∈ d.map Prod.fst, ∀ c l k,
+      RealInt.putBits c l k ∈ R → imp (maxFormula P0) l.I := by
+  intro d hd R hR c l k hmem
+  have hEq : stepP cs codec P0 ell lcur0 t S j =
+      distMap (fun rc => rc.inters)
+        (stepPGo cs codec ell S 1024 j (Dist.pure
+          { cfg := ⟨lcur0, clearanceLabel P0, t⟩,
+            inters := Dist.pure [],
+            versions := fun _ => 0,
+            keystore := P0 })) := rfl
+  rw [hEq, mem_distMap] at hd
+  obtain ⟨rc', hrc', rfl⟩ := hd
+  have hInv' := realInv_stepPGo cs codec ell P0 S hS 1024 j (Dist.pure
+      { cfg := ⟨lcur0, clearanceLabel P0, t⟩,
+        inters := Dist.pure [],
+        versions := fun _ => 0,
+        keystore := P0 })
+    (fun rc hrc => by rw [mem_dist_pure] at hrc; subst hrc; exact hInv)
+    rc' hrc'
+  exact hInv'.2 R hR c l k hmem
