@@ -11,7 +11,7 @@ A Lean 4 formalisation of Lucas Waye's PhD dissertation
 | Chapter | Status | Directory |
 |---|---|---|
 | Whip: Higher-Order Contracts for Modern Services | Formalised — Correct Blame, lift/lower preservation, Thm A.5 | [`whip/`](whip/) |
-| Restricted privileges for DC-labels | Not yet formalised | — |
+| Restricted privileges for DC-labels | Formalised (pilot) — DC-label lattice, Thms 1–2 (robust declassification/endorsement checks), Cors. 1–2 | [`restricted-privileges/`](restricted-privileges/) |
 | Clio: a cryptographic store | Not yet formalised | — |
 
 Each chapter is a self-contained Lean project in its own subdirectory
