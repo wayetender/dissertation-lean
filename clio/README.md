@@ -534,12 +534,13 @@ hypothesis of the reduction, not a theorem about `realStepFn`.
 The restatement itself is now done (§15, 2026-11-30 — see below);
 what remains under this heading is the hybrid argument (Step 1 —
 the ≍ relation and the hybrid distributions are now defined in
-§17, 2026-11-30, with the adjacent-gap and telescoping facts stated,
-not proved) and the step-metafunction indistinguishability
-(Step 3); (c) a ppt adversary model, so the quantifier
-matches the paper's — without it, any repaired implication is
-vacuous for real schemes. Only once all three are in place can
-the game-hopping argument itself be built.
+§17, 2026-11-30; the telescoping fact is now proved in the
+`q ≥ 1` form in §18, 2026-11-30, and the adjacent-gap fact is
+still stated, not proved) and the step-metafunction
+indistinguishability (Step 3); (c) a ppt adversary model, so the
+quantifier matches the paper's — without it, any repaired
+implication is vacuous for real schemes. Only once all three are
+in place can the game-hopping argument itself be built.
 
 **Update 2026-11-30: the main theorem restated for `lioModel`
 (§15 of `CTAGame.lean`).** The target is now precise. `ctaBound_lio`
@@ -618,18 +619,45 @@ small lemma along the way: every trace in the support of either
 CTA trace distribution has at most `hybridCount` hybrid positions
 (`hybridPositions_le_hybridCount`, axioms `[propext, Quot.sound]`).
 
-Still open after §16: the hybrid argument itself (Step 1) —
+Still open after §16: the adjacent-hybrid gap bound (Step 1) —
 §17 (2026-11-30) defines the ≍ relation (`hybridAdjacent`) and the
 hybrid distributions `H_i` (`hybridTraceDist`, with `H_0` the `v0`
 trace distribution by definition), and states the two facts the
-argument needs — the adjacent-hybrid gap bound
-(`hybridGap_le_cpa`: gap ≤ Adv_CPA(B_i(A))) and the telescoping
-bound (`hybridTelescope`: CTA advantage ≤ Σ_i gap_i, in the exact
-form that plugs into `ctaBound_lio`'s CPA sum) — but both are
-stated, not proved. One granularity note: a trace entry carries a
-whole layered ciphertext, so switching hybrid position `i` switches
-the whole put containing it; the hybrid is constant on each put's
-layer range and the effective steps are the put boundaries.
+argument needs. One of them is now proved: the telescoping bound
+(`hybridTelescope_pos`, §18, 2026-11-30, axioms
+`[propext, Quot.sound]`) says the CTA advantage is at most the sum
+of the adjacent-hybrid gaps, in the exact form that plugs into
+`ctaBound_lio`'s CPA sum — but only for `q = hybridCount ≥ 1`,
+and under two weight hypotheses (the `v0` step distribution has
+total weight `≈ 1`, and each of its outcomes — a trace
+distribution — has total weight `≈ 1`). The proof is the
+endpoint identity (`hybridGuessDist_last_prob`: at index `q` the
+hybrid guess distribution is the `v1` experiment's, because every
+hybrid position is out of range there — `nthHybridPosition_none_of_le`,
+`hybridTrace_of_none`, `hybridStepDist_prob`, `hybridGuess_inner_prob`)
+plus the triangle-inequality chain over the gaps
+(`Frac.absDiff_chain_le_sum`). The `q = 0` case is NOT covered:
+at `i = 0` the hybrid is *defined* to be the `v0` distribution,
+so the telescope would need the two experiments to agree when
+there are no secret puts — that is the probabilistic part of
+Lemma B.6, still open. The weight hypotheses are the formal
+counterpart of the paper's standing assumption that the games are
+over genuine distributions: `Dist` does not enforce total weight 1,
+and discharging them needs weight-preservation hypotheses on the
+cryptosystem's algorithms and on the strategy `S`, which the
+framework does not currently state. The other fact, the
+adjacent-hybrid gap bound (`hybridGap_le_cpa`: gap ≤ Adv_CPA(B_i(A))),
+is still stated, not proved: it needs Step 2 (run alignment — the
+two runs store the same sequence of keys and labels, so the
+wrapper's splice targets the same position in both runs), the codec
+length property (the wrapper's two messages must have equal length
+for `CPA_secure` to apply), and the granularity identification (the
+wrapper at a position distinguishes `H_i` from the next *put
+boundary*, not in general from `H_{i+1}`). One granularity note:
+a trace entry carries a whole layered ciphertext, so switching
+hybrid position `i` switches the whole put containing it; the
+hybrid is constant on each put's layer range and the effective
+steps are the put boundaries.
 Also still open: step-metafunction indistinguishability (Step 3) —
 including relating forgery probability in the wrapper's simulation
 (where `p` has no private key, so fewer confidentiality layers

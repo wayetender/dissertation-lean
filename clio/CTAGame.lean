@@ -9206,3 +9206,622 @@ def hybridTelescope {Msg Signature PubKey PrivKey : Type}
     ctaAdvantage (lioModel cs codec) P0 A ps j n ≤
       Frac.sum ((List.range (hybridCount cs codec A P0 ps j n)).map
         fun i => hybridGap cs codec A P0 ps j n i)
+
+/-! #### §18 — Step 1, part 2: the hybrid argument
+
+    (2026-11-30. The proofs of the two facts stated in §17.4.
+
+    Status, stated plainly. Fact (b) (`hybridTelescope`) is proved
+    here in the form `hybridTelescope_pos`: for `q = hybridCount ≥ 1`,
+    under the two weight hypotheses below, the CTA advantage is at most
+    the sum of the adjacent-hybrid gaps. Two weakenings from the stated
+    `hybridTelescope` def, both documented, neither silent:
+
+    * `q ≥ 1`: the endpoint identification `H_q =` the `v1`
+      distribution goes through the out-of-range fallback of
+      `hybridTrace` plus marginalisation (total weight 1), which needs
+      `q ≥ 1` — at `i = 0` the hybrid is *defined* to be the `v0`
+      distribution, so the `q = 0` case would need the two experiments
+      to agree when there are no secret puts. That is the probabilistic
+      part of Lemma B.6 (distributions over low steps), still open —
+      and without the validity hypothesis the unconditioned statement
+      is false in general: an invalid choice with low-labelled
+      differing values stored at a readable label is distinguishable
+      (the adversary knows the low keys) while contributing no hybrid
+      positions. So the `q = 0` case needs validity *and* the
+      probabilistic B.6; it is not proved here.
+    * The weight hypotheses (`hWout`, `hWin` in `hybridTelescope_pos`):
+      the framework's `Dist` does not enforce that a distribution has
+      total weight 1 — an arbitrary adversary/strategy may return any
+      list of weighted outcomes — and marginalising a distribution
+      (the `D0` run in the endpoint argument) genuinely needs total
+      weight 1. The paper's games are over genuine distributions, so
+      these hypotheses are the formal counterpart of that standing
+      assumption; discharging them needs weight-preservation hypotheses
+      on the cryptosystem's algorithms and on the strategy `S`, which
+      the framework does not currently state.
+
+    Fact (a) (`hybridGap_le_cpa`) is NOT proved here. Its precise
+    obstruction is recorded at the end of this section: the proof
+    needs Step 2 (run alignment — the two runs store the same sequence
+    of keys and labels, so the wrapper's splice targets the same
+    position in both runs), the codec length property (the wrapper's
+    two messages must have equal length for `CPA_secure` to apply),
+    and the granularity identification (the wrapper at position `i`
+    distinguishes `H_i` from the next *put boundary*, not in general
+    from `H_{i+1}`; the within-put gaps are 0, but the distributional
+    identification is part of the argument). None of those is proved
+    in this file yet. The `hybridGap_le_cpa` def in §17.4 stays as the
+    record of the statement.)
+
+    Plumbing proved here, all with `#print axioms` checked:
+    `Frac` multiplication commutes/associates (as `=`), addition is
+    monotone, `≈` gives `≤` both ways, `absDiff` is congruent under
+    `≈`, the finite triangle inequality (`absDiff_chain_le_sum`),
+    `Dist.bind` is associative with `pure` as a right unit, and the
+    probability of a bind with a constant continuation marginalises
+    (`prob_bind_const`). -/
+
+/-- `List.map` respects pointwise equality on the list's elements
+    (core Lean 4.10 has no `List.map_congr`). -/
+theorem list_map_congr {α β : Type} {l : List α} {f g : α → β}
+    (h : ∀ a ∈ l, f a = g a) : l.map f = l.map g := by
+  induction l with
+  | nil => rfl
+  | cons a rest ih =>
+      show f a :: rest.map f = g a :: rest.map g
+      rw [h a (List.mem_cons_self _ _),
+        ih (fun a' ha' => h a' (List.mem_cons_of_mem _ ha'))]
+
+/-- `List.bind` respects pointwise equality on the list's elements
+    (core Lean 4.10 has no `List.bind_congr`). -/
+theorem list_bind_congr {α β : Type} {l : List α} {f g : α → List β}
+    (h : ∀ a ∈ l, f a = g a) : l.bind f = l.bind g := by
+  induction l with
+  | nil => rfl
+  | cons a rest ih =>
+      show f a ++ rest.bind f = g a ++ rest.bind g
+      rw [h a (List.mem_cons_self _ _),
+        ih (fun a' ha' => h a' (List.mem_cons_of_mem _ ha'))]
+
+/-- `List.range (n + 1) = List.range n ++ [n]` (core Lean 4.10 has no
+    `List.range_succ`). -/
+theorem list_range_succ (n : Nat) : List.range (n + 1) = List.range n ++ [n] := by
+  have h : ∀ (n : Nat) (s : List Nat) (a : Nat),
+      List.range.loop n (s ++ [a]) = List.range.loop n s ++ [a] := by
+    intro n s a
+    induction n generalizing s with
+    | zero => rfl
+    | succ k ih => exact ih (k :: s)
+  show List.range.loop (n + 1) [] = List.range.loop n [] ++ [n]
+  have h1 : List.range.loop (n + 1) [] = List.range.loop n [n] := rfl
+  rw [h1, ← h n [] n]
+  rfl
+
+/-- Multiplication of fractions commutes (as an equality). -/
+theorem Frac.mul_comm (a b : Frac) : Frac.mul a b = Frac.mul b a := by
+  apply Frac.eq_of_num_den <;> simp [Frac.mul, Nat.mul_comm]
+
+/-- Multiplication of fractions is associative (as an equality). -/
+theorem Frac.mul_assoc (a b c : Frac) :
+    Frac.mul (Frac.mul a b) c = Frac.mul a (Frac.mul b c) := by
+  apply Frac.eq_of_num_den <;> simp [Frac.mul, Nat.mul_assoc]
+
+/-- Addition of fractions is monotone in both arguments
+    (cross-multiplication). -/
+theorem Frac.add_le_add {a b c d : Frac} (hab : a ≤ b) (hcd : c ≤ d) :
+    Frac.add a c ≤ Frac.add b d := by
+  show (a.num * c.den + c.num * a.den) * (b.den * d.den) ≤
+    (b.num * d.den + d.num * b.den) * (a.den * c.den)
+  have h1 : (a.num * c.den) * (b.den * d.den) ≤
+      (b.num * d.den) * (a.den * c.den) := by
+    have h : a.num * b.den ≤ b.num * a.den := hab
+    calc (a.num * c.den) * (b.den * d.den)
+        = (a.num * b.den) * (c.den * d.den) := by ac_rfl
+      _ ≤ (b.num * a.den) * (c.den * d.den) := Nat.mul_le_mul_right _ h
+      _ = (b.num * d.den) * (a.den * c.den) := by ac_rfl
+  have h2 : (c.num * a.den) * (b.den * d.den) ≤
+      (d.num * b.den) * (a.den * c.den) := by
+    have h : c.num * d.den ≤ d.num * c.den := hcd
+    calc (c.num * a.den) * (b.den * d.den)
+        = (c.num * d.den) * (a.den * b.den) := by ac_rfl
+      _ ≤ (d.num * c.den) * (a.den * b.den) := Nat.mul_le_mul_right _ h
+      _ = (d.num * b.den) * (a.den * c.den) := by ac_rfl
+  calc (a.num * c.den + c.num * a.den) * (b.den * d.den)
+      = (a.num * c.den) * (b.den * d.den) +
+          (c.num * a.den) * (b.den * d.den) := Nat.add_mul _ _ _
+    _ ≤ (b.num * d.den) * (a.den * c.den) +
+          (d.num * b.den) * (a.den * c.den) := Nat.add_le_add h1 h2
+    _ = (b.num * d.den + d.num * b.den) * (a.den * c.den) :=
+        (Nat.add_mul _ _ _).symm
+
+/-- `≤` follows from `≈` (cross-multiplication equality gives the
+    inequality). -/
+theorem Frac.le_of_equiv {a b : Frac} (h : a ≈ b) : a ≤ b := Nat.le_of_eq h
+
+/-- `≈` follows from `≤` both ways (cross-multiplication). -/
+theorem Frac.equiv_of_le_le {a b : Frac} (h1 : a ≤ b) (h2 : b ≤ a) :
+    a ≈ b := Nat.le_antisymm h1 h2
+
+/-- The absolute difference of a fraction from itself is `≈ 0`. -/
+theorem Frac.absDiff_self_equiv_zero (a : Frac) :
+    Frac.absDiff a a ≈ Frac.zero := by
+  have hnum : (Frac.absDiff a a).num = 0 := by
+    rw [Frac.absDiff_num, Nat.sub_self, Nat.add_zero]
+  show (Frac.absDiff a a).num * Frac.zero.den =
+    Frac.zero.num * (Frac.absDiff a a).den
+  rw [hnum]
+  simp [Frac.zero]
+
+/-- The absolute difference of a fraction from itself is `≤ 0`. -/
+theorem Frac.absDiff_self_le_zero (a : Frac) :
+    Frac.absDiff a a ≤ Frac.zero :=
+  Frac.le_of_equiv (Frac.absDiff_self_equiv_zero a)
+
+/-- `absDiff` is congruent in its second argument under `≈` (via the
+    triangle inequality and the fact that the absolute difference of
+    `≈`-equal fractions is `≈ 0`). -/
+theorem Frac.absDiff_congr_right {a b b' : Frac} (h : b ≈ b') :
+    Frac.absDiff a b ≈ Frac.absDiff a b' := by
+  have hbb : Frac.absDiff b' b ≈ Frac.zero := by
+    have hnum : (Frac.absDiff b' b).num = 0 := by
+      rw [Frac.absDiff_num,
+        Nat.sub_eq_zero_of_le (Nat.le_of_eq h.symm),
+        Nat.sub_eq_zero_of_le (Nat.le_of_eq h), Nat.add_zero]
+    show (Frac.absDiff b' b).num * Frac.zero.den =
+      Frac.zero.num * (Frac.absDiff b' b).den
+    rw [hnum]
+    simp [Frac.zero]
+  have hbb' : Frac.absDiff b b' ≈ Frac.zero := by
+    rw [Frac.absDiff_comm]
+    exact hbb
+  apply Frac.equiv_of_le_le
+  · exact Frac.le_trans (Frac.absDiff_triangle a b' b)
+      (Frac.le_trans (Frac.add_le_add (Frac.le_refl _) (Frac.le_of_equiv hbb))
+        (by rw [Frac.add_zero]; exact Frac.le_refl _))
+  · exact Frac.le_trans (Frac.absDiff_triangle a b b')
+      (Frac.le_trans (Frac.add_le_add (Frac.le_refl _) (Frac.le_of_equiv hbb'))
+        (by rw [Frac.add_zero]; exact Frac.le_refl _))
+
+/-- The finite triangle inequality (telescoping): the absolute
+    difference across a chain is at most the sum of the adjacent
+    gaps. -/
+theorem Frac.absDiff_chain_le_sum (p : Nat → Frac) (q : Nat) :
+    Frac.absDiff (p 0) (p q) ≤
+      Frac.sum ((List.range q).map fun i => Frac.absDiff (p i) (p (i + 1))) := by
+  induction q with
+  | zero =>
+      simp only [List.range_zero, List.map_nil, Frac.sum_nil]
+      exact Frac.absDiff_self_le_zero _
+  | succ q ih =>
+      have h1 : Frac.absDiff (p 0) (p (q + 1)) ≤
+          Frac.add (Frac.absDiff (p 0) (p q))
+            (Frac.absDiff (p q) (p (q + 1))) :=
+        Frac.absDiff_triangle _ _ _
+      have h2 : Frac.add (Frac.absDiff (p 0) (p q))
+            (Frac.absDiff (p q) (p (q + 1))) ≤
+          Frac.add (Frac.sum ((List.range q).map
+              fun i => Frac.absDiff (p i) (p (i + 1))))
+            (Frac.absDiff (p q) (p (q + 1))) :=
+        Frac.add_le_add ih (Frac.le_refl _)
+      have h3 : Frac.add (Frac.sum ((List.range q).map
+              fun i => Frac.absDiff (p i) (p (i + 1))))
+            (Frac.absDiff (p q) (p (q + 1))) =
+          Frac.sum ((List.range (q + 1)).map
+            fun i => Frac.absDiff (p i) (p (i + 1))) := by
+        simp only [list_range_succ, List.map_append, Frac.sum_append,
+          List.map_cons, List.map_nil, Frac.sum_cons, Frac.sum_nil,
+          Frac.add_zero]
+      rw [← h3]
+      exact Frac.le_trans h1 h2
+
+/-- Sums respect `≈` pointwise. -/
+theorem Frac.sum_congr {α : Type} {l : List α} {f g : α → Frac}
+    (h : ∀ a ∈ l, f a ≈ g a) : Frac.sum (l.map f) ≈ Frac.sum (l.map g) := by
+  induction l with
+  | nil => exact Frac.equiv_refl _
+  | cons x xs ih =>
+      show Frac.add (f x) (Frac.sum (xs.map f)) ≈
+        Frac.add (g x) (Frac.sum (xs.map g))
+      exact Frac.add_congr (h x (List.mem_cons_self _ _))
+        (ih (fun y hy => h y (List.mem_cons_of_mem _ hy)))
+
+/-- `Dist.bind` is associative (as an equality of distributions). -/
+theorem Dist.bind_assoc {α β γ : Type} (d : Dist α) (f : α → Dist β)
+    (g : β → Dist γ) :
+    Dist.bind (Dist.bind d f) g = Dist.bind d (fun a => Dist.bind (f a) g) := by
+  simp only [Dist.bind]
+  rw [List.bind_assoc]
+  apply list_bind_congr
+  intro (a, w) _
+  simp only [List.bind_map, List.map_bind, List.map_map, Function.comp_def,
+    Frac.mul_assoc]
+
+/-- `Dist.pure` is a right unit for `Dist.bind` (as an equality). -/
+theorem Dist.bind_pure_right {α : Type} (d : Dist α) :
+    Dist.bind d Dist.pure = d := by
+  induction d with
+  | nil => rfl
+  | cons p rest ih =>
+      obtain ⟨a, w⟩ := p
+      show (Dist.pure a).map (fun (b, w') => (b, Frac.mul w w')) ++
+        Dist.bind rest Dist.pure = (a, w) :: rest
+      simp [Dist.pure, Frac.mul_one, ih]
+
+/-- `Dist.bind` respects pointwise equality of the continuation on the
+    distribution's support. -/
+theorem Dist.bind_congr {α β : Type} {d : Dist α} {f g : α → Dist β}
+    (h : ∀ a ∈ d.map Prod.fst, f a = g a) :
+    Dist.bind d f = Dist.bind d g := by
+  induction d with
+  | nil => rfl
+  | cons p rest ih =>
+      obtain ⟨a, w⟩ := p
+      show (f a).map (fun (b, w') => (b, Frac.mul w w')) ++ Dist.bind rest f =
+        (g a).map (fun (b, w') => (b, Frac.mul w w')) ++ Dist.bind rest g
+      rw [h a (List.mem_cons_self _ _),
+        ih (fun a' ha' => h a' (List.mem_cons_of_mem _ ha'))]
+
+/-- Probability of a bind respects `≈` of the continuation's
+    probabilities, pointwise on the support. -/
+theorem Dist.prob_bind_congr {α β : Type} {d : Dist α} {f g : α → Dist β}
+    {p : β → Bool}
+    (h : ∀ a ∈ d.map Prod.fst, Dist.prob (f a) p ≈ Dist.prob (g a) p) :
+    Dist.prob (Dist.bind d f) p ≈ Dist.prob (Dist.bind d g) p := by
+  exact Frac.equiv_trans (Dist.prob_bind d f p)
+    (Frac.equiv_trans
+      (Frac.sum_congr (fun (a, w) ha =>
+        Frac.mul_congr (Frac.equiv_refl _) (h a (List.mem_map_of_mem Prod.fst ha))))
+      (Frac.equiv_symm (Dist.prob_bind d g p)))
+
+/-- The weighted sum with a constant second factor is the constant
+    times the total weight. -/
+theorem Dist.sum_mul_prob_const {α : Type} (d : Dist α) (X : Frac) :
+    Frac.sum (d.map fun (_, w) => Frac.mul w X) ≈
+      Frac.mul X (Dist.totalWeight d) := by
+  calc Frac.sum (d.map fun (_, w) => Frac.mul w X)
+      = Frac.sum ((d.map Prod.snd).map (Frac.mul X)) := by
+        congr 1
+        rw [List.map_map]
+        apply list_map_congr
+        intro (a, w) _
+        exact Frac.mul_comm _ _
+    _ ≈ Frac.mul X (Frac.sum (d.map Prod.snd)) :=
+        Frac.sum_map_mul _ _
+    _ = Frac.mul X (Dist.totalWeight d) := by rw [Dist.totalWeight_eq_sum]
+
+/-- Probability of a bind with a constant continuation: marginalising
+    out a total-weight-1 distribution. -/
+theorem Dist.prob_bind_const {α β : Type} {d : Dist α} {E : Dist β}
+    {p : β → Bool} (hd : Dist.totalWeight d ≈ Frac.one) :
+    Dist.prob (Dist.bind d fun _ => E) p ≈ Dist.prob E p := by
+  exact Frac.equiv_trans (Dist.prob_bind d _ p)
+    (Frac.equiv_trans (Dist.sum_mul_prob_const d (Dist.prob E p))
+      (Frac.equiv_trans (Frac.mul_congr (Frac.equiv_refl _) hd)
+        (Frac.equiv_of_eq (Frac.mul_one _))))
+
+/-! ##### §18.3 — The `nthHybridPosition` none-lemmas -/
+
+/-- The `i`-th hybrid position does not exist when `i` is at least
+    the total number of layers over all secret puts. -/
+theorem nthHybridPositionGo_none {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (P : Keystore PubKey PrivKey)
+    (puts : List (Label × Val × Msg)) :
+    ∀ {i : Nat},
+      puts.foldr (fun (l, _, _) acc => (catKeys P l.C).length + acc) 0 ≤ i →
+      nthHybridPositionGo cs P puts i = none := by
+  induction puts with
+  | nil => intro i _; rfl
+  | cons p rest ih =>
+      obtain ⟨l, k, c⟩ := p
+      intro i h
+      have h2 : (catKeys P l.C).length +
+          rest.foldr (fun (l, _, _) acc => (catKeys P l.C).length + acc) 0 ≤ i := h
+      show (if i < (catKeys P l.C).length then some (0, i + 1, l, k, c)
+        else match nthHybridPositionGo cs P rest (i - (catKeys P l.C).length) with
+          | none => none
+          | some (p, layer, l', k', c') => some (p + 1, layer, l', k', c')) = none
+      rw [if_neg (by omega : ¬ i < (catKeys P l.C).length), ih (by omega)]
+
+/-- The total number of layers over the secret puts of a trace is at
+    most the number of hybrid positions of the trace (layers per put
+    are counted with multiplicity `1` per clause, and each put
+    contributes its clause count). -/
+theorem layers_le_hybridPositions {Msg : Type} (ell : Label)
+    (R : List (RealInt Msg)) (P : Keystore PubKey PrivKey) :
+    (secretPuts ell R).foldr (fun (l, _, _) acc => (catKeys P l.C).length + acc) 0 ≤
+      hybridPositions ell R := by
+  induction R with
+  | nil => simp [secretPuts, hybridPositions]
+  | cons i rest ih =>
+      cases i with
+      | skip => exact ih
+      | putBits c l k =>
+          by_cases hdec : impDec l.C ell.C = true
+          · have e1 : secretPuts ell (RealInt.putBits c l k :: rest) =
+                secretPuts ell rest := by
+              simp only [secretPuts, List.filterMap_cons, hdec, if_true]
+            have e2 : hybridPositions ell (RealInt.putBits c l k :: rest) =
+                hybridPositions ell rest := by
+              simp only [hybridPositions, List.foldr, hdec, if_true]
+            rw [e1, e2]
+            exact ih
+          · have hdec' : impDec l.C ell.C = false := by
+              cases h : impDec l.C ell.C with
+              | true => exact absurd h hdec
+              | false => rfl
+            have e1 : secretPuts ell (RealInt.putBits c l k :: rest) =
+                (l, k, c) :: secretPuts ell rest := by
+              simp only [secretPuts, List.filterMap_cons, hdec', if_false]
+            have e2 : hybridPositions ell (RealInt.putBits c l k :: rest) =
+                hybridPositions ell rest + l.C.length := by
+              simp only [hybridPositions, List.foldr, hdec', if_false]
+            rw [e1, e2]
+            show (catKeys P l.C).length +
+                (secretPuts ell rest).foldr
+                  (fun (l, _, _) acc => (catKeys P l.C).length + acc) 0 ≤
+              hybridPositions ell rest + l.C.length
+            exact Nat.le_trans (Nat.add_le_add (List.length_filterMap_le _ _) ih)
+              (by omega)
+
+/-- For a trace in the support of a CTA trace distribution, every
+    hybrid index at or beyond `hybridCount` is out of range. -/
+theorem nthHybridPosition_none_of_le {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature)
+    (A : CTAAdversary (lioModel cs codec)) (P0 : Keystore PubKey PrivKey)
+    (ps : List String) (j n : Nat) (b : Bool)
+    (Rd : Dist (List (RealInt Msg)))
+    (hRd : Rd ∈ (ctaTraceDist (lioModel cs codec) P0 A ps j n b).map Prod.fst)
+    (R : List (RealInt Msg)) (hR : R ∈ Rd.map Prod.fst)
+    (P : Keystore PubKey PrivKey)
+    {i : Nat} (h : hybridCount cs codec A P0 ps j n ≤ i) :
+    nthHybridPosition cs P ((lioModel cs codec).authorityOf P0) R i = none := by
+  show nthHybridPositionGo cs P
+      (secretPuts ((lioModel cs codec).authorityOf P0) R) i = none
+  apply nthHybridPositionGo_none
+  exact Nat.le_trans (layers_le_hybridPositions _ _ _)
+    (Nat.le_trans
+      (hybridPositions_le_hybridCount cs codec A P0 ps j n b Rd hRd R hR) h)
+
+/-- Out of range, the hybrid trace is the `v1`-run's trace. -/
+theorem hybridTrace_of_none {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (P : Keystore PubKey PrivKey) (ell : Label)
+    (R0 R1 : List (RealInt Msg)) {i : Nat}
+    (h : nthHybridPosition cs P ell R0 i = none) :
+    hybridTrace cs P ell R0 R1 i = R1 := by
+  show (match nthHybridPosition cs P ell R0 i with
+    | none => R1
+    | some (p, _, _, _, _) => hybridTraceGo ell R0 (secretPuts ell R1) 0 p []) = R1
+  rw [h]
+
+/-! ##### §18.4 — The endpoint: the last hybrid is the `v1` experiment -/
+
+/-- Marginalising the `v0` side of a hybrid step: when the `i`-th
+    hybrid position does not exist in any `v0` trace, the hybrid
+    step distribution guesses exactly as the `v1` distribution does. -/
+theorem hybridStepDist_prob {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (P : Keystore PubKey PrivKey) (ell : Label)
+    (D0 D1 : Dist (List (RealInt Msg))) (i : Nat)
+    (A2 : List (RealInt Msg) → Dist Bool)
+    (hW : Dist.totalWeight D0 ≈ Frac.one)
+    (hnone : ∀ R0 ∈ D0.map Prod.fst,
+      nthHybridPosition cs P ell R0 i = none) :
+    Dist.prob (Dist.bind (hybridStepDist cs P ell D0 D1 i) A2) (fun b => b) ≈
+      Dist.prob (Dist.bind D1 A2) (fun b => b) := by
+  have step1 : Dist.bind (hybridStepDist cs P ell D0 D1 i) A2 =
+      Dist.bind D0 (fun _ => Dist.bind D1 A2) := by
+    show Dist.bind (Dist.bind D0 fun R0 => Dist.bind D1 fun R1 =>
+        Dist.pure (hybridTrace cs P ell R0 R1 i)) A2 =
+      Dist.bind D0 (fun _ => Dist.bind D1 A2)
+    rw [Dist.bind_assoc]
+    apply Dist.bind_congr
+    intro R0 hR0
+    have hR : ∀ R1, hybridTrace cs P ell R0 R1 i = R1 := fun R1 =>
+      hybridTrace_of_none cs P ell R0 R1 (hnone R0 hR0)
+    have inner : Dist.bind D1 (fun R1 => Dist.pure (hybridTrace cs P ell R0 R1 i)) = D1 := by
+      calc Dist.bind D1 (fun R1 => Dist.pure (hybridTrace cs P ell R0 R1 i))
+          = Dist.bind D1 Dist.pure :=
+            Dist.bind_congr (fun R1 _ => by rw [hR R1])
+        _ = D1 := Dist.bind_pure_right D1
+    rw [inner]
+  rw [step1]
+  exact Dist.prob_bind_const hW
+
+/-- The per-choice endpoint: for a fixed sampled keystore and
+    adversary choice, with the hybrid index at or beyond
+    `hybridCount`, the hybrid guess distribution agrees with the
+    `v1` experiment's guess distribution. Needs the two weight
+    hypotheses: the `v0` step distribution has total weight `≈ 1`,
+    and each of its outcomes (a trace distribution) has total
+    weight `≈ 1`. -/
+theorem hybridGuess_inner_prob {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature)
+    (A : CTAAdversary (lioModel cs codec)) (P0 : Keystore PubKey PrivKey)
+    (ps : List String) (j n : Nat)
+    (P' : Keystore PubKey PrivKey)
+    (hP' : P' ∈ ((lioModel cs codec).genKeystore ps n).map Prod.fst)
+    (t : (lioModel cs codec).Term)
+    (v0 v1 : (lioModel cs codec).LabeledValue)
+    (S : (lioModel cs codec).Strategy)
+    (A2 : List (RealInt Msg) → Dist Bool)
+    (hc : (t, v0, v1, S, A2) ∈
+      (A ((lioModel cs codec).pub ((lioModel cs codec).combine P0 P'))).map Prod.fst)
+    {i : Nat} (hi : hybridCount cs codec A P0 ps j n ≤ i)
+    (hWstep : Dist.totalWeight ((lioModel cs codec).step
+        ((lioModel cs codec).combine P0 P')
+        ((lioModel cs codec).startLabel ((lioModel cs codec).combine P0 P'))
+        ((lioModel cs codec).authorityOf P0)
+        ((lioModel cs codec).applyTerm t v0) S j) ≈ Frac.one)
+    (hWRd : ∀ D0 ∈ ((lioModel cs codec).step
+        ((lioModel cs codec).combine P0 P')
+        ((lioModel cs codec).startLabel ((lioModel cs codec).combine P0 P'))
+        ((lioModel cs codec).authorityOf P0)
+        ((lioModel cs codec).applyTerm t v0) S j).map Prod.fst,
+      Dist.totalWeight D0 ≈ Frac.one) :
+    Dist.prob (Dist.bind ((lioModel cs codec).step
+        ((lioModel cs codec).combine P0 P')
+        ((lioModel cs codec).startLabel ((lioModel cs codec).combine P0 P'))
+        ((lioModel cs codec).authorityOf P0)
+        ((lioModel cs codec).applyTerm t v0) S j) fun D0 =>
+      Dist.bind ((lioModel cs codec).step
+        ((lioModel cs codec).combine P0 P')
+        ((lioModel cs codec).startLabel ((lioModel cs codec).combine P0 P'))
+        ((lioModel cs codec).authorityOf P0)
+        ((lioModel cs codec).applyTerm t v1) S j) fun D1 =>
+          Dist.bind (hybridStepDist cs ((lioModel cs codec).combine P0 P')
+            ((lioModel cs codec).authorityOf P0) D0 D1 i) A2) (fun b => b)
+    ≈ Dist.prob (Dist.bind ((lioModel cs codec).step
+        ((lioModel cs codec).combine P0 P')
+        ((lioModel cs codec).startLabel ((lioModel cs codec).combine P0 P'))
+        ((lioModel cs codec).authorityOf P0)
+        ((lioModel cs codec).applyTerm t v1) S j) fun D1 =>
+          Dist.bind D1 A2) (fun b => b) := by
+  have hnone : ∀ D0 ∈ ((lioModel cs codec).step
+        ((lioModel cs codec).combine P0 P')
+        ((lioModel cs codec).startLabel ((lioModel cs codec).combine P0 P'))
+        ((lioModel cs codec).authorityOf P0)
+        ((lioModel cs codec).applyTerm t v0) S j).map Prod.fst,
+      ∀ R0 ∈ D0.map Prod.fst,
+        nthHybridPosition cs ((lioModel cs codec).combine P0 P')
+          ((lioModel cs codec).authorityOf P0) R0 i = none := by
+    intro D0 hD0 R0 hR0
+    have hD0' : D0 ∈ (ctaTraceDist (lioModel cs codec) P0 A ps j n false).map Prod.fst := by
+      show D0 ∈ (Dist.bind ((lioModel cs codec).genKeystore ps n) fun P' =>
+        Dist.bind (A ((lioModel cs codec).pub ((lioModel cs codec).combine P0 P')))
+          fun (t, v0, _v1, S, _A2) =>
+            (lioModel cs codec).step ((lioModel cs codec).combine P0 P')
+              ((lioModel cs codec).startLabel ((lioModel cs codec).combine P0 P'))
+              ((lioModel cs codec).authorityOf P0)
+              ((lioModel cs codec).applyTerm t v0) S j).map Prod.fst
+      rw [mem_bind_map_fst]
+      exact ⟨P', hP', mem_bind_map_fst.mpr ⟨(t, v0, v1, S, A2), hc, hD0⟩⟩
+    exact nthHybridPosition_none_of_le cs codec A P0 ps j n false D0 hD0' R0 hR0
+      ((lioModel cs codec).combine P0 P') hi
+  have hpoint : ∀ D0 ∈ ((lioModel cs codec).step
+        ((lioModel cs codec).combine P0 P')
+        ((lioModel cs codec).startLabel ((lioModel cs codec).combine P0 P'))
+        ((lioModel cs codec).authorityOf P0)
+        ((lioModel cs codec).applyTerm t v0) S j).map Prod.fst,
+      Dist.prob (Dist.bind ((lioModel cs codec).step
+        ((lioModel cs codec).combine P0 P')
+        ((lioModel cs codec).startLabel ((lioModel cs codec).combine P0 P'))
+        ((lioModel cs codec).authorityOf P0)
+        ((lioModel cs codec).applyTerm t v1) S j) fun D1 =>
+          Dist.bind (hybridStepDist cs ((lioModel cs codec).combine P0 P')
+            ((lioModel cs codec).authorityOf P0) D0 D1 i) A2) (fun b => b)
+      ≈ Dist.prob (Dist.bind ((lioModel cs codec).step
+        ((lioModel cs codec).combine P0 P')
+        ((lioModel cs codec).startLabel ((lioModel cs codec).combine P0 P'))
+        ((lioModel cs codec).authorityOf P0)
+        ((lioModel cs codec).applyTerm t v1) S j) fun D1 =>
+          Dist.bind D1 A2) (fun b => b) := by
+    intro D0 hD0
+    apply Dist.prob_bind_congr
+    intro D1 _
+    exact hybridStepDist_prob cs ((lioModel cs codec).combine P0 P')
+      ((lioModel cs codec).authorityOf P0) D0 D1 i A2 (hWRd D0 hD0) (hnone D0 hD0)
+  exact Frac.equiv_trans (Dist.prob_bind_congr hpoint) (Dist.prob_bind_const hWstep)
+
+/-- The endpoint identity: at index `q = hybridCount ≥ 1` the hybrid
+    guess distribution is the `v1` experiment's guess distribution.
+    Needs the two weight hypotheses, quantified over every sampled
+    keystore and adversary choice. -/
+theorem hybridGuessDist_last_prob {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature)
+    (A : CTAAdversary (lioModel cs codec)) (P0 : Keystore PubKey PrivKey)
+    (ps : List String) (j n : Nat)
+    (hq : 1 ≤ hybridCount cs codec A P0 ps j n)
+    (hWstep : ∀ P' ∈ ((lioModel cs codec).genKeystore ps n).map Prod.fst,
+      ∀ (t : (lioModel cs codec).Term) (v0 v1 : (lioModel cs codec).LabeledValue)
+        (S : (lioModel cs codec).Strategy) (A2 : List (RealInt Msg) → Dist Bool),
+        (t, v0, v1, S, A2) ∈
+          (A ((lioModel cs codec).pub ((lioModel cs codec).combine P0 P'))).map Prod.fst →
+        Dist.totalWeight ((lioModel cs codec).step
+          ((lioModel cs codec).combine P0 P')
+          ((lioModel cs codec).startLabel ((lioModel cs codec).combine P0 P'))
+          ((lioModel cs codec).authorityOf P0)
+          ((lioModel cs codec).applyTerm t v0) S j) ≈ Frac.one)
+    (hWRd : ∀ P' ∈ ((lioModel cs codec).genKeystore ps n).map Prod.fst,
+      ∀ (t : (lioModel cs codec).Term) (v0 v1 : (lioModel cs codec).LabeledValue)
+        (S : (lioModel cs codec).Strategy) (A2 : List (RealInt Msg) → Dist Bool),
+        (t, v0, v1, S, A2) ∈
+          (A ((lioModel cs codec).pub ((lioModel cs codec).combine P0 P'))).map Prod.fst →
+        ∀ D0 ∈ ((lioModel cs codec).step
+          ((lioModel cs codec).combine P0 P')
+          ((lioModel cs codec).startLabel ((lioModel cs codec).combine P0 P'))
+          ((lioModel cs codec).authorityOf P0)
+          ((lioModel cs codec).applyTerm t v0) S j).map Prod.fst,
+          Dist.totalWeight D0 ≈ Frac.one) :
+    Dist.prob (hybridGuessDist cs codec A P0 ps j n (hybridCount cs codec A P0 ps j n))
+      (fun b => b)
+    ≈ Dist.prob (ctaExperiment (lioModel cs codec) P0 A ps j n true) (fun b => b) := by
+  have hq0 : hybridCount cs codec A P0 ps j n ≠ 0 := by omega
+  simp only [hybridGuessDist, ctaExperiment, if_neg hq0, eq_self_iff_true, if_true]
+  apply Dist.prob_bind_congr
+  intro P' hP'
+  apply Dist.prob_bind_congr
+  intro c hc
+  obtain ⟨t, v0, v1, S, A2⟩ := c
+  exact hybridGuess_inner_prob cs codec A P0 ps j n P' hP' t v0 v1 S A2 hc
+    (Nat.le_refl _) (hWstep P' hP' t v0 v1 S A2 hc) (hWRd P' hP' t v0 v1 S A2 hc)
+
+/-- The hybrid telescope, for `q = hybridCount ≥ 1`: the CTA
+    advantage is at most the sum of the adjacent-hybrid gaps.
+    This is the `q ≥ 1` case of `hybridTelescope`. The `q = 0`
+    case is NOT covered: at `i = 0` the hybrid is *defined* to be
+    the `v0` distribution, so the telescope would need the two
+    experiments to agree when there are no secret puts — that is
+    the probabilistic part of Lemma B.6, still open. The two
+    weight hypotheses are the formal counterpart of the paper's
+    standing assumption that the games are over genuine
+    distributions: the `v0` step distribution has total weight
+    `≈ 1`, and each of its outcomes (a trace distribution) has
+    total weight `≈ 1`. -/
+theorem hybridTelescope_pos {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature)
+    (A : CTAAdversary (lioModel cs codec)) (P0 : Keystore PubKey PrivKey)
+    (ps : List String) (j n : Nat)
+    (hq : 1 ≤ hybridCount cs codec A P0 ps j n)
+    (hWstep : ∀ P' ∈ ((lioModel cs codec).genKeystore ps n).map Prod.fst,
+      ∀ (t : (lioModel cs codec).Term) (v0 v1 : (lioModel cs codec).LabeledValue)
+        (S : (lioModel cs codec).Strategy) (A2 : List (RealInt Msg) → Dist Bool),
+        (t, v0, v1, S, A2) ∈
+          (A ((lioModel cs codec).pub ((lioModel cs codec).combine P0 P'))).map Prod.fst →
+        Dist.totalWeight ((lioModel cs codec).step
+          ((lioModel cs codec).combine P0 P')
+          ((lioModel cs codec).startLabel ((lioModel cs codec).combine P0 P'))
+          ((lioModel cs codec).authorityOf P0)
+          ((lioModel cs codec).applyTerm t v0) S j) ≈ Frac.one)
+    (hWRd : ∀ P' ∈ ((lioModel cs codec).genKeystore ps n).map Prod.fst,
+      ∀ (t : (lioModel cs codec).Term) (v0 v1 : (lioModel cs codec).LabeledValue)
+        (S : (lioModel cs codec).Strategy) (A2 : List (RealInt Msg) → Dist Bool),
+        (t, v0, v1, S, A2) ∈
+          (A ((lioModel cs codec).pub ((lioModel cs codec).combine P0 P'))).map Prod.fst →
+        ∀ D0 ∈ ((lioModel cs codec).step
+          ((lioModel cs codec).combine P0 P')
+          ((lioModel cs codec).startLabel ((lioModel cs codec).combine P0 P'))
+          ((lioModel cs codec).authorityOf P0)
+          ((lioModel cs codec).applyTerm t v0) S j).map Prod.fst,
+          Dist.totalWeight D0 ≈ Frac.one) :
+    ctaAdvantage (lioModel cs codec) P0 A ps j n ≤
+      Frac.sum ((List.range (hybridCount cs codec A P0 ps j n)).map
+        fun i => hybridGap cs codec A P0 ps j n i) := by
+  have hchain := Frac.absDiff_chain_le_sum
+    (fun i => Dist.prob (hybridGuessDist cs codec A P0 ps j n i) (fun b => b))
+    (hybridCount cs codec A P0 ps j n)
+  have hlast := hybridGuessDist_last_prob cs codec A P0 ps j n hq hWstep hWRd
+  show Frac.absDiff
+      (Dist.prob (ctaExperiment (lioModel cs codec) P0 A ps j n false) (fun b => b))
+      (Dist.prob (ctaExperiment (lioModel cs codec) P0 A ps j n true) (fun b => b))
+    ≤ Frac.sum ((List.range (hybridCount cs codec A P0 ps j n)).map
+        fun i => hybridGap cs codec A P0 ps j n i)
+  exact Frac.le_trans
+    (Frac.le_of_equiv (Frac.equiv_symm (Frac.absDiff_congr_right hlast)))
+    hchain
