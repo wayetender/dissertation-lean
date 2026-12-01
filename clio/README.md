@@ -551,7 +551,10 @@ where `q = hybridCount` is the maximum number of (put, layer)
 hybrid positions over the support of either trace distribution
 (one hybrid step per encryption *layer* of each secret store,
 because `serialize` layers encryption per confidentiality category),
-`B_i(A)` is the CPA wrapper of §15.3, and `C` is an EUF adversary.
+`B_i(A)` is the CPA wrapper of §15.3, and the EUF term is the sum
+over the protected principals `p ∈ ps` of the exhibited wrapper's
+advantage `Adv_EUF(C(A, p))` (`eufWrapper`, §16.5; `ctaBound_lio`
+is now defined in §16.6, the `∃ C` weakening gone — see below).
 The paper states no numeric bound for Thm 5.3; this is the
 quantitative form of its three-step proof, with the EUF term making
 Step 3's "trace probabilities equal with all but negligible
@@ -574,29 +577,33 @@ the wrapper's two messages having equal length (Step 2's type
 argument — which needs a length assumption on the codec's `encode`
 that the framework does not currently state).
 
-The EUF wrapper **is not definable** in the current framework, and
-§15.4 records the precise obstruction (three independent gaps):
-(1) the EUF adversary type `(Msg → Dist Signature) → Dist …`
-gives the adversary the signing oracle but not the challenge public
-key, so the wrapper cannot embed it in its simulated keystore
-(the standard textbook game *does* give the adversary `pk` —
-fixing that touches `eufExperiment` and the audit, so it is a
-framework change, not part of the restatement); (2) the store layer
-(`stepP` / `realStepFn`) hard-wires `serialize` with keystore keys
-and has no hook to route one integrity category's signing through
-an external oracle — an instrumented store layer would be needed;
-(3) a fresh forgery cannot be told from a replay from the trace
-alone (the trace records ciphertexts, not who put them there or
-which messages the program's own `serialize` calls signed).
-The asymmetry is instructive: a CPA challenge is a *ciphertext*
-(data, spliceable into a trace), while an EUF challenge is a *key*
-(it must be embedded in the signing machinery). The deliverable for
-`C` is the exact type it would have to have (`EUFWrapperFamily`:
-indexed by the target principal and the challenge public key, as
-well as by the adversary and the game parameters), and the bound
-quantifies `C` existentially — a weakening, stated explicitly in
-the file: the bound is substantive only for schemes where no
-trivial high-advantage forger exists, i.e. EUF-secure ones.
+The EUF wrapper **is now defined** (`eufWrapper`, §16.5,
+2026-11-30): §16 closes all three §15.4 gaps. (1) The EUF game now
+carries the challenge public key (`EUFAdversary` is
+`PubKey → (Msg → Dist Signature) → Dist …`, `eufExperiment` passes
+`pk`); the audit's `euf_cma_secure_empty` survives unchanged and
+the refutations still prove. (2) The instrumented store layer
+(§16.1–16.3) routes one principal's signing through an external
+oracle (`catKeyP`, `serializeOracle`, `realStepFnI` / `stepPI`),
+with one-step agreement (`realStepFnI_agree`) and whole-run
+agreement (`stepPI_agree`, axioms `[propext, Quot.sound]`) when the
+oracle is the keystore's own signing. (3) The oracle query log
+origin-tags the program's signed messages (§16.3–16.4);
+`extractForgery` scans traces for a `putBits` whose `p`-category
+signature verifies under `pk` on a message never queried, and
+`extractForgery_sound` (axioms `[propext]`) proves whatever it
+returns satisfies the EUF win condition. The wrapper embeds the
+challenge key as `p`'s entry (no private key) in a simulated
+keystore, runs the program twice (once per input) under the
+instrumented step, scans both traces, and returns the first forgery
+found (or a deliberately losing answer). The asymmetry with `B`
+remains instructive: a CPA challenge is a *ciphertext* (data,
+spliceable into a trace), while an EUF challenge is a *key* (it
+must be embedded in the signing machinery). `EUFWrapperFamily`
+lost its `PubKey` parameter (the game now supplies `pk`), and the
+bound's EUF term is now the explicit sum over `p ∈ ps` of the
+exhibited wrapper's advantage — `ctaBound_lio` is defined in
+§16.6, and the `∃ C` weakening is gone.
 
 Two more honest caveats, both in the file. The wrappers take `n`
 as an explicit parameter (families indexed by `n` — the CPA
@@ -609,11 +616,13 @@ small lemma along the way: every trace in the support of either
 CTA trace distribution has at most `hybridCount` hybrid positions
 (`hybridPositions_le_hybridCount`, axioms `[propext, Quot.sound]`).
 
-Still open after §15: exhibiting `C` (needs the instrumented store
-layer and the `pk`-carrying EUF game); the ≍ relation and its hybrid
-argument (Step 1); step-metafunction indistinguishability (Step 3);
-the ppt model; and the codec length assumption for the wrapper's
-equal-length condition.
+Still open after §16: the ≍ relation and its hybrid argument
+(Step 1); step-metafunction indistinguishability (Step 3) —
+including relating forgery probability in the wrapper's simulation
+(where `p` has no private key, so fewer confidentiality layers
+resolve) to the real game, and extraction completeness (that a
+forgery in the trace is always found); the ppt model; and the codec
+length assumption for the wrapper's equal-length condition.
 
 ## Two small notes on the statements
 

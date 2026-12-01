@@ -1123,23 +1123,28 @@ def CPA_secure (cs : Cryptosystem Msg Cipher Signature PubKey PrivKey) : Prop :=
 
 /-! ### Part 7 — The EUF-CMA game (signature security), the other reduction target -/
 
-/-- An EUF-CMA adversary: given a *signing oracle* (a probabilistic
-    program that signs any message of the adversary's choice with the
-    secret key), it returns a distribution over a forgery attempt — a
-    message, a signature, and the list of messages it asked the oracle
-    to sign. The adaptivity (the choice of each query may depend on
-    previous signatures) is inside the adversary function itself: it
-    receives the oracle as an argument and may call it as it likes
-    while computing its answer. -/
-abbrev EUFAdversary (Msg Signature : Type) :=
-  (Msg → Dist Signature) → Dist (Msg × Signature × List Msg)
+/-- An EUF-CMA adversary: given the challenge public key *and* a
+    *signing oracle* (a probabilistic program that signs any message
+    of the adversary's choice with the secret key), it returns a
+    distribution over a forgery attempt — a message, a signature, and
+    the list of messages it asked the oracle to sign. The adaptivity
+    (the choice of each query may depend on previous signatures) is
+    inside the adversary function itself: it receives the oracle as an
+    argument and may call it as it likes while computing its answer.
+    The public key is given explicitly — the standard textbook game
+    does this, and the EUF wrapper of §16 needs it to embed the
+    challenge key in its simulated keystore (before §16 the type
+    omitted `pk`; see §15.4, gap (1), now closed). -/
+abbrev EUFAdversary (Msg Signature PubKey : Type) :=
+  PubKey → (Msg → Dist Signature) → Dist (Msg × Signature × List Msg)
 
 /-- The EUF-CMA experiment: generate a key pair, run the adversary with
-    the signing oracle, and output `true` iff the adversary's signature
-    verifies *and* the message was never queried to the oracle. -/
-def eufExperiment (cs : Cryptosystem Msg Cipher Signature PubKey PrivKey) (A : EUFAdversary Msg Signature) (n : Nat) : Dist Bool := do
+    the public key and the signing oracle, and output `true` iff the
+    adversary's signature verifies *and* the message was never queried
+    to the oracle. -/
+def eufExperiment (cs : Cryptosystem Msg Cipher Signature PubKey PrivKey) (A : EUFAdversary Msg Signature PubKey) (n : Nat) : Dist Bool := do
   let (pk, sk) ← cs.gen n
-  let (m, σ, queried) ← A (cs.sign sk)
+  let (m, σ, queried) ← A pk (cs.sign sk)
   pure (cs.verify pk m σ && decide (m ∉ queried))
 
 /-- EUF-CMA security (paper §5.2, informally: "a digital signature
@@ -1152,7 +1157,7 @@ def eufExperiment (cs : Cryptosystem Msg Cipher Signature PubKey PrivKey) (A : E
     a fully formal EUF-CMA game definition, so this is the standard
     textbook game in the paper's notation, not a transcription. -/
 def EUF_CMA_secure (cs : Cryptosystem Msg Cipher Signature PubKey PrivKey) : Prop :=
-  ∀ A : EUFAdversary Msg Signature,
+  ∀ A : EUFAdversary Msg Signature PubKey,
     Negligible fun n => Dist.prob (eufExperiment cs A n) (fun b => b)
 
 /-! ### Part 8 — The leveraged-forgery game (Theorem 5.4) -/
@@ -7257,8 +7262,9 @@ theorem realInv_stepP {Msg Signature PubKey PrivKey : Type}
         Adv_CTA(A) ≤ Σ_{i < q} Adv_CPA(B_i(A)) + Adv_EUF(C(A)),
 
     with the wrapper adversaries exhibited explicitly. This section
-    defines that bound (`ctaBound_lio`, §15.5) and everything it
-    needs. What is DONE here, and what is NOT:
+    states that bound (`ctaBound_lio`, defined in §16.6 — it needs
+    the exhibited EUF wrapper) and everything it needs. What is DONE
+    here, and what is NOT:
 
     * §15.1 — the EUF advantage function (`eufAdvantage`).
     * §15.2 — the CTA trace distribution (`ctaTraceDist`) and the
@@ -7273,16 +7279,18 @@ theorem realInv_stepP {Msg Signature PubKey PrivKey : Type}
       encryption's two candidate plaintexts from the two traces, and
       returns them with a continuation that splices the challenge
       ciphertext into the hybrid trace and runs `A`'s guess.
-    * §15.4 — the EUF wrapper `C(A)` is NOT definable in the current
-      framework. The precise obstruction is recorded there (three
-      independent gaps), together with the exact type the wrapper
-      would have to have (`EUFWrapperFamily`). The bound therefore
-      quantifies `C` existentially — a weakening, stated explicitly
-      in §15.5, not hidden.
-    * §15.5 — the bound itself (`ctaBound_lio`) is STATED, NOT
-      PROVED. Steps 1 and 3 of the paper's proof (the ≍ relation and
-      its hybrid argument; step-metafunction indistinguishability)
-      are still open, as is the ppt model.
+    * §15.4 — the EUF wrapper `C(A)` was NOT definable in the
+      framework as of §15. The precise obstruction is recorded there
+      (three independent gaps), together with the exact type the
+      wrapper would have to have (`EUFWrapperFamily`). UPDATE
+      (2026-11-30, §16): all three gaps are now closed and `C` is
+      exhibited (`eufWrapper`, §16.5); the bound in §15.5 was updated
+      in §16.6 to use it (the `∃ C` is gone — see §16.6 for the exact
+      change). §15.4's text is kept as the record of the obstruction.
+    * §15.5 — the bound itself (`ctaBound_lio`, defined in §16.6)
+      is STATED, NOT PROVED. Steps 1 and 3 of the paper's proof (the
+      ≍ relation and its hybrid argument; step-metafunction
+      indistinguishability) are still open, as is the ppt model.
 
     How the bound maps to the paper's three steps (Thm 5.3, §5.1):
     Step 1 (the ≍ relation, hybrid argument) is the sum over
@@ -7343,7 +7351,7 @@ theorem realInv_stepP {Msg Signature PubKey PrivKey : Type}
     game (Part 7). -/
 def eufAdvantage {Msg Signature PubKey PrivKey : Type} [DecidableEq Msg]
     (cs : Cryptosystem Msg Cipher Signature PubKey PrivKey)
-    (A : EUFAdversary Msg Signature) (n : Nat) : Frac :=
+    (A : EUFAdversary Msg Signature PubKey) (n : Nat) : Frac :=
   Dist.prob (eufExperiment cs A n) (fun b => b)
 
 /-! ##### §15.2 — The CTA trace distribution and the hybrid count -/
@@ -7683,24 +7691,869 @@ def cpaWrapper {Msg Signature PubKey PrivKey : Type}
     as well as by the CTA adversary and the game parameters), plus
     the bound in §15.5, which quantifies `C` existentially. That
     existential is a weakening, stated explicitly in §15.5.
+
+    UPDATE (2026-11-30, §16): all three gaps are now closed — (1)
+    the EUF game carries `pk` (Part 7), (2) the instrumented store
+    layer routes one principal's signing through an oracle
+    (§16.1–16.3), (3) the oracle query log origin-tags the
+    program's signed messages (§16.3–16.4) — and `C` is exhibited
+    (`eufWrapper`, §16.5). The bound in §15.5 was updated in §16.6
+    to use the exhibited wrapper (the `∃ C` is gone). This section's
+    text is kept as the record of the obstruction.
 -/
 
-/-- The type the EUF wrapper `C(A, P0, p̃, j, n, p, pk)` would have
-    to have: a family indexed by the target principal `p` (whose
-    integrity key is the challenge key) and by the challenge public
-    key `pk` (to embed in the simulated keystore), as well as by the
-    CTA adversary and the game parameters. It is a *type*, not a
-    definition: no term of this type is constructed here, for the
-    reasons in §15.4 — the next step is the instrumented store layer
-    and the `pk`-carrying EUF game, after which this family is the
-    first thing to define. -/
+/-- The type of the EUF wrapper family `C(A, P0, p̃, j, n, p)`: a
+    family indexed by the target principal `p` (whose integrity key
+    is the challenge key), as well as by the CTA adversary and the
+    game parameters. The `PubKey` parameter the §15 version carried
+    is dropped (2026-11-30, §16.6): the game now supplies `pk` to
+    the adversary, so the wrapper receives it as its first argument
+    and embeds it itself. `eufWrapper` (§16.5) is a term of this
+    type — what §15.4 said could not be defined is now defined. -/
 abbrev EUFWrapperFamily {Msg Signature PubKey PrivKey : Type}
     (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
     (codec : Codec Msg Signature) :=
   CTAAdversary (lioModel cs codec) → Keystore PubKey PrivKey →
-    List String → Nat → Nat → String → PubKey → EUFAdversary Msg Signature
+    List String → Nat → Nat → String → EUFAdversary Msg Signature PubKey
 
-/-! ##### §15.5 — The restated theorem (`ctaBound_lio`), stated, not proved -/
+/-! ##### §15.5 — The restated theorem (`ctaBound_lio`), stated, not proved
+
+    The bound itself is defined in §16.6 (`ctaBound_lio`), not here:
+    its EUF term uses the exhibited wrapper `eufWrapper` (§16.5),
+    which can only be defined after the instrumented store layer
+    (§16.1–§16.4), and Lean definitions must precede their uses.
+    What the bound says, in words: for every CTA adversary `A`
+    against `lioModel` whose choices are low-equivalent (the same
+    validity side condition as `CTA_secure`), the CTA advantage at
+    security parameter `n` is at most the sum, over the `q =
+    hybridCount` hybrid positions, of the CPA advantages of the
+    wrapper adversaries `B_i(A)` of §15.3, plus the sum, over the
+    protected principals `p ∈ ps`, of the EUF-CMA advantages of the
+    exhibited wrapper adversaries `C(A, p) = eufWrapper ... p` of
+    §16.5. CHANGE (2026-11-30, §16.6): the EUF term was
+    `eufAdvantage cs C n` for `∃ C : EUFAdversary ...` — an explicit
+    weakening, since `C` was not exhibited; it is now the explicit
+    sum over `p ∈ ps` of the exhibited wrapper's advantage. The
+    bound is STATED, NOT PROVED. What is NOT claimed: the asymptotic
+    implication `CPA_secure → CTA_secure` (see the §15 header on the
+    diagonal), nor anything about Steps 1 and 3 themselves — the ≍
+    relation, the hybrid argument, and step-metafunction
+    indistinguishability are still open, and the bound's truth
+    relies on them (alignment of the two runs, and the wrapper
+    messages' equal length).
+-/
+
+/-! #### §16 — The instrumented store layer (the EUF wrapper's substrate)
+
+    This section closes the three §15.4 gaps and exhibits the EUF
+    wrapper `C(A)`. What §15.4 said could not be defined is now
+    defined; the bound is defined in §16.6 (`ctaBound_lio`) using
+    the exhibited wrapper (the `∃ C` is gone — see there for the
+    exact change).
+
+    (1) The EUF game now carries the challenge public key (Part 7,
+    2026-11-30): `EUFAdversary Msg Signature PubKey` is
+    `PubKey → (Msg → Dist Signature) → Dist (Msg × Signature ×
+    List Msg)`, and `eufExperiment` passes `pk` to the adversary.
+    The audit's `euf_cma_secure_empty` survives unchanged — its
+    proof never inspects the adversary — and the refutations
+    `ctaSecurityTheorem_false` / `leveragedForgeryTheorem_false`
+    still prove (the whole file compiles).
+
+    (2) The store layer gains an instrumented variant. The hook is
+    per *principal*, not per public key: `serialize` resolves each
+    integrity category to a key via `catKey`, which returns only the
+    key pair — the resolving principal is lost. The instrumented
+    layer therefore resolves categories with `catKeyP` (§16.1),
+    which returns the resolving principal too, and routes signing
+    through the oracle exactly for the categories that resolve to
+    the target principal `p` (§16.2, `signLayersOracle`,
+    `serializeOracle`). Routing by principal is the paper's unit:
+    the challenge key belongs to `p`, and every category keyed by
+    `p` uses that key. Routing by public key would not work: the
+    challenge entry is `(pk, none)` — the wrapper has no private
+    key — and `catKey` skips principals with no private key, so the
+    challenge key never appears in `catKeys`. The uninstrumented
+    `stepP` / `realStepFn` are untouched; the instrumented
+    `realStepFnI` (§16.3) is a separate definition, and it agrees
+    with `realStepFn` — as a projected distribution equality —
+    when the oracle is the keystore's own signing for `p`
+    (`realStepFnI_agree`, and `stepPI_agree` for whole runs).
+
+    (3) Origin tagging is the oracle query log. The instrumented
+    configuration `RealCfgI` carries, alongside the real
+    configuration, the list `queried` of messages the instrumented
+    `serialize` routed through the oracle (§16.3). A `putBits`
+    whose encoded message is in that log was signed by the program;
+    a `putBits` that deserializes to a valid value whose
+    `p`-category signature verifies, and whose encoded message is
+    *not* in the log, is a forgery — the program never asked the
+    oracle to sign it. `extractForgery` (§16.4) scans a trace for
+    exactly that, and `extractForgery_sound` proves what it returns
+    satisfies the EUF win condition. (Completeness — that it finds
+    a forgery whenever the trace contains one — is NOT proved here;
+    it is Step 3's burden, stated as an open point in §16.4.)
+
+    The EUF wrapper `C(A)` (§16.5, `eufWrapper`) is then a real
+    function of the type `EUFWrapperFamily` stated in §15.4, with
+    one change: the family's `PubKey` parameter is dropped, since
+    the game now supplies `pk` to the adversary (see §16.5). It
+    embeds the challenge key as `p`'s entry in a simulated
+    keystore, runs the program twice (once per input) under the
+    instrumented step with the oracle, scans both traces for a
+    forgery, and returns the first one found (or a deliberately
+    losing answer — a fresh oracle signature on a message it
+    reports as queried — if none is found).
+
+    Honest caveats, all still in force. The bound in §16.6 is
+    STATED, NOT PROVED — Steps 1 and 3 are still open, and the
+    bound's truth still relies on them. The instrumented run's
+    confidentiality categories resolve differently from the real
+    run's — `p` has no private key in the simulated keystore, so
+    `catKey` skips `p` and those categories contribute fewer
+    encryption layers. That does not break the round trip
+    (`serialize` and `deserialize` use the same `catKeys`, so a
+    stored value still deserializes), but the trace's ciphertexts
+    differ from the real run's — the simulation is faithful for
+    the *values* the program sees, and relating the forgery
+    probability in the simulation to the forgery probability in
+    the real game is part of Step 3, not proved here. The wrapper
+    runs the program twice and scans both traces, so a forgery in
+    either run is caught; the `queried` list it returns is the
+    union of both runs' logs, so the EUF game's freshness check
+    is against everything the wrapper asked the oracle to sign.
+-/
+
+/-! ##### §16.1 — Principal-tagged category keys -/
+
+/-- The category key for one clause, tagged with the resolving
+    principal: like `catKey`, but the principal whose key was used
+    is returned as well. The instrumented layer routes signing by
+    principal, so it needs the tag `catKey` discards. -/
+def catKeyP {PubKey PrivKey : Type} (P : Keystore PubKey PrivKey)
+    (cl : Clause) : Option (Principal × PubKey × PrivKey) :=
+  match cl with
+  | [] => none
+  | p :: rest =>
+      match P.lookup p with
+      | some (pk, some sk) => some (p, pk, sk)
+      | _ => catKeyP P rest
+
+/-- The principal-tagged category keys for a list of clauses. -/
+def catKeysP {PubKey PrivKey : Type} (P : Keystore PubKey PrivKey)
+    (cls : List Clause) : List (Principal × PubKey × PrivKey) :=
+  cls.filterMap (catKeyP P)
+
+/-- Forgetting the principal tag recovers `catKey`. -/
+theorem catKeyP_map {PubKey PrivKey : Type} (P : Keystore PubKey PrivKey)
+    (cl : Clause) :
+    (catKeyP P cl).map (fun (_q, pk, sk) => (pk, sk)) = catKey P cl := by
+  induction cl with
+  | nil => rfl
+  | cons p rest ih =>
+      cases h : P.lookup p with
+      | none => simp [catKeyP, catKey, h, ih]
+      | some v =>
+          obtain ⟨pk, skopt⟩ := v
+          cases skopt with
+          | none => simp [catKeyP, catKey, h, ih]
+          | some sk => simp [catKeyP, catKey, h]
+
+/-- Forgetting the principal tag recovers `catKeys`. -/
+theorem catKeysP_map {PubKey PrivKey : Type} (P : Keystore PubKey PrivKey)
+    (cls : List Clause) :
+    (catKeysP P cls).map (fun (_q, pk, sk) => (pk, sk)) = catKeys P cls := by
+  have hfun : (fun cl => Option.map (fun (_q, pk, sk) => (pk, sk))
+      (catKeyP P cl)) = catKey P := by
+    funext cl
+    exact catKeyP_map P cl
+  simp only [catKeysP, catKeys, List.map_filterMap, hfun]
+
+/-- Membership in `catKeysP`, as for `mem_catKeys`. -/
+theorem mem_catKeysP {PubKey PrivKey : Type} {P : Keystore PubKey PrivKey}
+    {cls : List Clause} {q : Principal} {pk : PubKey} {sk : PrivKey} :
+    (q, pk, sk) ∈ catKeysP P cls ↔
+      ∃ cl ∈ cls, catKeyP P cl = some (q, pk, sk) := by
+  simp only [catKeysP, List.mem_filterMap]
+
+/-- A principal-tagged resolution uses that principal's keystore key. -/
+theorem catKeyP_lookup {PubKey PrivKey : Type} {P : Keystore PubKey PrivKey}
+    {cl : Clause} {q : Principal} {pk : PubKey} {sk : PrivKey}
+    (h : catKeyP P cl = some (q, pk, sk)) :
+    P.lookup q = some (pk, some sk) := by
+  induction cl with
+  | nil => simp [catKeyP] at h
+  | cons p rest ih =>
+      cases hlook : P.lookup p with
+      | none =>
+          have hr : catKeyP P rest = some (q, pk, sk) := by
+            have h' : catKeyP P (p :: rest) = some (q, pk, sk) := h
+            simp only [catKeyP, hlook] at h'
+            exact h'
+          exact ih hr
+      | some v =>
+          obtain ⟨pk', skopt⟩ := v
+          cases skopt with
+          | none =>
+              have hr : catKeyP P rest = some (q, pk, sk) := by
+                have h' : catKeyP P (p :: rest) = some (q, pk, sk) := h
+                simp only [catKeyP, hlook] at h'
+                exact h'
+              exact ih hr
+          | some sk' =>
+              have h' : catKeyP P (p :: rest) = some (q, pk, sk) := h
+              simp only [catKeyP, hlook] at h'
+              have heq : (p, pk', sk') = (q, pk, sk) := Option.some.inj h'
+              obtain ⟨rfl, rfl, rfl⟩ := heq
+              exact hlook
+
+/-! ##### §16.2 — Oracle-routed signing -/
+
+/-- Layered signing with an oracle hook (§4.1, instrumented): like
+    `signLayers`, but the layer whose category resolved to principal
+    `p` is signed by the external oracle instead of the keystore's
+    private key. All other layers use the keystore keys, as before. -/
+def signLayersOracle {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (oracle : Msg → Dist Signature) (p : Principal) :
+    List (Principal × PubKey × PrivKey) → Msg → Dist (List Signature)
+  | [], _m => Dist.pure []
+  | (q, _pk, sk) :: rest, m =>
+      Dist.bind (if q = p then oracle m else cs.sign sk m) fun s =>
+        Dist.bind (signLayersOracle cs oracle p rest m) fun ss =>
+          Dist.pure (s :: ss)
+
+/-- Signing for a label through the oracle hook. -/
+def signForLabelOracle {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (oracle : Msg → Dist Signature) (p : Principal)
+    (P : Keystore PubKey PrivKey) (l : Label) : Msg → Dist (List Signature) :=
+  signLayersOracle cs oracle p (catKeysP P l.I)
+
+/-- Serialize through the oracle hook: sign with
+    `signForLabelOracle`, bundle, encrypt — otherwise identical to
+    `serialize`. -/
+def serializeOracle {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature) (oracle : Msg → Dist Signature)
+    (p : Principal) (P : Keystore PubKey PrivKey) (l : Label)
+    (v : Val) (k : Val) (n : Nat) : Dist Msg :=
+  Dist.bind (signForLabelOracle cs oracle p P l (codec.encode (v, k, n)))
+    fun sigs =>
+      encForLabel cs P l (codec.bundle (codec.encode (v, k, n)) sigs)
+
+/-- Oracle-routed signing agrees with keystore signing when the
+    oracle *is* the keystore's signing for `p`'s layers. -/
+theorem signLayersOracle_agree {Msg Signature PubKey PrivKey : Type}
+    {cs : Cryptosystem Msg Msg Signature PubKey PrivKey}
+    {oracle : Msg → Dist Signature} {p : Principal}
+    {ks : List (Principal × PubKey × PrivKey)} {m : Msg}
+    (h : ∀ (q : Principal) (pk : PubKey) (sk : PrivKey),
+      (q, pk, sk) ∈ ks → q = p → ∀ m', oracle m' = cs.sign sk m') :
+    signLayersOracle cs oracle p ks m =
+      signLayers cs (ks.map fun (_q, pk, sk) => (pk, sk)) m := by
+  induction ks generalizing m with
+  | nil => rfl
+  | cons head rest ih =>
+      obtain ⟨q, pk, sk⟩ := head
+      have hrest : ∀ (q' : Principal) (pk' : PubKey) (sk' : PrivKey),
+          (q', pk', sk') ∈ rest → q' = p → ∀ m', oracle m' = cs.sign sk' m' :=
+        fun q' pk' sk' hmem hqp => h q' pk' sk' (List.mem_cons_of_mem _ hmem) hqp
+      by_cases hq : q = p
+      · have hor := h q pk sk (List.mem_cons_self _ _) hq
+        show Dist.bind (if q = p then oracle m else cs.sign sk m) _ =
+          Dist.bind (cs.sign sk m) _
+        rw [if_pos hq, hor, ih hrest]
+      · show Dist.bind (if q = p then oracle m else cs.sign sk m) _ =
+          Dist.bind (cs.sign sk m) _
+        rw [if_neg hq, ih hrest]
+
+/-- Label-level agreement. -/
+theorem signForLabelOracle_agree {Msg Signature PubKey PrivKey : Type}
+    {cs : Cryptosystem Msg Msg Signature PubKey PrivKey}
+    {oracle : Msg → Dist Signature} {p : Principal}
+    {P : Keystore PubKey PrivKey} {l : Label} {m : Msg}
+    (h : ∀ (q : Principal) (pk : PubKey) (sk : PrivKey),
+      (q, pk, sk) ∈ catKeysP P l.I → q = p → ∀ m', oracle m' = cs.sign sk m') :
+    signForLabelOracle cs oracle p P l m = signForLabel cs P l m := by
+  show signLayersOracle cs oracle p (catKeysP P l.I) m =
+    signLayers cs (catKeys P l.I) m
+  rw [← catKeysP_map]
+  exact signLayersOracle_agree h
+
+/-- Serialization-level agreement. -/
+theorem serializeOracle_agree {Msg Signature PubKey PrivKey : Type}
+    {cs : Cryptosystem Msg Msg Signature PubKey PrivKey}
+    {codec : Codec Msg Signature} {oracle : Msg → Dist Signature}
+    {p : Principal} {P : Keystore PubKey PrivKey} {l : Label}
+    {v k : Val} {n : Nat}
+    (h : ∀ (q : Principal) (pk : PubKey) (sk : PrivKey),
+      (q, pk, sk) ∈ catKeysP P l.I → q = p → ∀ m', oracle m' = cs.sign sk m') :
+    serializeOracle cs codec oracle p P l v k n =
+      serialize cs codec P l v k n := by
+  show Dist.bind (signForLabelOracle cs oracle p P l (codec.encode (v, k, n))) _ =
+    Dist.bind (signForLabel cs P l (codec.encode (v, k, n))) _
+  rw [signForLabelOracle_agree h]
+
+/-- The agreement hypothesis follows from the keystore lookup: if
+    `p`'s keystore entry is `(pk, some sk)` and the oracle is
+    `cs.sign sk`, then every `p`-tagged category key in every label
+    uses that same `sk` (lookup returns the first match, so all
+    resolutions of `p` agree). -/
+theorem oracle_agree_of_lookup {Msg Signature PubKey PrivKey : Type}
+    {cs : Cryptosystem Msg Msg Signature PubKey PrivKey}
+    {oracle : Msg → Dist Signature} {p : Principal}
+    {P : Keystore PubKey PrivKey} {pk : PubKey} {sk : PrivKey}
+    (hlookup : P.lookup p = some (pk, some sk))
+    (horacle : ∀ m, oracle m = cs.sign sk m)
+    {l : Label} :
+    ∀ (q : Principal) (pk' : PubKey) (sk' : PrivKey),
+      (q, pk', sk') ∈ catKeysP P l.I → q = p → ∀ m', oracle m' = cs.sign sk' m' := by
+  intro q pk' sk' hmem hqp m'
+  obtain ⟨cl, _, hcl⟩ := mem_catKeysP.mp hmem
+  have hlook := catKeyP_lookup hcl
+  subst hqp
+  have heq : (pk', some sk') = (pk, some sk) :=
+    Option.some.inj (hlook.symm.trans hlookup)
+  have hsk : sk' = sk := by
+    have := congrArg Prod.snd heq
+    simp at this
+    exact this
+  rw [hsk]
+  exact horacle m'
+
+/-! ##### §16.3 — The instrumented real layer -/
+
+/-- An instrumented real configuration: a real configuration plus
+    the oracle query log — the messages this run's `serializeOracle`
+    calls routed through the oracle (§16 header, gap (3)). The log
+    is the origin record: a `putBits` whose encoded message is in
+    it was signed by the program; one whose message is not in it,
+    and whose `p`-category signature verifies, is a forgery. -/
+structure RealCfgI (Msg PubKey PrivKey : Type) where
+  rc : RealCfg Msg PubKey PrivKey
+  queried : List Msg
+
+/-- The oracle queries one store makes: the encoded message, if the
+    target principal `p` is among the label's integrity category
+    principals (so `serializeOracle` routes at least one layer
+    through the oracle), and nothing otherwise. The oracle is called
+    on exactly this message, once per `p` layer — the log records
+    the message once, which is all the EUF freshness check needs. -/
+def oracleQueried {Msg PubKey PrivKey : Type}
+    (P : Keystore PubKey PrivKey) (p : Principal) (l : Label) (m : Msg) :
+    List Msg :=
+  if p ∈ (catKeysP P l.I).map (fun (q, _, _) => q) then [m] else []
+
+/-- Projecting a point mass. -/
+theorem distMap_pure {α β : Type} (f : α → β) (a : α) :
+    distMap f (Dist.pure a) = Dist.pure (f a) := rfl
+
+/-- Projecting a bind: the projection pushes inside. -/
+theorem distMap_bind {α β γ : Type} (f : β → γ) (d : Dist α)
+    (g : α → Dist β) :
+    distMap f (Dist.bind d g) = Dist.bind d (fun a => distMap f (g a)) := by
+  simp only [Dist.bind, distMap, List.map_bind, List.map_map]
+  congr 1
+
+/-- Binding after projecting: the projection pulls out of the bind. -/
+theorem bind_distMap {α β γ : Type} (d : Dist α) (g : α → β)
+    (f : β → Dist γ) :
+    Dist.bind (distMap g d) f = Dist.bind d (fun a => f (g a)) := by
+  induction d with
+  | nil => rfl
+  | cons p rest ih =>
+      obtain ⟨a, w⟩ := p
+      show ((f (g a)).map (fun (b, w') => (b, Frac.mul w w'))) ++
+              Dist.bind (distMap g rest) f =
+          ((f (g a)).map (fun (b, w') => (b, Frac.mul w w'))) ++
+              Dist.bind rest (fun a => f (g a))
+      rw [ih]
+
+/-- Bind congruence on the support: continuations that agree on
+    every outcome of the first distribution give equal binds. -/
+theorem Dist.bind_congr_supp {α β : Type} {d : Dist α} {f g : α → Dist β}
+    (h : ∀ a ∈ d.map Prod.fst, f a = g a) :
+    Dist.bind d f = Dist.bind d g := by
+  induction d with
+  | nil => rfl
+  | cons p rest ih =>
+      obtain ⟨a, w⟩ := p
+      have h1 : f a = g a := h a (List.mem_cons_self a _)
+      have h2 : ∀ a' ∈ rest.map Prod.fst, f a' = g a' :=
+        fun a' ha' => h a' (List.mem_cons_of_mem a ha')
+      show (f a).map (fun (b, w') => (b, Frac.mul w w')) ++ Dist.bind rest f =
+        (g a).map (fun (b, w') => (b, Frac.mul w w')) ++ Dist.bind rest g
+      rw [h1, ih h2]
+
+/-- One instrumented real step (Fig. 6, instrumented): exactly
+    `realStepFn`, except a store serializes through the oracle hook
+    (`serializeOracle`) and appends the oracle queries to the log;
+    a fetch consults the store with the same `deserialize` (no
+    signing, so no oracle); a pure step is unchanged; the log is
+    otherwise carried, never read. -/
+def realStepFnI {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature) (oracle : Msg → Dist Signature)
+    (p : Principal) (ell : Label)
+    (rci : RealCfgI Msg PubKey PrivKey) : Dist (RealCfgI Msg PubKey PrivKey) :=
+  match findRedex rci.rc.cfg.term with
+  | none => Dist.pure rci
+  | some (E, r) =>
+      match r with
+      | .store (.val k) (.val (.labeled v l1)) =>
+          if labelLeDec rci.rc.cfg.lcur ell && labelLeDec rci.rc.cfg.lcur l1 then
+            let n := rci.rc.versions k + 1
+            Dist.bind (serializeOracle cs codec oracle p rci.rc.keystore l1 v k n)
+              fun c =>
+              Dist.pure
+                { rc :=
+                    { cfg := ⟨rci.rc.cfg.lcur, rci.rc.cfg.lclr,
+                        plug E (.ret (.val .unit))⟩,
+                      inters := distMap (fun R => R ++ [.putBits c l1 k])
+                        rci.rc.inters,
+                      versions := fun k' => if k' = k then n else rci.rc.versions k',
+                      keystore := rci.rc.keystore },
+                  queried := rci.queried ++
+                    oracleQueried rci.rc.keystore p l1 (codec.encode (v, k, n)) }
+          else Dist.pure rci
+      | .fetch (.val k) (.val (.labeled vd ld)) =>
+          if impDec ell.A ld.A then
+            Dist.bind rci.rc.inters fun R =>
+              let σ := realStoreOf R
+              match σ k with
+              | none =>
+                  Dist.pure { rci with rc := { rci.rc with cfg :=
+                    ⟨rci.rc.cfg.lcur, rci.rc.cfg.lclr,
+                      plug E (.ret (.val (.labeled vd ld)))⟩ } }
+              | some (c, _l) =>
+                  match deserialize cs codec rci.rc.keystore ld c k
+                      (rci.rc.versions k) with
+                  | none =>
+                      Dist.pure { rci with rc := { rci.rc with cfg :=
+                        ⟨rci.rc.cfg.lcur, rci.rc.cfg.lclr,
+                          plug E (.ret (.val (.labeled vd ld)))⟩ } }
+                  | some (v, l') =>
+                      if labelLeDec l' ld then
+                        Dist.pure { rci with rc := { rci.rc with cfg :=
+                          ⟨rci.rc.cfg.lcur, rci.rc.cfg.lclr,
+                            plug E (.ret (.val (.labeled v l')))⟩ } }
+                      else
+                        Dist.pure { rci with rc := { rci.rc with cfg :=
+                          ⟨rci.rc.cfg.lcur, rci.rc.cfg.lclr,
+                            plug E (.ret (.val (.labeled vd ld)))⟩ } }
+          else Dist.pure rci
+      | _ =>
+          match pureStep ell rci.rc.cfg r with
+          | some (c', .skip) =>
+              Dist.pure { rci with rc := { rci.rc with cfg :=
+                ⟨c'.lcur, c'.lclr, plug E c'.term⟩ } }
+          | _ => Dist.pure rci
+
+/-- Run instrumented real steps until the configuration is low
+    again, or the fuel runs out — `runUntilLow`, instrumented. -/
+def runUntilLowI {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature) (oracle : Msg → Dist Signature)
+    (p : Principal) (ell : Label) :
+    Nat → RealCfgI Msg PubKey PrivKey → Dist (RealCfgI Msg PubKey PrivKey)
+  | 0, rci => Dist.pure rci
+  | fuel + 1, rci =>
+      if labelLeDec rci.rc.cfg.lcur ell then Dist.pure rci
+      else Dist.bind (realStepFnI cs codec oracle p ell rci)
+        (runUntilLowI cs codec oracle p ell fuel)
+
+/-- One instrumented low step — `lowStepFn`, instrumented. -/
+def lowStepFnI {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature) (oracle : Msg → Dist Signature)
+    (p : Principal) (ell : Label)
+    (S : Dist (List (RealInt Msg)) → Dist (List (RealInt Msg)))
+    (fuel : Nat) (rci : RealCfgI Msg PubKey PrivKey) :
+    Dist (RealCfgI Msg PubKey PrivKey) :=
+  Dist.bind (realStepFnI cs codec oracle p ell
+      { rci with rc := { rci.rc with inters := S rci.rc.inters } })
+    (runUntilLowI cs codec oracle p ell fuel)
+
+/-- `j` instrumented low steps — `stepPGo`, instrumented. -/
+def stepPGoI {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature) (oracle : Msg → Dist Signature)
+    (p : Principal) (ell : Label)
+    (S : Dist (List (RealInt Msg)) → Dist (List (RealInt Msg)))
+    (fuel : Nat) : Nat → Dist (RealCfgI Msg PubKey PrivKey) →
+      Dist (RealCfgI Msg PubKey PrivKey)
+  | 0, d => d
+  | j' + 1, d => stepPGoI cs codec oracle p ell S fuel j'
+      (Dist.bind d (lowStepFnI cs codec oracle p ell S fuel))
+
+/-- `step^ℓ_P`, instrumented: `j` low steps starting from the same
+    initial configuration as `stepP`, returning a distribution over
+    (interaction distribution, oracle query log) pairs. -/
+def stepPI {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature) (oracle : Msg → Dist Signature)
+    (p : Principal) (P : Keystore PubKey PrivKey)
+    (ell : Label) (lcur0 : Label) (t : Term)
+    (S : Dist (List (RealInt Msg)) → Dist (List (RealInt Msg))) (j : Nat) :
+    Dist (Dist (List (RealInt Msg)) × List Msg) :=
+  let initI : RealCfgI Msg PubKey PrivKey :=
+    { rc := { cfg := ⟨lcur0, clearanceLabel P, t⟩,
+              inters := Dist.pure [],
+              versions := fun _ => 0,
+              keystore := P },
+      queried := [] }
+  distMap (fun rci => (rci.rc.inters, rci.queried))
+    (stepPGoI cs codec oracle p ell S 1024 j (Dist.pure initI))
+
+/-- One-step agreement: when the oracle is the keystore's own signing
+    for `p`, the instrumented step's real configuration is distributed
+    exactly as the uninstrumented step's — the log is the only
+    difference, and the projection drops it. -/
+theorem realStepFnI_agree {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature) (oracle : Msg → Dist Signature)
+    (p : Principal) (ell : Label) (rci : RealCfgI Msg PubKey PrivKey)
+    (hlookup : ∃ pk sk, rci.rc.keystore.lookup p = some (pk, some sk) ∧
+      ∀ m, oracle m = cs.sign sk m) :
+    distMap (fun rci => rci.rc) (realStepFnI cs codec oracle p ell rci) =
+      realStepFn cs codec ell rci.rc := by
+  obtain ⟨pk, sk, hlook, horacle⟩ := hlookup
+  have hser : ∀ (l1 : Label) (v k : Val) (n : Nat),
+      serializeOracle cs codec oracle p rci.rc.keystore l1 v k n =
+        serialize cs codec rci.rc.keystore l1 v k n := by
+    intro l1 v k n
+    exact serializeOracle_agree (oracle_agree_of_lookup hlook horacle (l := l1))
+  cases hfind : findRedex rci.rc.cfg.term with
+  | none =>
+      simp only [realStepFnI, realStepFn, hfind, distMap, Dist.pure, List.map_cons,
+        List.map_nil]
+  | some er =>
+      obtain ⟨E, r⟩ := er
+      simp only [realStepFnI, realStepFn, hfind]
+      split
+      · -- store case
+        split
+        · rw [distMap_bind, hser]
+          rfl
+        · rfl
+      · -- fetch case
+        split
+        · rw [distMap_bind]
+          congr 1
+          funext a
+          split
+          · rfl
+          · split
+            · rfl
+            · split
+              · rfl
+              · rfl
+        · rfl
+      · -- pure / stuck case
+        split
+        · rfl
+        · rfl
+
+/- ## §16.4 Forgery extraction
+
+`deserialize` discards the encoded message and the integrity
+signatures, so a forgery scan needs its own opener. `openPut`
+unbundles a `putBits` ciphertext after per-category decryption;
+`firstPSig` picks out the signature sitting at a `p`-category
+position (the same positional alignment `signForLabel` uses, via
+`catKeysP_map`); `extractForgeryGo` scans one interaction history
+for a `putBits` whose message opens with a `p` signature that
+verifies under `pk` and was never signed by the oracle; and
+`extractForgery` scans every trace in an interaction distribution.
+
+Soundness is proved below: whatever the scan returns verifies under
+`pk` and was never queried — exactly the EUF experiment's winning
+condition. Completeness is NOT proved here: that a forgery present
+in the trace is always found needs the instrumented run to actually
+produce the adversary's puts with their `p` signatures intact, which
+is Step 3's burden (the simulation argument). -/
+
+/-- Open a `putBits` ciphertext: decrypt per confidentiality category
+    and unbundle, returning the encoded message with its integrity
+    signatures — the parts of `deserialize` that a forgery scan needs
+    (`deserialize` itself discards both). -/
+def openPut {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature) (P : Keystore PubKey PrivKey) (l : Label)
+    (c : Msg) : Option (Msg × List Signature) :=
+  codec.unbundle (decForLabel cs P l c)
+
+/-- The first signature in `sigs` sitting at a `p`-category position,
+    aligned with the integrity categories of `l` (the same alignment
+    `signForLabel` uses: `catKeysP` and `catKeys` list the same
+    principals in the same order, by `catKeysP_map`). Returns `none`
+    if no `p` category signs — in particular for a `putBits` the
+    program never signed through the oracle. -/
+def firstPSig {Signature PubKey PrivKey : Type}
+    (P : Keystore PubKey PrivKey) (p : Principal) (l : Label)
+    (sigs : List Signature) : Option Signature :=
+  (((catKeysP P l.I).zip sigs).find? (fun ((q, _, _), _) => decide (q = p))).map
+    Prod.snd
+
+/-- Scan one interaction history for a forgery: a `putBits` whose
+    ciphertext opens to a message `m` with a `p`-category signature
+    `σ` that verifies under `pk`, where `m` was never signed by the
+    oracle (`m ∉ queried`). Returns the first such `(m, σ)`. -/
+def extractForgeryGo {Msg Signature PubKey PrivKey : Type} [DecidableEq Msg]
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature) (P : Keystore PubKey PrivKey)
+    (p : Principal) (pk : PubKey) (queried : List Msg) :
+    List (RealInt Msg) → Option (Msg × Signature)
+  | [] => none
+  | .skip :: rest => extractForgeryGo cs codec P p pk queried rest
+  | .putBits c l _k :: rest =>
+      match openPut cs codec P l c with
+      | none => extractForgeryGo cs codec P p pk queried rest
+      | some (m, sigs) =>
+          match firstPSig P p l sigs with
+          | none => extractForgeryGo cs codec P p pk queried rest
+          | some σ =>
+              if cs.verify pk m σ = true then
+                if m ∈ queried then extractForgeryGo cs codec P p pk queried rest
+                else some (m, σ)
+              else extractForgeryGo cs codec P p pk queried rest
+
+/-- Scan every trace in a list of interaction histories for a
+    forgery, returning the first one found. -/
+def extractForgeryGoList {Msg Signature PubKey PrivKey : Type} [DecidableEq Msg]
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature) (P : Keystore PubKey PrivKey)
+    (p : Principal) (pk : PubKey) (queried : List Msg) :
+    List (List (RealInt Msg)) → Option (Msg × Signature)
+  | [] => none
+  | tr :: rest =>
+      match extractForgeryGo cs codec P p pk queried tr with
+      | none => extractForgeryGoList cs codec P p pk queried rest
+      | some (m, σ) => some (m, σ)
+
+/-- Extract a forgery from one instrumented run outcome: scan every
+    trace in the interaction distribution's support, in order, and
+    return the first forgery found, together with the query log. -/
+def extractForgery {Msg Signature PubKey PrivKey : Type} [DecidableEq Msg]
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature) (P : Keystore PubKey PrivKey)
+    (p : Principal) (pk : PubKey)
+    (inters : Dist (List (RealInt Msg))) (queried : List Msg) :
+    Option (Msg × Signature × List Msg) :=
+  match extractForgeryGoList cs codec P p pk queried (inters.map Prod.fst) with
+  | none => none
+  | some (m, σ) => some (m, σ, queried)
+
+/-- Soundness of the single-trace scan: whatever it returns verifies
+    under `pk` and was never queried. -/
+theorem extractForgeryGo_sound {Msg Signature PubKey PrivKey : Type} [DecidableEq Msg]
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature) (P : Keystore PubKey PrivKey)
+    (p : Principal) (pk : PubKey) (queried : List Msg)
+    (tr : List (RealInt Msg)) (m : Msg) (σ : Signature)
+    (h : extractForgeryGo cs codec P p pk queried tr = some (m, σ)) :
+    cs.verify pk m σ = true ∧ m ∉ queried := by
+  induction tr with
+  | nil => simp [extractForgeryGo] at h
+  | cons x rest ih =>
+      cases x with
+      | skip =>
+          have h' : extractForgeryGo cs codec P p pk queried rest = some (m, σ) := by
+            simpa [extractForgeryGo] using h
+          exact ih h'
+      | putBits c l k =>
+          cases hop : openPut cs codec P l c with
+          | none =>
+              have h' : extractForgeryGo cs codec P p pk queried rest = some (m, σ) := by
+                simpa [extractForgeryGo, hop] using h
+              exact ih h'
+          | some ms =>
+              obtain ⟨m', sigs⟩ := ms
+              cases hfp : firstPSig P p l sigs with
+              | none =>
+                  have h' : extractForgeryGo cs codec P p pk queried rest = some (m, σ) := by
+                    simpa [extractForgeryGo, hop, hfp] using h
+                  exact ih h'
+              | some σ' =>
+                  by_cases hver : cs.verify pk m' σ' = true
+                  · by_cases hmem : m' ∈ queried
+                    · have h' : extractForgeryGo cs codec P p pk queried rest = some (m, σ) := by
+                        simpa [extractForgeryGo, hop, hfp, hver, hmem] using h
+                      exact ih h'
+                    · have h2 : some (m', σ') = some (m, σ) := by
+                        simpa [extractForgeryGo, hop, hfp, hver, hmem] using h
+                      have heq : (m', σ') = (m, σ) := Option.some.inj h2
+                      obtain ⟨rfl, rfl⟩ := heq
+                      exact ⟨hver, hmem⟩
+                  · have h' : extractForgeryGo cs codec P p pk queried rest = some (m, σ) := by
+                      simpa [extractForgeryGo, hop, hfp, hver] using h
+                    exact ih h'
+
+/-- Soundness of the multi-trace scan: whatever it returns verifies
+    under `pk` and was never queried. -/
+theorem extractForgeryGoList_sound {Msg Signature PubKey PrivKey : Type}
+    [DecidableEq Msg]
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature) (P : Keystore PubKey PrivKey)
+    (p : Principal) (pk : PubKey) (queried : List Msg)
+    (trs : List (List (RealInt Msg))) (m : Msg) (σ : Signature)
+    (h : extractForgeryGoList cs codec P p pk queried trs = some (m, σ)) :
+    cs.verify pk m σ = true ∧ m ∉ queried := by
+  induction trs with
+  | nil => simp [extractForgeryGoList] at h
+  | cons tr rest ih =>
+      cases hg : extractForgeryGo cs codec P p pk queried tr with
+      | none =>
+          have h' : extractForgeryGoList cs codec P p pk queried rest = some (m, σ) := by
+            simpa [extractForgeryGoList, hg] using h
+          exact ih h'
+      | some ms =>
+          obtain ⟨m', σ'⟩ := ms
+          have h2 : some (m', σ') = some (m, σ) := by
+            simpa [extractForgeryGoList, hg] using h
+          have heq : (m', σ') = (m, σ) := Option.some.inj h2
+          obtain ⟨rfl, rfl⟩ := heq
+          exact extractForgeryGo_sound cs codec P p pk queried tr m σ hg
+
+/-- Soundness of forgery extraction: whatever `extractForgery`
+    returns verifies under `pk` and was never queried — exactly the
+    EUF experiment's winning condition. -/
+theorem extractForgery_sound {Msg Signature PubKey PrivKey : Type} [DecidableEq Msg]
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature) (P : Keystore PubKey PrivKey)
+    (p : Principal) (pk : PubKey)
+    (inters : Dist (List (RealInt Msg))) (queried : List Msg)
+    (m : Msg) (σ : Signature)
+    (h : extractForgery cs codec P p pk inters queried = some (m, σ, queried)) :
+    cs.verify pk m σ = true ∧ m ∉ queried := by
+  cases hg : extractForgeryGoList cs codec P p pk queried (inters.map Prod.fst) with
+  | none => simp [extractForgery, hg] at h
+  | some ms =>
+      obtain ⟨m', σ'⟩ := ms
+      have h2 : some (m', σ', queried) = some (m, σ, queried) := by
+        simpa [extractForgery, hg] using h
+      have heq : (m', σ', queried) = (m, σ, queried) := Option.some.inj h2
+      obtain ⟨rfl, rfl, rfl⟩ := heq
+      exact extractForgeryGoList_sound cs codec P p pk queried
+        (inters.map Prod.fst) m σ hg
+
+/- ## §16.5 The EUF wrapper `C(A)` — exhibited
+
+With the three §15.4 gaps closed, the wrapper is definable, and
+here it is. For a target principal `p` (whose integrity key is the
+challenge key) and a CTA adversary `A`, `eufWrapper` is an EUF
+adversary: given the challenge public key `pk` and a signing oracle,
+it
+
+* samples a fresh keystore for the protected principals `ps` and
+  combines it with the base keystore `P0`, exactly as
+  `ctaExperiment` does — then *embeds* the challenge key as `p`'s
+  entry (`embedChallengeKey`), with no private key;
+* runs the adversary's choice `(t, v0, v1, S, _)` under the
+  instrumented store layer for both secret values, with `p`'s
+  signing routed through the oracle;
+* scans both runs' traces for a forgery with `extractForgery`,
+  freshness checked against the *union* of the two runs' query logs
+  (both runs query the same oracle, so a message signed in either
+  run is not fresh);
+* returns the first forgery found, or — if neither run yields one —
+  queries the oracle on a dummy message and returns it as queried,
+  a deliberately losing answer (no `Inhabited Signature` assumption
+  needed).
+
+Two honest caveats, both Step 3's burden, not proved here. First,
+the simulated keystore differs from the real game's: `p` has no
+private key in it, so `catKeys` resolves fewer confidentiality
+categories for `p`'s labels (fewer encryption layers) — the round
+trip still holds, since `serialize` and `deserialize` use the same
+`catKeys`, and one-step agreement (`realStepFnI_agree`) says the
+instrumented run's real configurations match the uninstrumented
+run's when the oracle is the keystore's own signing, but relating
+forgery probability in this simulation to the real game is the
+simulation argument, not proved here. Second, extraction
+completeness is not proved: `extractForgery_sound` says whatever is
+returned is a genuine forgery, but nothing here proves that a
+forgery the strategy injects is always found — that needs the
+instrumented run to actually surface the adversary's puts with
+their `p` signatures intact. -/
+
+/-- Embed the challenge key in a keystore: principal `p`'s entry
+    becomes `(pk, none)` — the challenge public key with NO private
+    key. The entry is consed on the front, so `List.lookup` finds it
+    first and any existing `p` entry is shadowed. `catKeysP` skips
+    principals with no private key, so the challenge key never
+    appears in `catKeys` and honest signing for `p` can only go
+    through the oracle. -/
+def embedChallengeKey {PubKey PrivKey : Type}
+    (P : Keystore PubKey PrivKey) (p : Principal) (pk : PubKey) :
+    Keystore PubKey PrivKey :=
+  (p, (pk, none)) :: P
+
+/-- The embedded key is what `lookup` finds for `p` (shadowing any
+    existing entry). -/
+theorem embedChallengeKey_lookup {PubKey PrivKey : Type}
+    (P : Keystore PubKey PrivKey) (p : Principal) (pk : PubKey) :
+    (embedChallengeKey P p pk).lookup p = some (pk, none) := by
+  simp [embedChallengeKey]
+
+/-- The EUF wrapper `C(A, P0, ps, j, n, p)` — of the
+    `EUFWrapperFamily` type, with the `PubKey` parameter dropped: the
+    game now supplies `pk` to the adversary (gap (a)), so the wrapper
+    receives it as its first argument and embeds it itself. -/
+def eufWrapper {Msg Signature PubKey PrivKey : Type} [DecidableEq Msg]
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature)
+    (A : CTAAdversary (lioModel cs codec)) (P0 : Keystore PubKey PrivKey)
+    (ps : List String) (j n : Nat) (p : Principal) :
+    EUFAdversary Msg Signature PubKey :=
+  fun pk oracle => do
+    let M := lioModel cs codec
+    let P' ← M.genKeystore ps n
+    let P := embedChallengeKey (M.combine P0 P') p pk
+    let (t, v0, v1, S, _A2) ← A (M.pub P)
+    let (inters0, queried0) ← stepPI cs codec oracle p P
+      (M.authorityOf P0) (M.startLabel P) (M.applyTerm t v0) S j
+    let (inters1, queried1) ← stepPI cs codec oracle p P
+      (M.authorityOf P0) (M.startLabel P) (M.applyTerm t v1) S j
+    let queried := queried0 ++ queried1
+    match extractForgery cs codec P p pk inters0 queried with
+    | some (m, σ, q) => pure (m, σ, q)
+    | none =>
+        match extractForgery cs codec P p pk inters1 queried with
+        | some (m, σ, q) => pure (m, σ, q)
+        | none => do
+            let dummy := codec.encode (Val.unit, Val.unit, 0)
+            let σ ← oracle dummy
+            pure (dummy, σ, [dummy])
+
+/-! #### §16.6 — The bound, updated (the `∃ C` is gone)
+
+    The bound is defined here, not in §15.5: its EUF term uses the
+    exhibited wrapper `eufWrapper` (§16.5), which can only be
+    defined after the instrumented store layer (§16.1–§16.4), and
+    Lean definitions must precede their uses. The exact change to
+    `ctaBound_lio`, made 2026-11-30:
+
+    * BEFORE (§15.5 as pushed): the EUF term was `eufAdvantage cs C
+      n` for `∃ C : EUFAdversary Msg Signature PubKey` — an explicit
+      weakening, since `C` was not exhibited (§15.4).
+    * AFTER: the EUF term is `Frac.sum (ps.map fun p =>
+      eufAdvantage cs (eufWrapper cs codec A P0 ps j n p) n)` — the
+      explicit sum, over the protected principals `p ∈ ps`, of the
+      exhibited wrapper's advantage. No other part of the bound
+      changed.
+    * `EUFWrapperFamily` (§15.4) lost its `PubKey` parameter: the
+      game now supplies `pk` to the adversary, so the wrapper
+      receives it as its first argument and embeds it itself
+      (`eufWrapper`, §16.5).
+
+    The bound is still STATED, NOT PROVED. What remains open is
+    unchanged from §15: Step 1 (the ≍ relation and its hybrid
+    argument), Step 3 (step-metafunction indistinguishability —
+    including relating forgery probability in the wrapper's
+    simulation, where `p` has no private key, to the real game, and
+    extraction completeness), and the ppt model. -/
 
 /-- The restated main theorem for `lioModel` (Theorem 5.3, concrete
     bounds), STATED, NOT PROVED: for every CTA adversary `A` against
@@ -7708,19 +8561,12 @@ abbrev EUFWrapperFamily {Msg Signature PubKey PrivKey : Type}
     side condition as `CTA_secure`), the CTA advantage at security
     parameter `n` is at most the sum, over the `q = hybridCount`
     hybrid positions, of the CPA advantages of the wrapper
-    adversaries `B_i(A)` of §15.3, plus the EUF-CMA advantage of
-    *some* EUF adversary `C`. The `∃ C` is a weakening, stated
-    explicitly: `C` is not exhibited here (see §15.4 — the framework
-    cannot yet define it), so the bound as stated is substantive
-    only for schemes where no trivial high-advantage forger exists,
-    i.e. EUF-secure ones; exhibiting `C` is the next step, after the
-    instrumented store layer and the `pk`-carrying EUF game. What is
-    NOT claimed: the asymptotic implication `CPA_secure → CTA_secure`
-    (see the §15 header on the diagonal), nor anything about Steps
-    1 and 3 themselves — the ≍ relation, the hybrid argument, and
-    step-metafunction indistinguishability are still open, and the
-    bound's truth relies on them (alignment of the two runs, and the
-    wrapper messages' equal length). -/
+    adversaries `B_i(A)` of §15.3, plus the sum, over the protected
+    principals `p ∈ ps`, of the EUF-CMA advantages of the exhibited
+    wrapper adversaries `C(A, p) = eufWrapper ... p` of §16.5.
+    (Defined here rather than in §15.5 because it needs the
+    exhibited wrapper; see the §16.6 header for the exact change
+    from the `∃ C` version.) -/
 def ctaBound_lio {Msg Signature PubKey PrivKey : Type} [DecidableEq Msg]
     (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
     (codec : Codec Msg Signature) : Prop :=
@@ -7730,9 +8576,338 @@ def ctaBound_lio {Msg Signature PubKey PrivKey : Type} [DecidableEq Msg]
       c ∈ (A pubs).map Prod.fst →
         CTAChoice.valid (lioModel cs codec)
           ((lioModel cs codec).authorityOf P0) c) →
-    ∃ C : EUFAdversary Msg Signature,
-      ctaAdvantage (lioModel cs codec) P0 A ps j n ≤
-        Frac.add
-          (Frac.sum ((List.range (hybridCount cs codec A P0 ps j n)).map
-            fun i => cpaAdvantage cs (cpaWrapper cs codec A P0 ps j n i) n))
-          (eufAdvantage cs C n)
+    ctaAdvantage (lioModel cs codec) P0 A ps j n ≤
+      Frac.add
+        (Frac.sum ((List.range (hybridCount cs codec A P0 ps j n)).map
+          fun i => cpaAdvantage cs (cpaWrapper cs codec A P0 ps j n i) n))
+        (Frac.sum (ps.map
+          fun p => eufAdvantage cs (eufWrapper cs codec A P0 ps j n p) n))
+
+/- ## §16.7 Run-level agreement (one-step agreement, lifted)
+
+    The one-step agreement lifts to whole runs. The chain needs two
+    distribution lemmas (`distMap_comp`, `distMap_bind_congr`) and
+    one fact about the instrumented step: it never changes the
+    keystore (`realStepFnI_keystore`), so the oracle-agreement
+    hypothesis survives from step to step. -/
+
+/-- Projecting twice is projecting the composition. -/
+theorem distMap_comp {α β γ : Type} (f : β → γ) (g : α → β) (d : Dist α) :
+    distMap f (distMap g d) = distMap (f ∘ g) d := by
+  simp [distMap, List.map_map]
+
+/-- Projecting an append is appending the projections. -/
+theorem distMap_append {α β : Type} (π : α → β) (l1 l2 : Dist α) :
+    distMap π (l1 ++ l2) = distMap π l1 ++ distMap π l2 := by
+  simp [distMap, List.map_append]
+
+/-- Projecting commutes with the weight-multiplication map of
+    `Dist.bind`: the projection acts on the outcome, the
+    multiplication on the weight, so the two maps commute. -/
+theorem distMap_map_mul {α β : Type} (π : α → β) (w : Frac) (l : Dist α) :
+    distMap π (l.map (fun (b, w') => (b, Frac.mul w w'))) =
+      (distMap π l).map (fun (b, w') => (b, Frac.mul w w')) := by
+  simp only [distMap, List.map_map]
+  congr 1
+
+/-- Bind congruence through a projection: if the first distributions
+    project to each other and the continuations project to each other
+    on the first distribution's support, the projected bind equals
+    the second bind. -/
+theorem distMap_bind_congr {α β : Type} (π : α → β) {d1 : Dist α} {d2 : Dist β}
+    {f : α → Dist α} {g : β → Dist β}
+    (hd : distMap π d1 = d2)
+    (h : ∀ a ∈ d1.map Prod.fst, distMap π (f a) = g (π a)) :
+    distMap π (Dist.bind d1 f) = Dist.bind d2 g := by
+  induction d1 generalizing d2 with
+  | nil =>
+      simp only [Dist.bind, distMap, List.map_nil, List.bind_nil] at hd ⊢
+      subst hd
+      rfl
+  | cons p rest ih =>
+      obtain ⟨a, w⟩ := p
+      have h1 : distMap π (f a) = g (π a) := h a (List.mem_cons_self _ _)
+      have h2 : ∀ a' ∈ rest.map Prod.fst, distMap π (f a') = g (π a') :=
+        fun a' ha' => h a' (List.mem_cons_of_mem _ ha')
+      have htail : distMap π (Dist.bind rest f) = Dist.bind (distMap π rest) g :=
+        ih rfl h2
+      rw [← hd]
+      show distMap π ((f a).map (fun (b, w') => (b, Frac.mul w w')) ++
+          Dist.bind rest f) =
+        (g (π a)).map (fun (b, w') => (b, Frac.mul w w')) ++
+          Dist.bind (distMap π rest) g
+      rw [distMap_append, distMap_map_mul, h1, htail]
+
+/-- Membership in a mapped pure distribution. -/
+theorem mem_pure_fst {α : Type} (a b : α) :
+    b ∈ (Dist.pure a).map Prod.fst ↔ b = a := by
+  simp [Dist.pure]
+
+/-- Membership in a mapped bind: `b` is in the support of the
+    projected bind iff it is in the projected continuation of some
+    outcome of the first distribution. -/
+theorem mem_bind_fst {α β : Type} (d : Dist α) (f : α → Dist β) (b : β) :
+    b ∈ (Dist.bind d f).map Prod.fst ↔
+      ∃ a ∈ d.map Prod.fst, b ∈ (f a).map Prod.fst := by
+  constructor
+  · intro h
+    rw [List.mem_map] at h
+    obtain ⟨x, hx, rfl⟩ := h
+    rw [Dist.bind, List.mem_bind] at hx
+    obtain ⟨⟨a, w⟩, haw, hx⟩ := hx
+    rw [List.mem_map] at hx
+    obtain ⟨y, hy, hyx⟩ := hx
+    refine ⟨a, List.mem_map.mpr ⟨(a, w), haw, rfl⟩, ?_⟩
+    rw [List.mem_map]
+    have hyx' : (y.fst, Frac.mul w y.snd) = x := hyx
+    have hfst : Prod.fst x = y.fst := by rw [← hyx']
+    exact ⟨y, hy, hfst.symm⟩
+  · rintro ⟨a, ha, hb⟩
+    rw [List.mem_map] at ha ⊢
+    obtain ⟨⟨a', w⟩, haw, rfl⟩ := ha
+    obtain ⟨y, hy, hyfst⟩ := (List.mem_map.mp hb)
+    refine ⟨(y.fst, Frac.mul w y.snd), ?_, hyfst⟩
+    rw [Dist.bind, List.mem_bind]
+    exact ⟨(a', w), haw, List.mem_map.mpr ⟨y, hy, rfl⟩⟩
+
+/-- The instrumented step never changes the keystore: every outcome
+    of `realStepFnI` carries the input's keystore. The oracle
+    agreement hypothesis therefore survives from step to step. -/
+theorem realStepFnI_keystore {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature) (oracle : Msg → Dist Signature)
+    (p : Principal) (ell : Label) (rci : RealCfgI Msg PubKey PrivKey)
+    (rci' : RealCfgI Msg PubKey PrivKey)
+    (hmem : rci' ∈ (realStepFnI cs codec oracle p ell rci).map Prod.fst) :
+    rci'.rc.keystore = rci.rc.keystore := by
+  cases hfind : findRedex rci.rc.cfg.term with
+  | none =>
+      simp only [realStepFnI, hfind] at hmem
+      rw [mem_pure_fst] at hmem
+      subst hmem
+      rfl
+  | some er =>
+      obtain ⟨E, r⟩ := er
+      simp only [realStepFnI, hfind] at hmem
+      split at hmem
+      · -- store case
+        split at hmem
+        · rw [mem_bind_fst] at hmem
+          obtain ⟨c, _, hmem⟩ := hmem
+          rw [mem_pure_fst] at hmem
+          subst hmem
+          rfl
+        · rw [mem_pure_fst] at hmem
+          subst hmem
+          rfl
+      · -- fetch case
+        split at hmem
+        · rw [mem_bind_fst] at hmem
+          obtain ⟨R, _, hmem⟩ := hmem
+          split at hmem
+          · rw [mem_pure_fst] at hmem
+            subst hmem
+            rfl
+          · split at hmem
+            · rw [mem_pure_fst] at hmem
+              subst hmem
+              rfl
+            · split at hmem
+              · rw [mem_pure_fst] at hmem
+                subst hmem
+                rfl
+              · rw [mem_pure_fst] at hmem
+                subst hmem
+                rfl
+        · rw [mem_pure_fst] at hmem
+          subst hmem
+          rfl
+      · -- pure / stuck case
+        split at hmem
+        · rw [mem_pure_fst] at hmem
+          subst hmem
+          rfl
+        · rw [mem_pure_fst] at hmem
+          subst hmem
+          rfl
+
+/-- Keystore preservation for `runUntilLowI`: every outcome of the
+    until-low run carries the input's keystore. -/
+theorem runUntilLowI_keystore {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature) (oracle : Msg → Dist Signature)
+    (p : Principal) (ell : Label)
+    (fuel : Nat) (rci : RealCfgI Msg PubKey PrivKey)
+    (rci' : RealCfgI Msg PubKey PrivKey)
+    (hmem : rci' ∈ (runUntilLowI cs codec oracle p ell fuel rci).map Prod.fst) :
+    rci'.rc.keystore = rci.rc.keystore := by
+  induction fuel generalizing rci with
+  | zero =>
+      simp only [runUntilLowI] at hmem
+      rw [mem_pure_fst] at hmem
+      subst hmem
+      rfl
+  | succ fuel ih =>
+      simp only [runUntilLowI] at hmem
+      split at hmem
+      · rw [mem_pure_fst] at hmem
+        subst hmem
+        rfl
+      · rw [mem_bind_fst] at hmem
+        obtain ⟨rci'', hmem'', hmem⟩ := hmem
+        have h1 : rci''.rc.keystore = rci.rc.keystore :=
+          realStepFnI_keystore cs codec oracle p ell rci rci'' hmem''
+        have h2 : rci'.rc.keystore = rci''.rc.keystore := ih rci'' hmem
+        rw [h2, h1]
+
+/-- Keystore preservation for `lowStepFnI`. -/
+theorem lowStepFnI_keystore {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature) (oracle : Msg → Dist Signature)
+    (p : Principal) (ell : Label)
+    (S : Dist (List (RealInt Msg)) → Dist (List (RealInt Msg)))
+    (fuel : Nat) (rci : RealCfgI Msg PubKey PrivKey)
+    (rci' : RealCfgI Msg PubKey PrivKey)
+    (hmem : rci' ∈ (lowStepFnI cs codec oracle p ell S fuel rci).map Prod.fst) :
+    rci'.rc.keystore = rci.rc.keystore := by
+  simp only [lowStepFnI] at hmem
+  rw [mem_bind_fst] at hmem
+  obtain ⟨rci'', hmem'', hmem⟩ := hmem
+  have h1 : rci''.rc.keystore =
+      ({ rci with rc := { rci.rc with inters := S rci.rc.inters } }).rc.keystore :=
+    realStepFnI_keystore cs codec oracle p ell
+      { rci with rc := { rci.rc with inters := S rci.rc.inters } } rci'' hmem''
+  have h2 : rci'.rc.keystore = rci''.rc.keystore :=
+    runUntilLowI_keystore cs codec oracle p ell fuel rci'' rci' hmem
+  rw [h2]
+  exact h1
+
+/-- Run-level agreement for `runUntilLow`: projecting the
+    instrumented until-low run gives the uninstrumented until-low
+    run, when the oracle is the keystore's own signing for `p`. -/
+theorem runUntilLowI_agree {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature) (oracle : Msg → Dist Signature)
+    (p : Principal) (ell : Label)
+    (fuel : Nat) (rci : RealCfgI Msg PubKey PrivKey)
+    (hlookup : ∃ pk sk, rci.rc.keystore.lookup p = some (pk, some sk) ∧
+      ∀ m, oracle m = cs.sign sk m) :
+    distMap (fun rci => rci.rc) (runUntilLowI cs codec oracle p ell fuel rci) =
+      runUntilLow cs codec ell fuel rci.rc := by
+  induction fuel generalizing rci with
+  | zero => rfl
+  | succ fuel ih =>
+      simp only [runUntilLowI, runUntilLow]
+      split
+      · rfl
+      · apply distMap_bind_congr
+        · exact realStepFnI_agree cs codec oracle p ell rci hlookup
+        · intro rci' hmem
+          obtain ⟨pk, sk, hlook, horacle⟩ := hlookup
+          have hks : rci'.rc.keystore = rci.rc.keystore :=
+            realStepFnI_keystore cs codec oracle p ell rci rci' hmem
+          exact ih rci' ⟨pk, sk, by rw [hks]; exact hlook, horacle⟩
+
+/-- Run-level agreement for one low step. -/
+theorem lowStepFnI_agree {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature) (oracle : Msg → Dist Signature)
+    (p : Principal) (ell : Label)
+    (S : Dist (List (RealInt Msg)) → Dist (List (RealInt Msg)))
+    (fuel : Nat) (rci : RealCfgI Msg PubKey PrivKey)
+    (hlookup : ∃ pk sk, rci.rc.keystore.lookup p = some (pk, some sk) ∧
+      ∀ m, oracle m = cs.sign sk m) :
+    distMap (fun rci => rci.rc) (lowStepFnI cs codec oracle p ell S fuel rci) =
+      lowStepFn cs codec ell S fuel rci.rc := by
+  simp only [lowStepFnI, lowStepFn]
+  apply distMap_bind_congr
+  · exact realStepFnI_agree cs codec oracle p ell
+      { rci with rc := { rci.rc with inters := S rci.rc.inters } }
+      (by obtain ⟨pk, sk, hlook, horacle⟩ := hlookup
+          exact ⟨pk, sk, hlook, horacle⟩)
+  · intro rci' hmem
+    obtain ⟨pk, sk, hlook, horacle⟩ := hlookup
+    have hks : rci'.rc.keystore =
+        ({ rci with rc := { rci.rc with inters := S rci.rc.inters } }).rc.keystore :=
+      realStepFnI_keystore cs codec oracle p ell
+        { rci with rc := { rci.rc with inters := S rci.rc.inters } } rci' hmem
+    exact runUntilLowI_agree cs codec oracle p ell fuel rci'
+      ⟨pk, sk, by rw [hks]; exact hlook, horacle⟩
+
+/-- Run-level agreement for `j` low steps. -/
+theorem stepPGoI_agree {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature) (oracle : Msg → Dist Signature)
+    (p : Principal) (ell : Label)
+    (S : Dist (List (RealInt Msg)) → Dist (List (RealInt Msg)))
+    (fuel : Nat) (j : Nat) (d : Dist (RealCfgI Msg PubKey PrivKey))
+    (hlookup : ∀ rci ∈ d.map Prod.fst, ∃ pk sk,
+      rci.rc.keystore.lookup p = some (pk, some sk) ∧
+        ∀ m, oracle m = cs.sign sk m) :
+    distMap (fun rci => rci.rc) (stepPGoI cs codec oracle p ell S fuel j d) =
+      stepPGo cs codec ell S fuel j (distMap (fun rci => rci.rc) d) := by
+  induction j generalizing d with
+  | zero => rfl
+  | succ j ih =>
+      simp only [stepPGoI, stepPGo]
+      have hbind : distMap (fun rci => rci.rc)
+          (Dist.bind d (lowStepFnI cs codec oracle p ell S fuel)) =
+          Dist.bind (distMap (fun rci => rci.rc) d)
+            (lowStepFn cs codec ell S fuel) := by
+        apply distMap_bind_congr
+        · rfl
+        · intro rci' hmem'
+          exact lowStepFnI_agree cs codec oracle p ell S fuel rci'
+            (hlookup rci' hmem')
+      have htrans : ∀ rci'' ∈
+          (Dist.bind d (lowStepFnI cs codec oracle p ell S fuel)).map Prod.fst,
+          ∃ pk sk, rci''.rc.keystore.lookup p = some (pk, some sk) ∧
+            ∀ m, oracle m = cs.sign sk m := by
+        intro rci'' hmem''
+        rw [mem_bind_fst] at hmem''
+        obtain ⟨rci', hmem', hmem''⟩ := hmem''
+        obtain ⟨pk, sk, hlook, horacle⟩ := hlookup rci' hmem'
+        have hks : rci''.rc.keystore = rci'.rc.keystore :=
+          lowStepFnI_keystore cs codec oracle p ell S fuel rci' rci'' hmem''
+        exact ⟨pk, sk, by rw [hks]; exact hlook, horacle⟩
+      have hih := ih (Dist.bind d (lowStepFnI cs codec oracle p ell S fuel)) htrans
+      rw [hih, hbind]
+
+/-- Run-level agreement for whole runs: projecting the instrumented
+    `step^ℓ_P` run's interaction distributions gives the
+    uninstrumented run's — when the oracle is the keystore's own
+    signing for `p`. (The query log is dropped by the `Prod.fst`
+    projection; the agreement is about interaction distributions.) -/
+theorem stepPI_agree {Msg Signature PubKey PrivKey : Type} [DecidableEq Msg]
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature) (oracle : Msg → Dist Signature)
+    (p : Principal) (P : Keystore PubKey PrivKey)
+    (ell : Label) (lcur0 : Label) (t : Term)
+    (S : Dist (List (RealInt Msg)) → Dist (List (RealInt Msg))) (j : Nat)
+    (hlookup : ∃ pk sk, P.lookup p = some (pk, some sk) ∧
+      ∀ m, oracle m = cs.sign sk m) :
+    distMap Prod.fst (stepPI cs codec oracle p P ell lcur0 t S j) =
+      stepP cs codec P ell lcur0 t S j := by
+  -- Name the initial instrumented configuration once (the literal
+  -- is stepPI's `initI`, written out here so the statements below
+  -- need not repeat it).
+  let initI : RealCfgI Msg PubKey PrivKey :=
+    { rc := { cfg := ⟨lcur0, clearanceLabel P, t⟩,
+              inters := Dist.pure [], versions := fun _ => 0, keystore := P },
+      queried := [] }
+  have h1 : distMap Prod.fst (stepPI cs codec oracle p P ell lcur0 t S j) =
+      distMap (fun rc => rc.inters)
+        (distMap (fun rci => rci.rc)
+          (stepPGoI cs codec oracle p ell S 1024 j (Dist.pure initI))) := by
+    simp only [stepPI, distMap_comp]
+    rfl
+  rw [h1]
+  have hinit : ∀ rci ∈ (Dist.pure initI).map Prod.fst,
+      ∃ pk sk, rci.rc.keystore.lookup p = some (pk, some sk) ∧
+        ∀ m, oracle m = cs.sign sk m := by
+    intro rci hmem
+    rw [mem_pure_fst] at hmem
+    subst hmem
+    exact hlookup
+  rw [stepPGoI_agree cs codec oracle p ell S 1024 j _ hinit]
+  rfl
