@@ -7776,7 +7776,7 @@ abbrev EUFWrapperFamily {Msg Signature PubKey PrivKey : Type}
     per *principal*, not per public key: `serialize` resolves each
     integrity category to a key via `catKey`, which returns only the
     key pair — the resolving principal is lost. The instrumented
-    layer therefore resolves categories with `catKeyP` (§16.1),
+    layer therefore resolves categories with `catKeyPO` (§16.1),
     which returns the resolving principal too, and routes signing
     through the oracle exactly for the categories that resolve to
     the target principal `p` (§16.2, `signLayersOracle`,
@@ -7785,7 +7785,12 @@ abbrev EUFWrapperFamily {Msg Signature PubKey PrivKey : Type}
     `p` uses that key. Routing by public key would not work: the
     challenge entry is `(pk, none)` — the wrapper has no private
     key — and `catKey` skips principals with no private key, so the
-    challenge key never appears in `catKeys`. The uninstrumented
+    challenge key never appears in `catKeys`. The resolution is
+    "the first principal that has a key OR is `p`" (§32): a
+    keyless `p` entry resolves as an oracle-routed layer, so
+    honest signing for `p` goes through the oracle. (The original
+    `catKeyP` resolution, which required a private key, made the
+    simulation vacuous — §31.2, fixed in §32.) The uninstrumented
     `stepP` / `realStepFn` are untouched; the instrumented
     `realStepFnI` (§16.3) is a separate definition, and it agrees
     with `realStepFn` — as a projected distribution equality —
@@ -7803,8 +7808,9 @@ abbrev EUFWrapperFamily {Msg Signature PubKey PrivKey : Type}
     oracle to sign it. `extractForgery` (§16.4) scans a trace for
     exactly that, and `extractForgery_sound` proves what it returns
     satisfies the EUF win condition. (Completeness — that it finds
-    a forgery whenever the trace contains one — is NOT proved here;
-    it is Step 3's burden, stated as an open point in §16.4.)
+    a forgery whenever the trace contains one — is proved in §31.1
+    (`extractForgeryGo_complete`, `extractForgeryGo_iff`,
+    `extractForgery_isSome_iff`).)
 
     The EUF wrapper `C(A)` (§16.5, `eufWrapper`) is then a real
     function of the type `EUFWrapperFamily` stated in §15.4, with
@@ -7823,11 +7829,15 @@ abbrev EUFWrapperFamily {Msg Signature PubKey PrivKey : Type}
     confidentiality categories resolve differently from the real
     run's — `p` has no private key in the simulated keystore, so
     `catKey` skips `p` and those categories contribute fewer
-    encryption layers. That does not break the round trip
-    (`serialize` and `deserialize` use the same `catKeys`, so a
-    stored value still deserializes), but the trace's ciphertexts
-    differ from the real run's — the simulation is faithful for
-    the *values* the program sees, and relating the forgery
+    encryption layers. The round trip still holds, but through the
+    oracle-aware `deserializeOracle` (§32): `serializeOracle`
+    emits a longer signature list than `serialize`, so plain
+    `deserialize`'s positional check would misalign — the
+    instrumented fetch verifies against the routing keys instead,
+    and the round trip is proved
+    (`deserializeOracle_serializeOracle`). The trace's ciphertexts
+    still differ from the real run's — the simulation is faithful
+    for the *values* the program sees, and relating the forgery
     probability in the simulation to the forgery probability in
     the real game is part of Step 3, not proved here. The wrapper
     runs the program twice and scans both traces, so a forgery in
@@ -7919,19 +7929,274 @@ theorem catKeyP_lookup {PubKey PrivKey : Type} {P : Keystore PubKey PrivKey}
               obtain ⟨rfl, rfl, rfl⟩ := heq
               exact hlook
 
+/-- The oracle-routing category key for one clause, tagged with the
+    resolving principal (§32): like `catKeyP`, but the target
+    principal `p` resolves even when its keystore entry has NO
+    private key — that entry is the oracle-routed one, `(p, pk,
+    none)`. A clause resolves to the first principal that has a
+    private key OR is the target `p`; a keyless non-target
+    principal is skipped, as in `catKeyP`. This is the fix for the
+    §31.2 routing vacuity: `catKeyP` never resolves the keyless
+    challenge entry, so the oracle was never invoked; `catKeyPO`
+    resolves it as an oracle-routed layer. -/
+def catKeyPO {PubKey PrivKey : Type} (P : Keystore PubKey PrivKey)
+    (p : Principal) (cl : Clause) : Option (Principal × PubKey × Option PrivKey) :=
+  match cl with
+  | [] => none
+  | q :: rest =>
+      match P.lookup q with
+      | some (pk, some sk) => some (q, pk, some sk)
+      | some (pk, none) => if q = p then some (q, pk, none) else catKeyPO P p rest
+      | none => catKeyPO P p rest
+
+/-- The oracle-routing category keys for a list of clauses. -/
+def catKeysPO {PubKey PrivKey : Type} (P : Keystore PubKey PrivKey)
+    (p : Principal) (cls : List Clause) : List (Principal × PubKey × Option PrivKey) :=
+  cls.filterMap (catKeyPO P p)
+
+/-- Membership in `catKeysPO`, as for `mem_catKeysP`. -/
+theorem mem_catKeysPO {PubKey PrivKey : Type} {P : Keystore PubKey PrivKey}
+    {p : Principal} {cls : List Clause} {q : Principal} {pk : PubKey}
+    {skopt : Option PrivKey} :
+    (q, pk, skopt) ∈ catKeysPO P p cls ↔
+      ∃ cl ∈ cls, catKeyPO P p cl = some (q, pk, skopt) := by
+  simp only [catKeysPO, List.mem_filterMap]
+
+/-- An oracle-routing resolution uses that principal's keystore
+    entry — with the `Option` recording whether it has a key. -/
+theorem catKeyPO_lookup {PubKey PrivKey : Type} {P : Keystore PubKey PrivKey}
+    {p : Principal} {cl : Clause} {q : Principal} {pk : PubKey}
+    {skopt : Option PrivKey}
+    (h : catKeyPO P p cl = some (q, pk, skopt)) :
+    P.lookup q = some (pk, skopt) := by
+  induction cl with
+  | nil => simp [catKeyPO] at h
+  | cons r rest ih =>
+      cases hlook : P.lookup r with
+      | none =>
+          have hr : catKeyPO P p rest = some (q, pk, skopt) := by
+            have h' : catKeyPO P p (r :: rest) = some (q, pk, skopt) := h
+            simp only [catKeyPO, hlook] at h'
+            exact h'
+          exact ih hr
+      | some v =>
+          obtain ⟨pk', skopt'⟩ := v
+          cases skopt' with
+          | none =>
+              by_cases hrp : r = p
+              · have h' : catKeyPO P p (r :: rest) = some (q, pk, skopt) := h
+                simp only [catKeyPO, hlook, if_pos hrp] at h'
+                have heq : (r, pk', none) = (q, pk, skopt) := Option.some.inj h'
+                obtain ⟨rfl, rfl, rfl⟩ := heq
+                exact hlook
+              · have hr : catKeyPO P p rest = some (q, pk, skopt) := by
+                  have h' : catKeyPO P p (r :: rest) = some (q, pk, skopt) := h
+                  simp only [catKeyPO, hlook, if_neg hrp] at h'
+                  exact h'
+                exact ih hr
+          | some sk' =>
+              have h' : catKeyPO P p (r :: rest) = some (q, pk, skopt) := h
+              simp only [catKeyPO, hlook] at h'
+              have heq : (r, pk', some sk') = (q, pk, skopt) := Option.some.inj h'
+              obtain ⟨rfl, rfl, rfl⟩ := heq
+              exact hlook
+
+/-- A `none` (oracle-routed) entry only ever resolves the target:
+    the `if` in `catKeyPO` guards it. -/
+theorem catKeyPO_none_target {PubKey PrivKey : Type} {P : Keystore PubKey PrivKey}
+    {p : Principal} {cl : Clause} {q : Principal} {pk : PubKey}
+    (h : catKeyPO P p cl = some (q, pk, none)) : q = p := by
+  induction cl with
+  | nil => simp [catKeyPO] at h
+  | cons r rest ih =>
+      cases hlook : P.lookup r with
+      | none =>
+          have hr : catKeyPO P p rest = some (q, pk, none) := by
+            have h' : catKeyPO P p (r :: rest) = some (q, pk, none) := h
+            simp only [catKeyPO, hlook] at h'
+            exact h'
+          exact ih hr
+      | some v =>
+          obtain ⟨pk', skopt'⟩ := v
+          cases skopt' with
+          | none =>
+              by_cases hrp : r = p
+              · have h' : catKeyPO P p (r :: rest) = some (q, pk, none) := h
+                simp only [catKeyPO, hlook, if_pos hrp] at h'
+                have heq : (r, pk', none) = (q, pk, none) := Option.some.inj h'
+                obtain ⟨rfl, _, _⟩ := heq
+                exact hrp
+              · have hr : catKeyPO P p rest = some (q, pk, none) := by
+                  have h' : catKeyPO P p (r :: rest) = some (q, pk, none) := h
+                  simp only [catKeyPO, hlook, if_neg hrp] at h'
+                  exact h'
+                exact ih hr
+          | some sk' =>
+              have h' : catKeyPO P p (r :: rest) = some (q, pk, none) := h
+              simp only [catKeyPO, hlook] at h'
+              have heq : (r, pk', some sk') = (q, pk, none) := Option.some.inj h'
+              have hcontra : (some sk' : Option PrivKey) = none :=
+                congrArg (fun t => t.2.2) heq
+              exact Option.noConfusion hcontra
+
+/-- When the target has a private key, oracle-routing resolution is
+    just principal-tagged resolution with the key wrapped in `some`. -/
+theorem catKeyPO_eq_catKeyP_of_has_priv {PubKey PrivKey : Type}
+    {P : Keystore PubKey PrivKey} {p : Principal} {cl : Clause}
+    {pk : PubKey} {sk : PrivKey}
+    (hlookup : P.lookup p = some (pk, some sk)) :
+    catKeyPO P p cl = (catKeyP P cl).map (fun (q, pk', sk') => (q, pk', some sk')) := by
+  induction cl with
+  | nil => rfl
+  | cons r rest ih =>
+      cases hlook : P.lookup r with
+      | none =>
+          simp only [catKeyPO, catKeyP, hlook]
+          exact ih
+      | some v =>
+          obtain ⟨pk', skopt'⟩ := v
+          cases skopt' with
+          | none =>
+              by_cases hrp : r = p
+              · have h1 : P.lookup p = some (pk', none) := hrp ▸ hlook
+                have hcontra : (pk', none) = (pk, some sk) :=
+                  Option.some.inj (h1.symm.trans hlookup)
+                exact Option.noConfusion (congrArg Prod.snd hcontra)
+              · simp only [catKeyPO, catKeyP, hlook, if_neg hrp]
+                exact ih
+          | some sk' =>
+              simp only [catKeyPO, catKeyP, hlook, Option.map_some']
+
+/-- `filterMap` congruence on membership: pointwise-equal resolvers
+    give equal filtered lists. (The §30 `filterMap_congr_mem` is
+    defined after §16, so this local copy is used here.) -/
+theorem filterMap_congr_of_mem {α β : Type} {f g : α → Option β} {l : List α}
+    (h : ∀ x ∈ l, f x = g x) : l.filterMap f = l.filterMap g := by
+  induction l with
+  | nil => rfl
+  | cons x rest ih =>
+      have hx : f x = g x := h x (List.mem_cons_self _ _)
+      have hrest : ∀ y ∈ rest, f y = g y := fun y hy => h y (List.mem_cons_of_mem _ hy)
+      simp only [List.filterMap_cons, hx, ih hrest]
+
+/-- List-level version: when the target has a private key, the
+    oracle-routing list is the principal-tagged list with keys
+    wrapped in `some`. -/
+theorem catKeysPO_eq_catKeysP_of_has_priv {PubKey PrivKey : Type}
+    {P : Keystore PubKey PrivKey} {p : Principal} {cls : List Clause}
+    {pk : PubKey} {sk : PrivKey}
+    (hlookup : P.lookup p = some (pk, some sk)) :
+    catKeysPO P p cls =
+      (catKeysP P cls).map (fun (q, pk', sk') => (q, pk', some sk')) := by
+  simp only [catKeysPO, catKeysP, List.map_filterMap]
+  apply filterMap_congr_of_mem
+  intro cl _
+  exact catKeyPO_eq_catKeyP_of_has_priv hlookup
+
+/-- When the target has a private key, no oracle-routed (`none`)
+    entry appears: every resolution carries a key. -/
+theorem catKeysPO_no_none_of_has_priv {PubKey PrivKey : Type}
+    {P : Keystore PubKey PrivKey} {p : Principal} {cls : List Clause}
+    {pk : PubKey} {sk : PrivKey}
+    (hlookup : P.lookup p = some (pk, some sk))
+    (q : Principal) (pk' : PubKey) :
+    (q, pk', none) ∉ catKeysPO P p cls := by
+  intro hmem
+  obtain ⟨cl, _, hcl⟩ := mem_catKeysPO.mp hmem
+  have hlook := catKeyPO_lookup hcl
+  have hqp : q = p := catKeyPO_none_target hcl
+  subst hqp
+  have hcontra : (pk', none) = (pk, some sk) :=
+    Option.some.inj (hlook.symm.trans hlookup)
+  exact Option.noConfusion (congrArg Prod.snd hcontra)
+
+/-- Forgetting the principal tag and the `Option`: the plain key
+    list an oracle-routing list stands for, dropping oracle-routed
+    entries (which carry no private key). -/
+def poKeys {PubKey PrivKey : Type}
+    (ks : List (Principal × PubKey × Option PrivKey)) : List (PubKey × PrivKey) :=
+  ks.filterMap (fun (_q, pk, skopt) => skopt.map (fun sk => (pk, sk)))
+
+/-- When the target has a private key, the oracle-routing list
+    stands for exactly the plain category keys. -/
+theorem poKeys_catKeysPO_of_has_priv {PubKey PrivKey : Type}
+    {P : Keystore PubKey PrivKey} {p : Principal} {cls : List Clause}
+    {pk : PubKey} {sk : PrivKey}
+    (hlookup : P.lookup p = some (pk, some sk)) :
+    poKeys (catKeysPO P p cls) = catKeys P cls := by
+  induction cls with
+  | nil => rfl
+  | cons cl rest ih =>
+      have hcl := catKeyPO_eq_catKeyP_of_has_priv (cl := cl) hlookup
+      cases hpo : catKeyPO P p cl with
+      | none =>
+          have hnone : catKeyP P cl = none := by
+            cases hcp : catKeyP P cl with
+            | none => rfl
+            | some e =>
+                rw [hcl, hcp] at hpo
+                simp at hpo
+          have hnone' : catKey P cl = none := by
+            have h := catKeyP_map P cl
+            rw [hnone] at h
+            simp at h
+            exact h.symm
+          simp only [catKeysPO, catKeys, List.filterMap_cons, hpo, hnone']
+          show poKeys (catKeysPO P p rest) = catKeys P rest
+          exact ih
+      | some e =>
+          obtain ⟨q, pk', skopt⟩ := e
+          cases skopt with
+          | none =>
+              have hmem : (q, pk', none) ∈ catKeysPO P p (cl :: rest) := by
+                rw [mem_catKeysPO]
+                exact ⟨cl, List.mem_cons_self _ _, hpo⟩
+              exact absurd hmem (catKeysPO_no_none_of_has_priv hlookup q pk')
+          | some sk' =>
+              have hcp : catKeyP P cl = some (q, pk', sk') := by
+                cases hcp2 : catKeyP P cl with
+                | none =>
+                    rw [hcl, hcp2] at hpo
+                    simp at hpo
+                | some e2 =>
+                    obtain ⟨q2, pk2, sk2⟩ := e2
+                    rw [hcl, hcp2] at hpo
+                    simp only [Option.map_some'] at hpo
+                    have heq : (q, pk', some sk') = (q2, pk2, some sk2) :=
+                      Option.some.inj hpo.symm
+                    obtain ⟨rfl, rfl, rfl⟩ := heq
+                    rfl
+              have hcp' : catKey P cl = some (pk', sk') := by
+                have h := catKeyP_map P cl
+                rw [hcp] at h
+                simp only [Option.map_some'] at h
+                exact h.symm
+              simp only [catKeysPO, catKeys, List.filterMap_cons, hpo, hcp', poKeys,
+                List.filterMap_cons, Option.map_some']
+              show (pk', sk') :: poKeys (catKeysPO P p rest) = (pk', sk') :: catKeys P rest
+              rw [ih]
+
 /-! ##### §16.2 — Oracle-routed signing -/
 
 /-- Layered signing with an oracle hook (§4.1, instrumented): like
     `signLayers`, but the layer whose category resolved to principal
     `p` is signed by the external oracle instead of the keystore's
-    private key. All other layers use the keystore keys, as before. -/
+    private key. All other layers use the keystore keys, as before.
+    The list is the oracle-routing list `catKeysPO` (§32): entries
+    carry `Option PrivKey`, and a `none` entry — which `catKeyPO`
+    only ever produces for the target `p` — is always signed by the
+    oracle. -/
 def signLayersOracle {Msg Signature PubKey PrivKey : Type}
     (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
     (oracle : Msg → Dist Signature) (p : Principal) :
-    List (Principal × PubKey × PrivKey) → Msg → Dist (List Signature)
+    List (Principal × PubKey × Option PrivKey) → Msg → Dist (List Signature)
   | [], _m => Dist.pure []
-  | (q, _pk, sk) :: rest, m =>
+  | (q, _pk, some sk) :: rest, m =>
       Dist.bind (if q = p then oracle m else cs.sign sk m) fun s =>
+        Dist.bind (signLayersOracle cs oracle p rest m) fun ss =>
+          Dist.pure (s :: ss)
+  | (_q, _pk, none) :: rest, m =>
+      Dist.bind (oracle m) fun s =>
         Dist.bind (signLayersOracle cs oracle p rest m) fun ss =>
           Dist.pure (s :: ss)
 
@@ -7940,7 +8205,7 @@ def signForLabelOracle {Msg Signature PubKey PrivKey : Type}
     (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
     (oracle : Msg → Dist Signature) (p : Principal)
     (P : Keystore PubKey PrivKey) (l : Label) : Msg → Dist (List Signature) :=
-  signLayersOracle cs oracle p (catKeysP P l.I)
+  signLayersOracle cs oracle p (catKeysPO P p l.I)
 
 /-- Serialize through the oracle hook: sign with
     `signForLabelOracle`, bundle, encrypt — otherwise identical to
@@ -7955,57 +8220,48 @@ def serializeOracle {Msg Signature PubKey PrivKey : Type}
       encForLabel cs P l (codec.bundle (codec.encode (v, k, n)) sigs)
 
 /-- Oracle-routed signing agrees with keystore signing when the
-    oracle *is* the keystore's signing for `p`'s layers. -/
+    oracle *is* the keystore's signing for `p`'s layers — provided
+    the list carries no oracle-routed (`none`) entries, which have
+    no keystore counterpart. -/
 theorem signLayersOracle_agree {Msg Signature PubKey PrivKey : Type}
     {cs : Cryptosystem Msg Msg Signature PubKey PrivKey}
     {oracle : Msg → Dist Signature} {p : Principal}
-    {ks : List (Principal × PubKey × PrivKey)} {m : Msg}
+    {ks : List (Principal × PubKey × Option PrivKey)} {m : Msg}
     (h : ∀ (q : Principal) (pk : PubKey) (sk : PrivKey),
-      (q, pk, sk) ∈ ks → q = p → ∀ m', oracle m' = cs.sign sk m') :
+      (q, pk, some sk) ∈ ks → q = p → ∀ m', oracle m' = cs.sign sk m')
+    (hno : ∀ (q : Principal) (pk : PubKey), (q, pk, none) ∉ ks) :
     signLayersOracle cs oracle p ks m =
-      signLayers cs (ks.map fun (_q, pk, sk) => (pk, sk)) m := by
+      signLayers cs (poKeys ks) m := by
   induction ks generalizing m with
   | nil => rfl
   | cons head rest ih =>
-      obtain ⟨q, pk, sk⟩ := head
-      have hrest : ∀ (q' : Principal) (pk' : PubKey) (sk' : PrivKey),
-          (q', pk', sk') ∈ rest → q' = p → ∀ m', oracle m' = cs.sign sk' m' :=
-        fun q' pk' sk' hmem hqp => h q' pk' sk' (List.mem_cons_of_mem _ hmem) hqp
-      by_cases hq : q = p
-      · have hor := h q pk sk (List.mem_cons_self _ _) hq
-        show Dist.bind (if q = p then oracle m else cs.sign sk m) _ =
-          Dist.bind (cs.sign sk m) _
-        rw [if_pos hq, hor, ih hrest]
-      · show Dist.bind (if q = p then oracle m else cs.sign sk m) _ =
-          Dist.bind (cs.sign sk m) _
-        rw [if_neg hq, ih hrest]
-
-/-- Label-level agreement. -/
-theorem signForLabelOracle_agree {Msg Signature PubKey PrivKey : Type}
-    {cs : Cryptosystem Msg Msg Signature PubKey PrivKey}
-    {oracle : Msg → Dist Signature} {p : Principal}
-    {P : Keystore PubKey PrivKey} {l : Label} {m : Msg}
-    (h : ∀ (q : Principal) (pk : PubKey) (sk : PrivKey),
-      (q, pk, sk) ∈ catKeysP P l.I → q = p → ∀ m', oracle m' = cs.sign sk m') :
-    signForLabelOracle cs oracle p P l m = signForLabel cs P l m := by
-  show signLayersOracle cs oracle p (catKeysP P l.I) m =
-    signLayers cs (catKeys P l.I) m
-  rw [← catKeysP_map]
-  exact signLayersOracle_agree h
-
-/-- Serialization-level agreement. -/
-theorem serializeOracle_agree {Msg Signature PubKey PrivKey : Type}
-    {cs : Cryptosystem Msg Msg Signature PubKey PrivKey}
-    {codec : Codec Msg Signature} {oracle : Msg → Dist Signature}
-    {p : Principal} {P : Keystore PubKey PrivKey} {l : Label}
-    {v k : Val} {n : Nat}
-    (h : ∀ (q : Principal) (pk : PubKey) (sk : PrivKey),
-      (q, pk, sk) ∈ catKeysP P l.I → q = p → ∀ m', oracle m' = cs.sign sk m') :
-    serializeOracle cs codec oracle p P l v k n =
-      serialize cs codec P l v k n := by
-  show Dist.bind (signForLabelOracle cs oracle p P l (codec.encode (v, k, n))) _ =
-    Dist.bind (signForLabel cs P l (codec.encode (v, k, n))) _
-  rw [signForLabelOracle_agree h]
+      obtain ⟨q, pk, skopt⟩ := head
+      cases skopt with
+      | none =>
+          exact absurd (List.mem_cons_self _ _) (hno q pk)
+      | some sk =>
+          have hrest : ∀ (q' : Principal) (pk' : PubKey) (sk' : PrivKey),
+              (q', pk', some sk') ∈ rest → q' = p → ∀ m', oracle m' = cs.sign sk' m' :=
+            fun q' pk' sk' hmem hqp => h q' pk' sk' (List.mem_cons_of_mem _ hmem) hqp
+          have hnorest : ∀ (q' : Principal) (pk' : PubKey),
+              (q', pk', none) ∉ rest :=
+            fun q' pk' hmem => hno q' pk' (List.mem_cons_of_mem _ hmem)
+          by_cases hq : q = p
+          · have hor := h q pk sk (List.mem_cons_self _ _) hq
+            show Dist.bind (if q = p then oracle m else cs.sign sk m)
+                (fun s => Dist.bind (signLayersOracle cs oracle p rest m)
+                  fun ss => Dist.pure (s :: ss)) =
+              Dist.bind (cs.sign sk m)
+                (fun s => Dist.bind (signLayers cs (poKeys rest) m)
+                  fun ss => Dist.pure (s :: ss))
+            rw [if_pos hq, hor, ih hrest hnorest]
+          · show Dist.bind (if q = p then oracle m else cs.sign sk m)
+                (fun s => Dist.bind (signLayersOracle cs oracle p rest m)
+                  fun ss => Dist.pure (s :: ss)) =
+              Dist.bind (cs.sign sk m)
+                (fun s => Dist.bind (signLayers cs (poKeys rest) m)
+                  fun ss => Dist.pure (s :: ss))
+            rw [if_neg hq, ih hrest hnorest]
 
 /-- The agreement hypothesis follows from the keystore lookup: if
     `p`'s keystore entry is `(pk, some sk)` and the oracle is
@@ -8020,10 +8276,10 @@ theorem oracle_agree_of_lookup {Msg Signature PubKey PrivKey : Type}
     (horacle : ∀ m, oracle m = cs.sign sk m)
     {l : Label} :
     ∀ (q : Principal) (pk' : PubKey) (sk' : PrivKey),
-      (q, pk', sk') ∈ catKeysP P l.I → q = p → ∀ m', oracle m' = cs.sign sk' m' := by
+      (q, pk', some sk') ∈ catKeysPO P p l.I → q = p → ∀ m', oracle m' = cs.sign sk' m' := by
   intro q pk' sk' hmem hqp m'
-  obtain ⟨cl, _, hcl⟩ := mem_catKeysP.mp hmem
-  have hlook := catKeyP_lookup hcl
+  obtain ⟨cl, _, hcl⟩ := mem_catKeysPO.mp hmem
+  have hlook := catKeyPO_lookup hcl
   subst hqp
   have heq : (pk', some sk') = (pk, some sk) :=
     Option.some.inj (hlook.symm.trans hlookup)
@@ -8033,6 +8289,138 @@ theorem oracle_agree_of_lookup {Msg Signature PubKey PrivKey : Type}
     exact this
   rw [hsk]
   exact horacle m'
+
+/-- Label-level agreement: when `p` has a private key in the
+    keystore, oracle-routed signing is keystore signing (the
+    routing list has no `none` entries and stands for the plain
+    category keys). -/
+theorem signForLabelOracle_agree {Msg Signature PubKey PrivKey : Type}
+    {cs : Cryptosystem Msg Msg Signature PubKey PrivKey}
+    {oracle : Msg → Dist Signature} {p : Principal}
+    {P : Keystore PubKey PrivKey} {l : Label} {m : Msg}
+    (hlookup : ∃ pk sk, P.lookup p = some (pk, some sk) ∧
+      ∀ m, oracle m = cs.sign sk m) :
+    signForLabelOracle cs oracle p P l m = signForLabel cs P l m := by
+  obtain ⟨pk, sk, hlook, horacle⟩ := hlookup
+  have h : ∀ (q : Principal) (pk' : PubKey) (sk' : PrivKey),
+      (q, pk', some sk') ∈ catKeysPO P p l.I → q = p → ∀ m', oracle m' = cs.sign sk' m' :=
+    oracle_agree_of_lookup hlook horacle (l := l)
+  have hno : ∀ (q : Principal) (pk' : PubKey),
+      (q, pk', none) ∉ catKeysPO P p l.I :=
+    catKeysPO_no_none_of_has_priv hlook
+  have hpo : poKeys (catKeysPO P p l.I) = catKeys P l.I :=
+    poKeys_catKeysPO_of_has_priv hlook
+  show signLayersOracle cs oracle p (catKeysPO P p l.I) m =
+    signLayers cs (catKeys P l.I) m
+  rw [← hpo]
+  exact signLayersOracle_agree h hno
+
+/-- Serialization-level agreement, under the same genuine-key
+    hypothesis. -/
+theorem serializeOracle_agree {Msg Signature PubKey PrivKey : Type}
+    {cs : Cryptosystem Msg Msg Signature PubKey PrivKey}
+    {codec : Codec Msg Signature} {oracle : Msg → Dist Signature}
+    {p : Principal} {P : Keystore PubKey PrivKey} {l : Label}
+    {v k : Val} {n : Nat}
+    (hlookup : ∃ pk sk, P.lookup p = some (pk, some sk) ∧
+      ∀ m, oracle m = cs.sign sk m) :
+    serializeOracle cs codec oracle p P l v k n =
+      serialize cs codec P l v k n := by
+  show Dist.bind (signForLabelOracle cs oracle p P l (codec.encode (v, k, n))) _ =
+    Dist.bind (signForLabel cs P l (codec.encode (v, k, n))) _
+  rw [signForLabelOracle_agree hlookup]
+
+/-- Verify a concatenated signature list against a list of public
+    keys only — the `PrivKey`-free form of `verifyLayers` (which
+    ignores the private keys it is given). -/
+def verifyLayersPk {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey) :
+    List PubKey → Msg → List Signature → Bool
+  | [], _m, _sigs => true
+  | pk :: rest, m, s :: sigs =>
+      cs.verify pk m s && verifyLayersPk cs rest m sigs
+  | _ :: _, _, [] => false
+
+/-- Verify a concatenated signature list against the
+    oracle-routing integrity keys: only the public keys matter
+    (as in `verifyLayers`), so an oracle-routed entry contributes
+    its challenge public key. -/
+def verifyForLabelPO {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (P : Keystore PubKey PrivKey) (p : Principal) (l : Label) :
+    Msg → List Signature → Bool :=
+  verifyLayersPk cs ((catKeysPO P p l.I).map (fun (_q, pk, _skopt) => pk))
+
+/-- Deserialize through the oracle-aware verification (§32):
+    identical to `deserialize`, except the integrity signatures
+    are checked against the oracle-routing keys
+    (`verifyForLabelPO`), so a value stored by `serializeOracle`
+    — whose signature list carries the oracle's signature for
+    `p`'s categories — verifies. Plain `deserialize` checks
+    against `catKeys`, which drops the keyless `p` entry, so its
+    positional check misaligns on the longer oracle signature
+    list. -/
+def deserializeOracle {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature) (P : Keystore PubKey PrivKey) (p : Principal)
+    (l : Label) (c : Msg) (k : Val) (n : Nat) : Option (Val × Label) :=
+  match codec.unbundle (decForLabel cs P l c) with
+  | none => none
+  | some (m, sigs) =>
+      match codec.decode m with
+      | none => none
+      | some (v, k', n') =>
+          if k' = k then
+            if n ≤ n' then
+              if verifyForLabelPO cs P p l m sigs = true then some (v, l)
+              else none
+            else none
+          else none
+
+/-- On a list with no oracle-routed entries, public-key-only
+    verification is plain verification over the forgotten keys. -/
+theorem verifyLayersPk_eq_verifyLayers {Msg Signature PubKey PrivKey : Type}
+    {cs : Cryptosystem Msg Msg Signature PubKey PrivKey}
+    (ks : List (Principal × PubKey × Option PrivKey)) (m : Msg) (sigs : List Signature)
+    (hno : ∀ (q : Principal) (pk : PubKey), (q, pk, none) ∉ ks) :
+    verifyLayersPk cs (ks.map (fun (_q, pk, _skopt) => pk)) m sigs =
+      verifyLayers cs (poKeys ks) m sigs := by
+  induction ks generalizing sigs with
+  | nil => rfl
+  | cons head rest ih =>
+      obtain ⟨q, pk, skopt⟩ := head
+      cases skopt with
+      | none => exact absurd (List.mem_cons_self _ _) (hno q pk)
+      | some sk =>
+          have hnorest : ∀ (q' : Principal) (pk' : PubKey), (q', pk', none) ∉ rest :=
+            fun q' pk' hmem => hno q' pk' (List.mem_cons_of_mem _ hmem)
+          cases sigs with
+          | nil => rfl
+          | cons s sigs' =>
+              show (cs.verify pk m s &&
+                  verifyLayersPk cs (rest.map (fun (_q, pk, _skopt) => pk)) m sigs') =
+                (cs.verify pk m s && verifyLayers cs (poKeys rest) m sigs')
+              rw [ih sigs' hnorest]
+
+/-- When `p` has a private key, oracle-aware deserialization is
+    plain deserialization (the routing list has no `none` entries
+    and stands for the plain category keys). -/
+theorem deserializeOracle_of_has_priv {Msg Signature PubKey PrivKey : Type}
+    {cs : Cryptosystem Msg Msg Signature PubKey PrivKey}
+    (codec : Codec Msg Signature) {P : Keystore PubKey PrivKey} {p : Principal}
+    (hlookup : ∃ pk sk, P.lookup p = some (pk, some sk))
+    (l : Label) (c : Msg) (k : Val) (n : Nat) :
+    deserializeOracle cs codec P p l c k n = deserialize cs codec P l c k n := by
+  obtain ⟨pk, sk, hlook⟩ := hlookup
+  have hverify : ∀ (m : Msg) (sigs : List Signature),
+      verifyForLabelPO cs P p l m sigs = verifyForLabel cs P l m sigs := by
+    intro m sigs
+    show verifyLayersPk cs ((catKeysPO P p l.I).map (fun (_q, pk, _skopt) => pk)) m sigs =
+      verifyLayers cs (catKeys P l.I) m sigs
+    rw [verifyLayersPk_eq_verifyLayers _ _ _
+      (catKeysPO_no_none_of_has_priv hlook),
+      poKeys_catKeysPO_of_has_priv hlook]
+  simp only [deserializeOracle, deserialize, hverify]
 
 /-! ##### §16.3 — The instrumented real layer -/
 
@@ -8055,7 +8443,7 @@ structure RealCfgI (Msg PubKey PrivKey : Type) where
 def oracleQueried {Msg PubKey PrivKey : Type}
     (P : Keystore PubKey PrivKey) (p : Principal) (l : Label) (m : Msg) :
     List Msg :=
-  if p ∈ (catKeysP P l.I).map (fun (q, _, _) => q) then [m] else []
+  if p ∈ (catKeysPO P p l.I).map (fun (q, _, _) => q) then [m] else []
 
 /-- Projecting a point mass. -/
 theorem distMap_pure {α β : Type} (f : α → β) (a : α) :
@@ -8139,7 +8527,7 @@ def realStepFnI {Msg Signature PubKey PrivKey : Type}
                     ⟨rci.rc.cfg.lcur, rci.rc.cfg.lclr,
                       plug E (.ret (.val (.labeled vd ld)))⟩ } }
               | some (c, _l) =>
-                  match deserialize cs codec rci.rc.keystore ld c k
+                  match deserializeOracle cs codec rci.rc.keystore p ld c k
                       (rci.rc.versions k) with
                   | none =>
                       Dist.pure { rci with rc := { rci.rc with cfg :=
@@ -8235,7 +8623,7 @@ theorem realStepFnI_agree {Msg Signature PubKey PrivKey : Type}
       serializeOracle cs codec oracle p rci.rc.keystore l1 v k n =
         serialize cs codec rci.rc.keystore l1 v k n := by
     intro l1 v k n
-    exact serializeOracle_agree (oracle_agree_of_lookup hlook horacle (l := l1))
+    exact serializeOracle_agree ⟨pk, sk, hlook, horacle⟩
   cases hfind : findRedex rci.rc.cfg.term with
   | none =>
       simp only [realStepFnI, realStepFn, hfind, distMap, Dist.pure, List.map_cons,
@@ -8243,6 +8631,11 @@ theorem realStepFnI_agree {Msg Signature PubKey PrivKey : Type}
   | some er =>
       obtain ⟨E, r⟩ := er
       simp only [realStepFnI, realStepFn, hfind]
+      have hdes : ∀ (ld : Label) (c : Msg) (k : Val) (n : Nat),
+          deserializeOracle cs codec rci.rc.keystore p ld c k n =
+            deserialize cs codec rci.rc.keystore ld c k n :=
+        fun ld c k n => deserializeOracle_of_has_priv codec ⟨pk, sk, hlook⟩ ld c k n
+      simp only [hdes]
       split
       · -- store case
         split
@@ -8298,14 +8691,14 @@ def openPut {Msg Signature PubKey PrivKey : Type}
 
 /-- The first signature in `sigs` sitting at a `p`-category position,
     aligned with the integrity categories of `l` (the same alignment
-    `signForLabel` uses: `catKeysP` and `catKeys` list the same
-    principals in the same order, by `catKeysP_map`). Returns `none`
-    if no `p` category signs — in particular for a `putBits` the
-    program never signed through the oracle. -/
+    `signForLabelOracle` uses: it signs over `catKeysPO`, so the
+    `p`-category position is the position of the `p` entry in that
+    list). Returns `none` if no `p` category signs — in particular
+    for a `putBits` the program never signed through the oracle. -/
 def firstPSig {Signature PubKey PrivKey : Type}
     (P : Keystore PubKey PrivKey) (p : Principal) (l : Label)
     (sigs : List Signature) : Option Signature :=
-  (((catKeysP P l.I).zip sigs).find? (fun ((q, _, _), _) => decide (q = p))).map
+  (((catKeysPO P p l.I).zip sigs).find? (fun ((q, _, _), _) => decide (q = p))).map
     Prod.snd
 
 /-- Scan one interaction history for a forgery: a `putBits` whose
@@ -8493,10 +8886,11 @@ their `p` signatures intact. -/
 /-- Embed the challenge key in a keystore: principal `p`'s entry
     becomes `(pk, none)` — the challenge public key with NO private
     key. The entry is consed on the front, so `List.lookup` finds it
-    first and any existing `p` entry is shadowed. `catKeysP` skips
-    principals with no private key, so the challenge key never
-    appears in `catKeys` and honest signing for `p` can only go
-    through the oracle. -/
+    first and any existing `p` entry is shadowed. `catKeysPO`
+    resolves the keyless `p` entry as an oracle-routed layer
+    (§32), so honest signing for `p` goes through the oracle;
+    `catKeys` still skips principals with no private key, so the
+    challenge key never appears in the encryption layers. -/
 def embedChallengeKey {PubKey PrivKey : Type}
     (P : Keystore PubKey PrivKey) (p : Principal) (pk : PubKey) :
     Keystore PubKey PrivKey :=
@@ -8561,11 +8955,18 @@ def eufWrapper {Msg Signature PubKey PrivKey : Type} [DecidableEq Msg]
       (`eufWrapper`, §16.5).
 
     The bound is still STATED, NOT PROVED. What remains open is
-    unchanged from §15: Step 1 (the ≍ relation and its hybrid
-    argument), Step 3 (step-metafunction indistinguishability —
-    including relating forgery probability in the wrapper's
-    simulation, where `p` has no private key, to the real game, and
-    extraction completeness), and the ppt model. -/
+    unchanged from §15, except for Step 3, which §31–§32 split:
+    Step 1 (the ≍ relation and its hybrid argument), Step 3
+    (step-metafunction indistinguishability — extraction
+    completeness is proved in §31.1, and the genuine-oracle
+    simulation relation is proved in §31.3
+    (`genuineSim_extraction_exact`, `genuineSim_traces_agree`); the
+    routing fix is done in §32 (`catKeyPO`), and the
+    simulated-keystore relation `SimCoversForgers` (§31.3) now
+    follows from exactly the one named hypothesis
+    `LayerTrackingForgers` (`simCoversForgers_of_layerTracking`,
+    §32.2) — the confidentiality-layer tracking (CPA/re-keying or
+    the ppt model) remains), and the ppt model. -/
 
 /-- The restated main theorem for `lioModel` (Theorem 5.3, concrete
     bounds), STATED, NOT PROVED: for every CTA adversary `A` against
@@ -14643,10 +15044,9 @@ theorem resetSaved_agree_of_sameEntry {ell : Label} {l1 l3 l2 : Label}
     low-equivalent). The same-entry claim is proved here
     (`sameEntry_highFR`, §25.4); for context agreement, the
     low-frame form is proved (`ctxAgree_lowFrames`, §25.4), while
-    the full `ctxLowEquivC` form (`ctxAgree_highFR`, stated as a
-    `def` at the end of the section) is NOT proved — it needs the
-    context-tracking form of the stack discipline, which is the
-    remaining gap; see the note at `ctxAgree_highFR`.
+    the full `ctxLowEquivC` form (`ctxAgree_highFR`) is proved in
+    §26.5, via the context-tracking form of the stack discipline
+    (§26.4 `ctxTrack_excursion`); see the note at `ctxAgree_highFR`.
     The argument is the stack discipline: during a
     high excursion, evaluation stays inside the innermost
     low-created compartment on the redex path, until that
@@ -14718,8 +15118,8 @@ theorem resetSaved_agree_of_sameEntry {ell : Label} {l1 l3 l2 : Label}
       restore the same saved labels; and the context agreement in
       low-frame form (`ctxAgree_lowFrames`): the final reset
       contexts agree on their low-filtered compartment frames.
-      The full `ctxLowEquivC` form (`ctxAgree_highFR`) is stated
-      as a `def` at the end of the section, NOT proved. -/
+      The full `ctxLowEquivC` form (`ctxAgree_highFR`) is proved
+      in §26.5. -/
 
 /-- The compartment triples of a context's frames, outermost-first
     (root to hole). Only `compC` frames contribute; every other
@@ -18844,41 +19244,13 @@ theorem ctxAgree_lowFrames {ell : Label} {c1 c2 c1' c2' : LIOCfg}
   have hInj := List.append_inj hEq hLen
   exact ⟨E1, E2, l1, l3, l2, by rw [hFilt1, hInj.1, ← hFilt2], ⟨L1, hLast1⟩⟩
 
-/-- The full context-agreement claim (NOT proved): the two
-    excursions' final reset contexts are low-equivalent
-    (`ctxLowEquivC`), so that `resetSaved_agree_of_sameEntry`
-    applies and the both-high clause of `runAlignment` closes (modulo
-    the type-tag hypothesis of `reset_label_lowEquiv`). Stated as a
-    `def` (a `Prop`), not a theorem. What is proved is the low-frame
-    form (`ctxAgree_lowFrames`): the final contexts agree on their
-    low-filtered compartment frames — the part of `ctxLowEquivC`
-    that the low path determines. What resists is the rest of
-    `ctxLowEquivC`: same frame shape and identical (including high)
-    compartment triples. The missing piece is the context-tracking
-    form of the stack discipline: the context above the innermost
-    low compartment must be shown invariant through the excursion,
-    so the final reset context is the same-depth prefix of the start
-    context in both runs. The descent lemma tracks the low *path*,
-    not the context; its stop/turn cases show the new context only
-    when the old one is a single frame, and the descent case
-    preserves the outer frame — but turning that into a
-    context-invariance statement needs the frame analysis redone
-    with the context as the conclusion (a context-tracking descent
-    lemma), plus the prefix lemma for `ctxLowEquivC` (same-depth
-    prefixes of low-equivalent contexts are low-equivalent). -/
-def ctxAgree_highFR (ell : Label) : Prop :=
-  ∀ {c1 c2 c1' c2' : LIOCfg} {E1s E2s : ECtx} {r1 r2 : Term},
-    findRedex c1.term = some (E1s, r1) → findRedex c2.term = some (E2s, r2) →
-    ctxLowEquivC ell E1s E2s →
-    HighFRExcursion ell c1 c1' → HighFRExcursion ell c2 c2' →
-    lowPathTriples ell c1.term = lowPathTriples ell c2.term →
-    PathClean c1.term → PathClean c2.term →
-    ∃ E1 E2 l1 l3 l2 v1 v2,
-      (∃ α1 cMid1, FRStep ell cMid1 α1 c1' ∧
-        findRedex cMid1.term = some (E1, .comp l1 l3 l2 (.done v1))) ∧
-      (∃ α2 cMid2, FRStep ell cMid2 α2 c2' ∧
-        findRedex cMid2.term = some (E2, .comp l1 l3 l2 (.done v2))) ∧
-      ctxLowEquivC ell E1 E2
+/- The full context-agreement claim (`ctxAgree_highFR`): the two
+   excursions' final reset contexts are low-equivalent
+   (`ctxLowEquivC`), so that `resetSaved_agree_of_sameEntry`
+   applies and the both-high clause of `runAlignment` closes (modulo
+   the type-tag hypothesis). Proved as a theorem in §26.5
+   (`ctxAgree_highFR`); the low-frame form (`ctxAgree_lowFrames`)
+   was the part proved in §25. -/
 /-- Context depth (number of frames). -/
 def ECtx.depth : ECtx → Nat
   | .hole => 0
@@ -19504,3 +19876,9082 @@ theorem ctxLowEquivC_prefix {ell : Label} {E1 E2 E1' E2' : ECtx}
     | joinL _ _ => simp only [ECtx.comp] at h; cases h
     | joinR _ _ => simp only [ECtx.comp] at h; cases h
     | meetL _ _ => simp only [ECtx.comp] at h; cases h
+
+/-! #### §26 — The context-tracking descent, and the full `ctxAgree_highFR`
+
+§25 proved the same-entry claim (`sameEntry_highFR`: two high excursions
+from low-equivalent starts reset the SAME compartment) and context
+agreement in low-frame form (`ctxAgree_lowFrames`: the final reset
+contexts have the same low-filtered compartment frames). What it did
+not prove is the `ctxLowEquivC` of the final reset contexts themselves
+— the full `ctxAgree_highFR`, stated at the end of §25 as a Prop-valued
+`def` — which `resetSaved_agree_of_sameEntry` (§24.4.7) needs in order
+to discharge the both-high clause of `runAlignment` for well-typed
+reachable runs.
+
+The obstruction, as §25's header states it: the descent lemma tracks
+the low *path*, not the context. This section removes it by redoing the
+frame analysis with the context as the conclusion.
+
+The route (§26.0–§26.5):
+
+* §26.0 — comp/hole and frame-kind helpers.
+* §26.1 — `splitAtLastLow`: split a redex context at its innermost
+  low compartment frame; the outer part is the context above that
+  compartment, and the split preserves `ctxLowEquivC` on the outer
+  parts (so the final reset contexts are low-equivalent by
+  construction — no depth bookkeeping needed).
+* §26.2 — `lowPath_split`: the low-path equation forces the start of
+  each excursion into one of two shapes: the last low triple is the
+  redex compartment itself, or it is the innermost low frame of the
+  redex context.
+* §26.3 — `findRedex_plug_outer`: the one-step context-tracking
+  lemma — stepping inside the context below the innermost low frame
+  (or the redex itself) keeps the redex context of the form
+  `ECtx.comp E_out E_mid` with `E_mid` still hole or
+  `compC`-headed, or leaves a term with no redex.
+* §26.4 — `ctxTrack_excursion`: through a high excursion, the context
+  above the innermost low compartment is invariant — the final reset
+  context IS the start's outer part.
+* §26.5 — `ctxAgree_highFR`, proved as a theorem replacing the §25
+  `def`, plus `bothHigh_clause_final`: the both-high clause of
+  `runAlignment` in its final form, modulo the two hypotheses
+  `resetSaved_agree_of_sameEntry` already carries (`¬ confLe l2.C
+  ell.C` and the type-tag hypothesis `valType v1 = valType v2`) and
+  the value-form (the done-terms are `.val w1`, `.val w2`).
+
+The type-tag hypothesis is still open (it needs a typed judgment
+with subject reduction). The `¬ confLe l2.C ell.C` hypothesis is a
+consequence of the excursion's high current label (via
+`reset_target_high`, §24.3) once the current label is related to the
+reset target — that step belongs to the `runAlignment` induction,
+which has the both-high hypothesis in hand. -/
+
+/-! ##### §26.0 — Comp/hole and frame-kind helpers -/
+
+/-- Composing with the hole on the right is the identity. -/
+theorem ECtx.comp_hole (E : ECtx) : ECtx.comp E .hole = E := by
+  induction E with
+  | hole => rfl
+  | appL _ _ ih => simp [ECtx.comp, ih]
+  | appR _ _ ih => simp [ECtx.comp, ih]
+  | ifC _ _ _ ih => simp [ECtx.comp, ih]
+  | bindL _ _ ih => simp [ECtx.comp, ih]
+  | labelL _ _ ih => simp [ECtx.comp, ih]
+  | labelR _ _ ih => simp [ECtx.comp, ih]
+  | labelOfC _ ih => simp [ECtx.comp, ih]
+  | unlabelC _ ih => simp [ECtx.comp, ih]
+  | lowerClearanceC _ ih => simp [ECtx.comp, ih]
+  | toLabeledL _ _ ih => simp [ECtx.comp, ih]
+  | compC _ _ _ _ ih => simp [ECtx.comp, ih]
+  | storeL _ _ ih => simp [ECtx.comp, ih]
+  | storeR _ _ ih => simp [ECtx.comp, ih]
+  | fetchL _ _ ih => simp [ECtx.comp, ih]
+  | fetchR _ _ ih => simp [ECtx.comp, ih]
+  | joinL _ _ ih => simp [ECtx.comp, ih]
+  | joinR _ _ ih => simp [ECtx.comp, ih]
+  | meetL _ _ ih => simp [ECtx.comp, ih]
+  | meetR _ _ ih => simp [ECtx.comp, ih]
+
+/-- A composed context is the hole only if both parts are. -/
+theorem ECtx.comp_ne_hole_right {E1 E2 : ECtx} (h : E2 ≠ .hole) :
+    ECtx.comp E1 E2 ≠ .hole := by
+  cases E1 with
+  | hole => simpa [ECtx.comp] using h
+  | appL E t => simp [ECtx.comp]
+  | appR v E => simp [ECtx.comp]
+  | ifC E t2 t3 => simp [ECtx.comp]
+  | bindL E t => simp [ECtx.comp]
+  | labelL E t => simp [ECtx.comp]
+  | labelR v E => simp [ECtx.comp]
+  | labelOfC E => simp [ECtx.comp]
+  | unlabelC E => simp [ECtx.comp]
+  | lowerClearanceC E => simp [ECtx.comp]
+  | toLabeledL E t => simp [ECtx.comp]
+  | compC l1 l3 l2 E => simp [ECtx.comp]
+  | storeL E t => simp [ECtx.comp]
+  | storeR v E => simp [ECtx.comp]
+  | fetchL E t => simp [ECtx.comp]
+  | fetchR v E => simp [ECtx.comp]
+  | joinL E t => simp [ECtx.comp]
+  | joinR v E => simp [ECtx.comp]
+  | meetL E t => simp [ECtx.comp]
+  | meetR v E => simp [ECtx.comp]
+
+/-- Plugging into a composed context with a nonempty inner part is
+    never a value — the hole is the only context whose plug can be
+    a value (`isValue_plug`). -/
+theorem isValue_plug_comp_ne {E E_mid : ECtx} {t : Term} (h : E_mid ≠ .hole) :
+    isValue (plug (ECtx.comp E E_mid) t) = false := by
+  by_cases hv : isValue (plug (ECtx.comp E E_mid) t) = true
+  · rw [isValue_plug] at hv
+    exact absurd hv.1 (ECtx.comp_ne_hole_right h)
+  · simp only [Bool.not_eq_true] at hv
+    exact hv
+
+/-- A shape code per frame kind, outermost first. Two low-equivalent
+    contexts have equal frame-kind lists (the `compC` code is what
+    forces the split in §26.1 to take the same branch on both sides). -/
+def frameKinds : ECtx → List Nat
+  | .hole => []
+  | .appL E _ => 0 :: frameKinds E
+  | .appR _ E => 1 :: frameKinds E
+  | .ifC E _ _ => 2 :: frameKinds E
+  | .bindL E _ => 3 :: frameKinds E
+  | .labelL E _ => 4 :: frameKinds E
+  | .labelR _ E => 5 :: frameKinds E
+  | .labelOfC E => 6 :: frameKinds E
+  | .unlabelC E => 7 :: frameKinds E
+  | .lowerClearanceC E => 8 :: frameKinds E
+  | .toLabeledL E _ => 9 :: frameKinds E
+  | .compC _ _ _ E => 10 :: frameKinds E
+  | .storeL E _ => 11 :: frameKinds E
+  | .storeR _ E => 12 :: frameKinds E
+  | .fetchL E _ => 13 :: frameKinds E
+  | .fetchR _ E => 14 :: frameKinds E
+  | .joinL E _ => 15 :: frameKinds E
+  | .joinR _ E => 16 :: frameKinds E
+  | .meetL E _ => 17 :: frameKinds E
+  | .meetR _ E => 18 :: frameKinds E
+
+theorem frameKinds_comp (E1 E2 : ECtx) :
+    frameKinds (ECtx.comp E1 E2) = frameKinds E1 ++ frameKinds E2 := by
+  induction E1 with
+  | hole => rfl
+  | appL _ _ ih => simp [frameKinds, ECtx.comp, ih]
+  | appR _ _ ih => simp [frameKinds, ECtx.comp, ih]
+  | ifC _ _ _ ih => simp [frameKinds, ECtx.comp, ih]
+  | bindL _ _ ih => simp [frameKinds, ECtx.comp, ih]
+  | labelL _ _ ih => simp [frameKinds, ECtx.comp, ih]
+  | labelR _ _ ih => simp [frameKinds, ECtx.comp, ih]
+  | labelOfC _ ih => simp [frameKinds, ECtx.comp, ih]
+  | unlabelC _ ih => simp [frameKinds, ECtx.comp, ih]
+  | lowerClearanceC _ ih => simp [frameKinds, ECtx.comp, ih]
+  | toLabeledL _ _ ih => simp [frameKinds, ECtx.comp, ih]
+  | compC _ _ _ _ ih => simp [frameKinds, ECtx.comp, ih]
+  | storeL _ _ ih => simp [frameKinds, ECtx.comp, ih]
+  | storeR _ _ ih => simp [frameKinds, ECtx.comp, ih]
+  | fetchL _ _ ih => simp [frameKinds, ECtx.comp, ih]
+  | fetchR _ _ ih => simp [frameKinds, ECtx.comp, ih]
+  | joinL _ _ ih => simp [frameKinds, ECtx.comp, ih]
+  | joinR _ _ ih => simp [frameKinds, ECtx.comp, ih]
+  | meetL _ _ ih => simp [frameKinds, ECtx.comp, ih]
+  | meetR _ _ ih => simp [frameKinds, ECtx.comp, ih]
+
+theorem frameKinds_length (E : ECtx) : (frameKinds E).length = ECtx.depth E := by
+  induction E with
+  | hole => rfl
+  | appL _ _ ih => simp [frameKinds, ECtx.depth, ih]
+  | appR _ _ ih => simp [frameKinds, ECtx.depth, ih]
+  | ifC _ _ _ ih => simp [frameKinds, ECtx.depth, ih]
+  | bindL _ _ ih => simp [frameKinds, ECtx.depth, ih]
+  | labelL _ _ ih => simp [frameKinds, ECtx.depth, ih]
+  | labelR _ _ ih => simp [frameKinds, ECtx.depth, ih]
+  | labelOfC _ ih => simp [frameKinds, ECtx.depth, ih]
+  | unlabelC _ ih => simp [frameKinds, ECtx.depth, ih]
+  | lowerClearanceC _ ih => simp [frameKinds, ECtx.depth, ih]
+  | toLabeledL _ _ ih => simp [frameKinds, ECtx.depth, ih]
+  | compC _ _ _ _ ih => simp [frameKinds, ECtx.depth, ih]
+  | storeL _ _ ih => simp [frameKinds, ECtx.depth, ih]
+  | storeR _ _ ih => simp [frameKinds, ECtx.depth, ih]
+  | fetchL _ _ ih => simp [frameKinds, ECtx.depth, ih]
+  | fetchR _ _ ih => simp [frameKinds, ECtx.depth, ih]
+  | joinL _ _ ih => simp [frameKinds, ECtx.depth, ih]
+  | joinR _ _ ih => simp [frameKinds, ECtx.depth, ih]
+  | meetL _ _ ih => simp [frameKinds, ECtx.depth, ih]
+  | meetR _ _ ih => simp [frameKinds, ECtx.depth, ih]
+
+theorem frameKinds_eq_nil {E : ECtx} (h : frameKinds E = []) : E = .hole := by
+  cases E with
+  | hole => rfl
+  | appL E t => simp [frameKinds] at h
+  | appR v E => simp [frameKinds] at h
+  | ifC E t2 t3 => simp [frameKinds] at h
+  | bindL E t => simp [frameKinds] at h
+  | labelL E t => simp [frameKinds] at h
+  | labelR v E => simp [frameKinds] at h
+  | labelOfC E => simp [frameKinds] at h
+  | unlabelC E => simp [frameKinds] at h
+  | lowerClearanceC E => simp [frameKinds] at h
+  | toLabeledL E t => simp [frameKinds] at h
+  | compC l1 l3 l2 E => simp [frameKinds] at h
+  | storeL E t => simp [frameKinds] at h
+  | storeR v E => simp [frameKinds] at h
+  | fetchL E t => simp [frameKinds] at h
+  | fetchR v E => simp [frameKinds] at h
+  | joinL E t => simp [frameKinds] at h
+  | joinR v E => simp [frameKinds] at h
+  | meetL E t => simp [frameKinds] at h
+  | meetR v E => simp [frameKinds] at h
+
+/-- Low-equivalent contexts have equal frame-kind lists. -/
+theorem ctxLowEquivC_frameKinds {ell : Label} {E E' : ECtx}
+    (h : ctxLowEquivC ell E E') : frameKinds E = frameKinds E' := by
+  induction h with
+  | hole => rfl
+  | appL _ _ ih => simp [frameKinds, ih]
+  | appR _ _ ih => simp [frameKinds, ih]
+  | ifC _ _ _ ih => simp [frameKinds, ih]
+  | bindL _ _ ih => simp [frameKinds, ih]
+  | labelL _ _ ih => simp [frameKinds, ih]
+  | labelR _ _ ih => simp [frameKinds, ih]
+  | labelOfC _ ih => simp [frameKinds, ih]
+  | unlabelC _ ih => simp [frameKinds, ih]
+  | lowerClearanceC _ ih => simp [frameKinds, ih]
+  | toLabeledL _ _ ih => simp [frameKinds, ih]
+  | compC _ ih => simp [frameKinds, ih]
+  | storeL _ _ ih => simp [frameKinds, ih]
+  | storeR _ _ ih => simp [frameKinds, ih]
+  | fetchL _ _ ih => simp [frameKinds, ih]
+  | fetchR _ _ ih => simp [frameKinds, ih]
+  | joinL _ _ ih => simp [frameKinds, ih]
+  | joinR _ _ ih => simp [frameKinds, ih]
+  | meetL _ _ ih => simp [frameKinds, ih]
+  | meetR _ _ ih => simp [frameKinds, ih]
+
+/-- Low-equivalent contexts have equal compartment frames. -/
+theorem ctxLowEquivC_compFrames {ell : Label} {E E' : ECtx}
+    (h : ctxLowEquivC ell E E') : compFrames E = compFrames E' := by
+  induction h with
+  | hole => rfl
+  | appL _ _ ih => simp [compFrames, ih]
+  | appR _ _ ih => simp [compFrames, ih]
+  | ifC _ _ _ ih => simp [compFrames, ih]
+  | bindL _ _ ih => simp [compFrames, ih]
+  | labelL _ _ ih => simp [compFrames, ih]
+  | labelR _ _ ih => simp [compFrames, ih]
+  | labelOfC _ ih => simp [compFrames, ih]
+  | unlabelC _ ih => simp [compFrames, ih]
+  | lowerClearanceC _ ih => simp [compFrames, ih]
+  | toLabeledL _ _ ih => simp [compFrames, ih]
+  | compC _ ih => simp [compFrames, ih]
+  | storeL _ _ ih => simp [compFrames, ih]
+  | storeR _ _ ih => simp [compFrames, ih]
+  | fetchL _ _ ih => simp [compFrames, ih]
+  | fetchR _ _ ih => simp [compFrames, ih]
+  | joinL _ _ ih => simp [compFrames, ih]
+  | joinR _ _ ih => simp [compFrames, ih]
+  | meetL _ _ ih => simp [compFrames, ih]
+  | meetR _ _ ih => simp [compFrames, ih]
+
+/-- Low-equivalent contexts have equal depth. -/
+theorem ctxLowEquivC_depth {ell : Label} {E E' : ECtx}
+    (h : ctxLowEquivC ell E E') : ECtx.depth E = ECtx.depth E' := by
+  induction h with
+  | hole => rfl
+  | appL _ _ ih => simp [ECtx.depth, ih]
+  | appR _ _ ih => simp [ECtx.depth, ih]
+  | ifC _ _ _ ih => simp [ECtx.depth, ih]
+  | bindL _ _ ih => simp [ECtx.depth, ih]
+  | labelL _ _ ih => simp [ECtx.depth, ih]
+  | labelR _ _ ih => simp [ECtx.depth, ih]
+  | labelOfC _ ih => simp [ECtx.depth, ih]
+  | unlabelC _ ih => simp [ECtx.depth, ih]
+  | lowerClearanceC _ ih => simp [ECtx.depth, ih]
+  | toLabeledL _ _ ih => simp [ECtx.depth, ih]
+  | compC _ ih => simp [ECtx.depth, ih]
+  | storeL _ _ ih => simp [ECtx.depth, ih]
+  | storeR _ _ ih => simp [ECtx.depth, ih]
+  | fetchL _ _ ih => simp [ECtx.depth, ih]
+  | fetchR _ _ ih => simp [ECtx.depth, ih]
+  | joinL _ _ ih => simp [ECtx.depth, ih]
+  | joinR _ _ ih => simp [ECtx.depth, ih]
+  | meetL _ _ ih => simp [ECtx.depth, ih]
+  | meetR _ _ ih => simp [ECtx.depth, ih]
+
+
+
+/-! ##### §26.1 — Splitting a context at its innermost low compartment -/
+
+/-- Whether a context has a low compartment frame anywhere. -/
+def hasLowFrame (ell : Label) : ECtx → Bool
+  | .hole => false
+  | .appL E _ => hasLowFrame ell E
+  | .appR _ E => hasLowFrame ell E
+  | .ifC E _ _ => hasLowFrame ell E
+  | .bindL E _ => hasLowFrame ell E
+  | .labelL E _ => hasLowFrame ell E
+  | .labelR _ E => hasLowFrame ell E
+  | .labelOfC E => hasLowFrame ell E
+  | .unlabelC E => hasLowFrame ell E
+  | .lowerClearanceC E => hasLowFrame ell E
+  | .toLabeledL E _ => hasLowFrame ell E
+  | .compC l1 _ _ E => labelLeDec l1 ell || hasLowFrame ell E
+  | .storeL E _ => hasLowFrame ell E
+  | .storeR _ E => hasLowFrame ell E
+  | .fetchL E _ => hasLowFrame ell E
+  | .fetchR _ E => hasLowFrame ell E
+  | .joinL E _ => hasLowFrame ell E
+  | .joinR _ E => hasLowFrame ell E
+  | .meetL E _ => hasLowFrame ell E
+  | .meetR _ E => hasLowFrame ell E
+
+theorem hasLowFrame_iff (ell : Label) (E : ECtx) :
+    hasLowFrame ell E = true ↔
+      (compFrames E).filter (fun x => labelLeDec x.1 ell) ≠ [] := by
+  induction E with
+  | hole => simp [hasLowFrame, compFrames]
+  | appL _ _ ih => simp [hasLowFrame, compFrames, ih]
+  | appR _ _ ih => simp [hasLowFrame, compFrames, ih]
+  | ifC _ _ _ ih => simp [hasLowFrame, compFrames, ih]
+  | bindL _ _ ih => simp [hasLowFrame, compFrames, ih]
+  | labelL _ _ ih => simp [hasLowFrame, compFrames, ih]
+  | labelR _ _ ih => simp [hasLowFrame, compFrames, ih]
+  | labelOfC _ ih => simp [hasLowFrame, compFrames, ih]
+  | unlabelC _ ih => simp [hasLowFrame, compFrames, ih]
+  | lowerClearanceC _ ih => simp [hasLowFrame, compFrames, ih]
+  | toLabeledL _ _ ih => simp [hasLowFrame, compFrames, ih]
+  | compC l1 l3 l2 E ih =>
+      by_cases h : labelLeDec l1 ell = true
+      · simp [hasLowFrame, compFrames, h, ih]
+      · have hF : labelLeDec l1 ell = false := Bool.eq_false_iff.mpr h
+        simp [hasLowFrame, compFrames, hF, ih]
+  | storeL _ _ ih => simp [hasLowFrame, compFrames, ih]
+  | storeR _ _ ih => simp [hasLowFrame, compFrames, ih]
+  | fetchL _ _ ih => simp [hasLowFrame, compFrames, ih]
+  | fetchR _ _ ih => simp [hasLowFrame, compFrames, ih]
+  | joinL _ _ ih => simp [hasLowFrame, compFrames, ih]
+  | joinR _ _ ih => simp [hasLowFrame, compFrames, ih]
+  | meetL _ _ ih => simp [hasLowFrame, compFrames, ih]
+  | meetR _ _ ih => simp [hasLowFrame, compFrames, ih]
+
+/-- The false form of `hasLowFrame_iff`. (`by_contra` is a Mathlib
+    tactic and is not available in plain core Lean, so the proof
+    goes through `by_cases` instead.) -/
+theorem hasLowFrame_eq_false (ell : Label) (E : ECtx) :
+    hasLowFrame ell E = false ↔
+      (compFrames E).filter (fun x => labelLeDec x.1 ell) = [] := by
+  constructor
+  · intro h
+    by_cases hne : (compFrames E).filter (fun x => labelLeDec x.1 ell) = []
+    · exact hne
+    · have hT : hasLowFrame ell E = true := (hasLowFrame_iff ell E).mpr hne
+      rw [h] at hT
+      exact Bool.noConfusion hT
+  · intro h
+    by_cases hb : hasLowFrame ell E = true
+    · have hne : (compFrames E).filter (fun x => labelLeDec x.1 ell) ≠ [] :=
+        (hasLowFrame_iff ell E).mp hb
+      exact absurd h hne
+    · exact Bool.eq_false_iff.mpr hb
+
+/-- Split a context at its innermost low compartment frame: the
+    first component is the context above that frame, the second is
+    the frame together with everything below it. If there is no low
+    frame at all, the whole context is returned as the first
+    component (with the second the hole). -/
+def splitAtLastLow (ell : Label) : ECtx → ECtx × ECtx
+  | .hole => (.hole, .hole)
+  | .appL E t => (.appL (splitAtLastLow ell E).1 t, (splitAtLastLow ell E).2)
+  | .appR v E => (.appR v (splitAtLastLow ell E).1, (splitAtLastLow ell E).2)
+  | .ifC E t2 t3 => (.ifC (splitAtLastLow ell E).1 t2 t3, (splitAtLastLow ell E).2)
+  | .bindL E t => (.bindL (splitAtLastLow ell E).1 t, (splitAtLastLow ell E).2)
+  | .labelL E t => (.labelL (splitAtLastLow ell E).1 t, (splitAtLastLow ell E).2)
+  | .labelR v E => (.labelR v (splitAtLastLow ell E).1, (splitAtLastLow ell E).2)
+  | .labelOfC E => (.labelOfC (splitAtLastLow ell E).1, (splitAtLastLow ell E).2)
+  | .unlabelC E => (.unlabelC (splitAtLastLow ell E).1, (splitAtLastLow ell E).2)
+  | .lowerClearanceC E =>
+      (.lowerClearanceC (splitAtLastLow ell E).1, (splitAtLastLow ell E).2)
+  | .toLabeledL E t =>
+      (.toLabeledL (splitAtLastLow ell E).1 t, (splitAtLastLow ell E).2)
+  | .compC l1 l3 l2 E =>
+      if hasLowFrame ell E then
+        (.compC l1 l3 l2 (splitAtLastLow ell E).1, (splitAtLastLow ell E).2)
+      else if labelLeDec l1 ell then (.hole, .compC l1 l3 l2 E)
+      else (.compC l1 l3 l2 E, .hole)
+  | .storeL E t => (.storeL (splitAtLastLow ell E).1 t, (splitAtLastLow ell E).2)
+  | .storeR v E => (.storeR v (splitAtLastLow ell E).1, (splitAtLastLow ell E).2)
+  | .fetchL E t => (.fetchL (splitAtLastLow ell E).1 t, (splitAtLastLow ell E).2)
+  | .fetchR v E => (.fetchR v (splitAtLastLow ell E).1, (splitAtLastLow ell E).2)
+  | .joinL E t => (.joinL (splitAtLastLow ell E).1 t, (splitAtLastLow ell E).2)
+  | .joinR v E => (.joinR v (splitAtLastLow ell E).1, (splitAtLastLow ell E).2)
+  | .meetL E t => (.meetL (splitAtLastLow ell E).1 t, (splitAtLastLow ell E).2)
+  | .meetR v E => (.meetR v (splitAtLastLow ell E).1, (splitAtLastLow ell E).2)
+
+/-- The split's second part is the hole exactly when there is no low frame. -/
+theorem splitAtLastLow_snd_eq_hole (ell : Label) (E : ECtx) :
+    (splitAtLastLow ell E).2 = .hole ↔ hasLowFrame ell E = false := by
+  induction E with
+  | hole => simp [splitAtLastLow, hasLowFrame]
+  | appL E _ ih => simp [splitAtLastLow, hasLowFrame, ih]
+  | appR _ E ih => simp [splitAtLastLow, hasLowFrame, ih]
+  | ifC E _ _ ih => simp [splitAtLastLow, hasLowFrame, ih]
+  | bindL E _ ih => simp [splitAtLastLow, hasLowFrame, ih]
+  | labelL E _ ih => simp [splitAtLastLow, hasLowFrame, ih]
+  | labelR _ E ih => simp [splitAtLastLow, hasLowFrame, ih]
+  | labelOfC E ih => simp [splitAtLastLow, hasLowFrame, ih]
+  | unlabelC E ih => simp [splitAtLastLow, hasLowFrame, ih]
+  | lowerClearanceC E ih => simp [splitAtLastLow, hasLowFrame, ih]
+  | toLabeledL E _ ih => simp [splitAtLastLow, hasLowFrame, ih]
+  | compC l1 l3 l2 E ih =>
+      by_cases hHas : hasLowFrame ell E = true
+      · simp [splitAtLastLow, hHas, hasLowFrame, ih]
+      · have hHasF : hasLowFrame ell E = false := Bool.eq_false_iff.mpr hHas
+        by_cases hLab : labelLeDec l1 ell = true
+        · simp [splitAtLastLow, hHasF, hLab, hasLowFrame]
+        · have hLabF : labelLeDec l1 ell = false := Bool.eq_false_iff.mpr hLab
+          simp [splitAtLastLow, hHasF, hLabF, hasLowFrame]
+  | storeL E _ ih => simp [splitAtLastLow, hasLowFrame, ih]
+  | storeR _ E ih => simp [splitAtLastLow, hasLowFrame, ih]
+  | fetchL E _ ih => simp [splitAtLastLow, hasLowFrame, ih]
+  | fetchR _ E ih => simp [splitAtLastLow, hasLowFrame, ih]
+  | joinL E _ ih => simp [splitAtLastLow, hasLowFrame, ih]
+  | joinR _ E ih => simp [splitAtLastLow, hasLowFrame, ih]
+  | meetL E _ ih => simp [splitAtLastLow, hasLowFrame, ih]
+  | meetR _ E ih => simp [splitAtLastLow, hasLowFrame, ih]
+
+/-- The split recomposes, and when the second part is nonempty it is
+    a low compartment frame with everything below it — the frame's
+    inner part carries no low triples, and the outer part's low
+    frames are exactly the context's low frames minus that one.
+    When there is no low frame, the split is the whole context
+    against the hole. -/
+theorem splitAtLastLow_spec (ell : Label) (E : ECtx) :
+    E = ECtx.comp (splitAtLastLow ell E).1 (splitAtLastLow ell E).2 ∧
+    (hasLowFrame ell E = false →
+      (splitAtLastLow ell E).1 = E ∧ (splitAtLastLow ell E).2 = .hole) ∧
+    ((splitAtLastLow ell E).2 ≠ .hole →
+      ∃ l1 l3 l2 E_in, (splitAtLastLow ell E).2 =
+          ECtx.comp (.compC l1 l3 l2 .hole) E_in ∧
+        labelLe l1 ell ∧
+        (compFrames E_in).filter (fun x => labelLeDec x.1 ell) = [] ∧
+        (compFrames (splitAtLastLow ell E).1).filter (fun x => labelLeDec x.1 ell) ++
+          [(l1, l3, l2)] =
+            (compFrames E).filter (fun x => labelLeDec x.1 ell)) := by
+  induction E with
+  | hole =>
+      refine ⟨rfl, fun _ => ⟨rfl, rfl⟩, fun h => absurd rfl h⟩
+  | appL E t ih =>
+      obtain ⟨ih1, ih2, ih3⟩ := ih
+      refine ⟨?_, ?_, ?_⟩
+      · simp only [splitAtLastLow, ECtx.comp]
+        rw [← ih1]
+      · intro hHas
+        obtain ⟨h1, h2⟩ := ih2 hHas
+        simp [splitAtLastLow, h1, h2]
+      · intro hMid
+        obtain ⟨l1, l3, l2, E_in, hMidE, hLow1, hInFilt, hOutFilt⟩ := ih3 hMid
+        refine ⟨l1, l3, l2, E_in, hMidE, hLow1, hInFilt, ?_⟩
+        simp only [splitAtLastLow, compFrames]
+        exact hOutFilt
+  | appR v E ih =>
+      obtain ⟨ih1, ih2, ih3⟩ := ih
+      refine ⟨?_, ?_, ?_⟩
+      · simp only [splitAtLastLow, ECtx.comp]
+        rw [← ih1]
+      · intro hHas
+        obtain ⟨h1, h2⟩ := ih2 hHas
+        simp [splitAtLastLow, h1, h2]
+      · intro hMid
+        obtain ⟨l1, l3, l2, E_in, hMidE, hLow1, hInFilt, hOutFilt⟩ := ih3 hMid
+        refine ⟨l1, l3, l2, E_in, hMidE, hLow1, hInFilt, ?_⟩
+        simp only [splitAtLastLow, compFrames]
+        exact hOutFilt
+  | ifC E t2 t3 ih =>
+      obtain ⟨ih1, ih2, ih3⟩ := ih
+      refine ⟨?_, ?_, ?_⟩
+      · simp only [splitAtLastLow, ECtx.comp]
+        rw [← ih1]
+      · intro hHas
+        obtain ⟨h1, h2⟩ := ih2 hHas
+        simp [splitAtLastLow, h1, h2]
+      · intro hMid
+        obtain ⟨l1, l3, l2, E_in, hMidE, hLow1, hInFilt, hOutFilt⟩ := ih3 hMid
+        refine ⟨l1, l3, l2, E_in, hMidE, hLow1, hInFilt, ?_⟩
+        simp only [splitAtLastLow, compFrames]
+        exact hOutFilt
+  | bindL E t ih =>
+      obtain ⟨ih1, ih2, ih3⟩ := ih
+      refine ⟨?_, ?_, ?_⟩
+      · simp only [splitAtLastLow, ECtx.comp]
+        rw [← ih1]
+      · intro hHas
+        obtain ⟨h1, h2⟩ := ih2 hHas
+        simp [splitAtLastLow, h1, h2]
+      · intro hMid
+        obtain ⟨l1, l3, l2, E_in, hMidE, hLow1, hInFilt, hOutFilt⟩ := ih3 hMid
+        refine ⟨l1, l3, l2, E_in, hMidE, hLow1, hInFilt, ?_⟩
+        simp only [splitAtLastLow, compFrames]
+        exact hOutFilt
+  | labelL E t ih =>
+      obtain ⟨ih1, ih2, ih3⟩ := ih
+      refine ⟨?_, ?_, ?_⟩
+      · simp only [splitAtLastLow, ECtx.comp]
+        rw [← ih1]
+      · intro hHas
+        obtain ⟨h1, h2⟩ := ih2 hHas
+        simp [splitAtLastLow, h1, h2]
+      · intro hMid
+        obtain ⟨l1, l3, l2, E_in, hMidE, hLow1, hInFilt, hOutFilt⟩ := ih3 hMid
+        refine ⟨l1, l3, l2, E_in, hMidE, hLow1, hInFilt, ?_⟩
+        simp only [splitAtLastLow, compFrames]
+        exact hOutFilt
+  | labelR v E ih =>
+      obtain ⟨ih1, ih2, ih3⟩ := ih
+      refine ⟨?_, ?_, ?_⟩
+      · simp only [splitAtLastLow, ECtx.comp]
+        rw [← ih1]
+      · intro hHas
+        obtain ⟨h1, h2⟩ := ih2 hHas
+        simp [splitAtLastLow, h1, h2]
+      · intro hMid
+        obtain ⟨l1, l3, l2, E_in, hMidE, hLow1, hInFilt, hOutFilt⟩ := ih3 hMid
+        refine ⟨l1, l3, l2, E_in, hMidE, hLow1, hInFilt, ?_⟩
+        simp only [splitAtLastLow, compFrames]
+        exact hOutFilt
+  | labelOfC E ih =>
+      obtain ⟨ih1, ih2, ih3⟩ := ih
+      refine ⟨?_, ?_, ?_⟩
+      · simp only [splitAtLastLow, ECtx.comp]
+        rw [← ih1]
+      · intro hHas
+        obtain ⟨h1, h2⟩ := ih2 hHas
+        simp [splitAtLastLow, h1, h2]
+      · intro hMid
+        obtain ⟨l1, l3, l2, E_in, hMidE, hLow1, hInFilt, hOutFilt⟩ := ih3 hMid
+        refine ⟨l1, l3, l2, E_in, hMidE, hLow1, hInFilt, ?_⟩
+        simp only [splitAtLastLow, compFrames]
+        exact hOutFilt
+  | unlabelC E ih =>
+      obtain ⟨ih1, ih2, ih3⟩ := ih
+      refine ⟨?_, ?_, ?_⟩
+      · simp only [splitAtLastLow, ECtx.comp]
+        rw [← ih1]
+      · intro hHas
+        obtain ⟨h1, h2⟩ := ih2 hHas
+        simp [splitAtLastLow, h1, h2]
+      · intro hMid
+        obtain ⟨l1, l3, l2, E_in, hMidE, hLow1, hInFilt, hOutFilt⟩ := ih3 hMid
+        refine ⟨l1, l3, l2, E_in, hMidE, hLow1, hInFilt, ?_⟩
+        simp only [splitAtLastLow, compFrames]
+        exact hOutFilt
+  | lowerClearanceC E ih =>
+      obtain ⟨ih1, ih2, ih3⟩ := ih
+      refine ⟨?_, ?_, ?_⟩
+      · simp only [splitAtLastLow, ECtx.comp]
+        rw [← ih1]
+      · intro hHas
+        obtain ⟨h1, h2⟩ := ih2 hHas
+        simp [splitAtLastLow, h1, h2]
+      · intro hMid
+        obtain ⟨l1, l3, l2, E_in, hMidE, hLow1, hInFilt, hOutFilt⟩ := ih3 hMid
+        refine ⟨l1, l3, l2, E_in, hMidE, hLow1, hInFilt, ?_⟩
+        simp only [splitAtLastLow, compFrames]
+        exact hOutFilt
+  | toLabeledL E t ih =>
+      obtain ⟨ih1, ih2, ih3⟩ := ih
+      refine ⟨?_, ?_, ?_⟩
+      · simp only [splitAtLastLow, ECtx.comp]
+        rw [← ih1]
+      · intro hHas
+        obtain ⟨h1, h2⟩ := ih2 hHas
+        simp [splitAtLastLow, h1, h2]
+      · intro hMid
+        obtain ⟨l1, l3, l2, E_in, hMidE, hLow1, hInFilt, hOutFilt⟩ := ih3 hMid
+        refine ⟨l1, l3, l2, E_in, hMidE, hLow1, hInFilt, ?_⟩
+        simp only [splitAtLastLow, compFrames]
+        exact hOutFilt
+  | compC l1 l3 l2 E ih =>
+      obtain ⟨ih1, _ih2, ih3⟩ := ih
+      by_cases hHasE : hasLowFrame ell E = true
+      · -- A low frame below: the split recurses.
+        refine ⟨?_, ?_, ?_⟩
+        · simp only [splitAtLastLow, hHasE, if_true, ECtx.comp]
+          rw [← ih1]
+        · intro hHas
+          simp only [hasLowFrame, hHasE, Bool.or_true] at hHas
+        · intro _hMid
+          have hMidE : (splitAtLastLow ell E).2 ≠ .hole := by
+            intro hHole
+            have hF := (splitAtLastLow_snd_eq_hole ell E).mp hHole
+            rw [hHasE] at hF
+            exact Bool.noConfusion hF
+          obtain ⟨a, b, c, E_in, hMidE', hLowA, hInFilt, hOutFilt⟩ := ih3 hMidE
+          refine ⟨a, b, c, E_in, ?_, hLowA, hInFilt, ?_⟩
+          · simp only [splitAtLastLow, hHasE, if_true]
+            exact hMidE'
+          · by_cases hLab : labelLeDec l1 ell = true
+            · simp [splitAtLastLow, hHasE, hLab, compFrames, hOutFilt]
+            · have hLabF : labelLeDec l1 ell = false := Bool.eq_false_iff.mpr hLab
+              simp [splitAtLastLow, hHasE, hLabF, compFrames, hOutFilt]
+      · have hHasEF : hasLowFrame ell E = false := Bool.eq_false_iff.mpr hHasE
+        by_cases hLab : labelLeDec l1 ell = true
+        · -- This frame is the innermost low one.
+          refine ⟨?_, ?_, ?_⟩
+          · simp only [splitAtLastLow, hHasEF, hLab, if_false, if_true, ECtx.comp]
+          · intro hHas
+            simp only [hasLowFrame, hHasEF, hLab, Bool.or_false] at hHas
+          · intro _hMid
+            have hMidEq : (splitAtLastLow ell (.compC l1 l3 l2 E)).2 =
+                .compC l1 l3 l2 E := by
+              simp only [splitAtLastLow, hHasEF, hLab, if_false, if_true]
+            have hOut1 : (splitAtLastLow ell (.compC l1 l3 l2 E)).1 = .hole := by
+              simp only [splitAtLastLow, hHasEF, hLab, if_false, if_true]
+            have hFiltE : (compFrames E).filter (fun x => labelLeDec x.1 ell) = [] :=
+              (hasLowFrame_eq_false ell E).mp hHasEF
+            refine ⟨l1, l3, l2, E, ?_, (labelLeDec_iff _ _).mp hLab, hFiltE, ?_⟩
+            · rw [hMidEq]
+              simp [ECtx.comp]
+            · rw [hOut1]
+              simp [compFrames, hLab, hFiltE]
+        · have hLabF : labelLeDec l1 ell = false := Bool.eq_false_iff.mpr hLab
+          refine ⟨?_, ?_, ?_⟩
+          · simp only [splitAtLastLow, hHasEF, hLabF, if_false, ECtx.comp, ECtx.comp_hole]
+          · intro _
+            simp [splitAtLastLow, hHasEF, hLabF]
+          · intro hMid
+            have hMidEq : (splitAtLastLow ell (.compC l1 l3 l2 E)).2 = .hole := by
+              simp only [splitAtLastLow, hHasEF, hLabF, if_false]
+            rw [hMidEq] at hMid
+            exact absurd rfl hMid
+  | storeL E t ih =>
+      obtain ⟨ih1, ih2, ih3⟩ := ih
+      refine ⟨?_, ?_, ?_⟩
+      · simp only [splitAtLastLow, ECtx.comp]
+        rw [← ih1]
+      · intro hHas
+        obtain ⟨h1, h2⟩ := ih2 hHas
+        simp [splitAtLastLow, h1, h2]
+      · intro hMid
+        obtain ⟨l1, l3, l2, E_in, hMidE, hLow1, hInFilt, hOutFilt⟩ := ih3 hMid
+        refine ⟨l1, l3, l2, E_in, hMidE, hLow1, hInFilt, ?_⟩
+        simp only [splitAtLastLow, compFrames]
+        exact hOutFilt
+  | storeR v E ih =>
+      obtain ⟨ih1, ih2, ih3⟩ := ih
+      refine ⟨?_, ?_, ?_⟩
+      · simp only [splitAtLastLow, ECtx.comp]
+        rw [← ih1]
+      · intro hHas
+        obtain ⟨h1, h2⟩ := ih2 hHas
+        simp [splitAtLastLow, h1, h2]
+      · intro hMid
+        obtain ⟨l1, l3, l2, E_in, hMidE, hLow1, hInFilt, hOutFilt⟩ := ih3 hMid
+        refine ⟨l1, l3, l2, E_in, hMidE, hLow1, hInFilt, ?_⟩
+        simp only [splitAtLastLow, compFrames]
+        exact hOutFilt
+  | fetchL E t ih =>
+      obtain ⟨ih1, ih2, ih3⟩ := ih
+      refine ⟨?_, ?_, ?_⟩
+      · simp only [splitAtLastLow, ECtx.comp]
+        rw [← ih1]
+      · intro hHas
+        obtain ⟨h1, h2⟩ := ih2 hHas
+        simp [splitAtLastLow, h1, h2]
+      · intro hMid
+        obtain ⟨l1, l3, l2, E_in, hMidE, hLow1, hInFilt, hOutFilt⟩ := ih3 hMid
+        refine ⟨l1, l3, l2, E_in, hMidE, hLow1, hInFilt, ?_⟩
+        simp only [splitAtLastLow, compFrames]
+        exact hOutFilt
+  | fetchR v E ih =>
+      obtain ⟨ih1, ih2, ih3⟩ := ih
+      refine ⟨?_, ?_, ?_⟩
+      · simp only [splitAtLastLow, ECtx.comp]
+        rw [← ih1]
+      · intro hHas
+        obtain ⟨h1, h2⟩ := ih2 hHas
+        simp [splitAtLastLow, h1, h2]
+      · intro hMid
+        obtain ⟨l1, l3, l2, E_in, hMidE, hLow1, hInFilt, hOutFilt⟩ := ih3 hMid
+        refine ⟨l1, l3, l2, E_in, hMidE, hLow1, hInFilt, ?_⟩
+        simp only [splitAtLastLow, compFrames]
+        exact hOutFilt
+  | joinL E t ih =>
+      obtain ⟨ih1, ih2, ih3⟩ := ih
+      refine ⟨?_, ?_, ?_⟩
+      · simp only [splitAtLastLow, ECtx.comp]
+        rw [← ih1]
+      · intro hHas
+        obtain ⟨h1, h2⟩ := ih2 hHas
+        simp [splitAtLastLow, h1, h2]
+      · intro hMid
+        obtain ⟨l1, l3, l2, E_in, hMidE, hLow1, hInFilt, hOutFilt⟩ := ih3 hMid
+        refine ⟨l1, l3, l2, E_in, hMidE, hLow1, hInFilt, ?_⟩
+        simp only [splitAtLastLow, compFrames]
+        exact hOutFilt
+  | joinR v E ih =>
+      obtain ⟨ih1, ih2, ih3⟩ := ih
+      refine ⟨?_, ?_, ?_⟩
+      · simp only [splitAtLastLow, ECtx.comp]
+        rw [← ih1]
+      · intro hHas
+        obtain ⟨h1, h2⟩ := ih2 hHas
+        simp [splitAtLastLow, h1, h2]
+      · intro hMid
+        obtain ⟨l1, l3, l2, E_in, hMidE, hLow1, hInFilt, hOutFilt⟩ := ih3 hMid
+        refine ⟨l1, l3, l2, E_in, hMidE, hLow1, hInFilt, ?_⟩
+        simp only [splitAtLastLow, compFrames]
+        exact hOutFilt
+  | meetL E t ih =>
+      obtain ⟨ih1, ih2, ih3⟩ := ih
+      refine ⟨?_, ?_, ?_⟩
+      · simp only [splitAtLastLow, ECtx.comp]
+        rw [← ih1]
+      · intro hHas
+        obtain ⟨h1, h2⟩ := ih2 hHas
+        simp [splitAtLastLow, h1, h2]
+      · intro hMid
+        obtain ⟨l1, l3, l2, E_in, hMidE, hLow1, hInFilt, hOutFilt⟩ := ih3 hMid
+        refine ⟨l1, l3, l2, E_in, hMidE, hLow1, hInFilt, ?_⟩
+        simp only [splitAtLastLow, compFrames]
+        exact hOutFilt
+  | meetR v E ih =>
+      obtain ⟨ih1, ih2, ih3⟩ := ih
+      refine ⟨?_, ?_, ?_⟩
+      · simp only [splitAtLastLow, ECtx.comp]
+        rw [← ih1]
+      · intro hHas
+        obtain ⟨h1, h2⟩ := ih2 hHas
+        simp [splitAtLastLow, h1, h2]
+      · intro hMid
+        obtain ⟨l1, l3, l2, E_in, hMidE, hLow1, hInFilt, hOutFilt⟩ := ih3 hMid
+        refine ⟨l1, l3, l2, E_in, hMidE, hLow1, hInFilt, ?_⟩
+        simp only [splitAtLastLow, compFrames]
+        exact hOutFilt
+
+/-- Low-equivalent contexts agree on whether they have a low frame. -/
+theorem ctxLowEquivC_hasLowFrame {ell : Label} {E E' : ECtx} (h : ctxLowEquivC ell E E') :
+    hasLowFrame ell E = hasLowFrame ell E' := by
+  have hF : (compFrames E).filter (fun x => labelLeDec x.1 ell) =
+      (compFrames E').filter (fun x => labelLeDec x.1 ell) :=
+    congrArg _ (ctxLowEquivC_compFrames h)
+  by_cases hT : (compFrames E).filter (fun x => labelLeDec x.1 ell) = []
+  · rw [hT] at hF
+    have hE0 : hasLowFrame ell E = false := (hasLowFrame_eq_false ell E).mpr hT
+    have hE'0 : hasLowFrame ell E' = false := (hasLowFrame_eq_false ell E').mpr hF.symm
+    rw [hE0, hE'0]
+  · have hE1 : hasLowFrame ell E = true := (hasLowFrame_iff ell E).mpr hT
+    have hE'1 : hasLowFrame ell E' = true :=
+      (hasLowFrame_iff ell E').mpr (by rw [← hF]; exact hT)
+    rw [hE1, hE'1]
+
+/-- The split preserves low-equivalence on the outer parts, and the
+    mid parts have the same frame shape. In particular, two
+    low-equivalent contexts split at the same frame: the split takes
+    the same branch on both sides, because `ctxLowEquivC` forces
+    equal compartment frames (hence equal `hasLowFrame` values) and
+    equal frame kinds (hence the same branch when the mid is the
+    hole). -/
+theorem splitAtLastLow_ctxLowEquivC {ell : Label} {E E' : ECtx}
+    (h : ctxLowEquivC ell E E') :
+    ctxLowEquivC ell (splitAtLastLow ell E).1 (splitAtLastLow ell E').1 ∧
+      frameKinds (splitAtLastLow ell E).2 = frameKinds (splitAtLastLow ell E').2 := by
+  induction E generalizing E' with
+  | hole =>
+      cases h with
+      | hole =>
+          simp only [splitAtLastLow]
+          exact ⟨ctxLowEquivC.hole, trivial⟩
+  | appL E0 t ih =>
+      cases h with
+      | appL hE ht =>
+          have ih' := ih hE
+          simp only [splitAtLastLow]
+          exact ⟨ctxLowEquivC.appL ih'.1 ht, ih'.2⟩
+  | appR v E0 ih =>
+      cases h with
+      | appR hv hE =>
+          have ih' := ih hE
+          simp only [splitAtLastLow]
+          exact ⟨ctxLowEquivC.appR hv ih'.1, ih'.2⟩
+  | ifC E0 t2 t3 ih =>
+      cases h with
+      | ifC hE h2 h3 =>
+          have ih' := ih hE
+          simp only [splitAtLastLow]
+          exact ⟨ctxLowEquivC.ifC ih'.1 h2 h3, ih'.2⟩
+  | bindL E0 t ih =>
+      cases h with
+      | bindL hE ht =>
+          have ih' := ih hE
+          simp only [splitAtLastLow]
+          exact ⟨ctxLowEquivC.bindL ih'.1 ht, ih'.2⟩
+  | labelL E0 t ih =>
+      cases h with
+      | labelL hE ht =>
+          have ih' := ih hE
+          simp only [splitAtLastLow]
+          exact ⟨ctxLowEquivC.labelL ih'.1 ht, ih'.2⟩
+  | labelR v E0 ih =>
+      cases h with
+      | labelR hv hE =>
+          have ih' := ih hE
+          simp only [splitAtLastLow]
+          exact ⟨ctxLowEquivC.labelR hv ih'.1, ih'.2⟩
+  | labelOfC E0 ih =>
+      cases h with
+      | labelOfC hE =>
+          have ih' := ih hE
+          simp only [splitAtLastLow]
+          exact ⟨ctxLowEquivC.labelOfC ih'.1, ih'.2⟩
+  | unlabelC E0 ih =>
+      cases h with
+      | unlabelC hE =>
+          have ih' := ih hE
+          simp only [splitAtLastLow]
+          exact ⟨ctxLowEquivC.unlabelC ih'.1, ih'.2⟩
+  | lowerClearanceC E0 ih =>
+      cases h with
+      | lowerClearanceC hE =>
+          have ih' := ih hE
+          simp only [splitAtLastLow]
+          exact ⟨ctxLowEquivC.lowerClearanceC ih'.1, ih'.2⟩
+  | toLabeledL E0 t ih =>
+      cases h with
+      | toLabeledL hE ht =>
+          have ih' := ih hE
+          simp only [splitAtLastLow]
+          exact ⟨ctxLowEquivC.toLabeledL ih'.1 ht, ih'.2⟩
+  | compC l1 l3 l2 E0 ih =>
+      cases h with
+      | compC hE =>
+          have hHasTail := ctxLowEquivC_hasLowFrame hE
+          have ih' := ih hE
+          by_cases hLow : hasLowFrame ell E0 = true
+          · simp only [splitAtLastLow, hLow, ← hHasTail, if_true]
+            exact ⟨ctxLowEquivC.compC ih'.1, ih'.2⟩
+          · have hLowF : hasLowFrame ell E0 = false := Bool.eq_false_iff.mpr hLow
+            by_cases hLab : labelLeDec l1 ell = true
+            · simp only [splitAtLastLow, hLowF, ← hHasTail, hLab, if_false, if_true]
+              exact ⟨ctxLowEquivC.hole, by simp [frameKinds, ctxLowEquivC_frameKinds hE]⟩
+            · have hLabF : labelLeDec l1 ell = false := Bool.eq_false_iff.mpr hLab
+              simp only [splitAtLastLow, hLowF, ← hHasTail, hLabF, if_false]
+              exact ⟨ctxLowEquivC.compC hE, trivial⟩
+  | storeL E0 t ih =>
+      cases h with
+      | storeL hE ht =>
+          have ih' := ih hE
+          simp only [splitAtLastLow]
+          exact ⟨ctxLowEquivC.storeL ih'.1 ht, ih'.2⟩
+  | storeR v E0 ih =>
+      cases h with
+      | storeR hv hE =>
+          have ih' := ih hE
+          simp only [splitAtLastLow]
+          exact ⟨ctxLowEquivC.storeR hv ih'.1, ih'.2⟩
+  | fetchL E0 t ih =>
+      cases h with
+      | fetchL hE ht =>
+          have ih' := ih hE
+          simp only [splitAtLastLow]
+          exact ⟨ctxLowEquivC.fetchL ih'.1 ht, ih'.2⟩
+  | fetchR v E0 ih =>
+      cases h with
+      | fetchR hv hE =>
+          have ih' := ih hE
+          simp only [splitAtLastLow]
+          exact ⟨ctxLowEquivC.fetchR hv ih'.1, ih'.2⟩
+  | joinL E0 t ih =>
+      cases h with
+      | joinL hE ht =>
+          have ih' := ih hE
+          simp only [splitAtLastLow]
+          exact ⟨ctxLowEquivC.joinL ih'.1 ht, ih'.2⟩
+  | joinR v E0 ih =>
+      cases h with
+      | joinR hv hE =>
+          have ih' := ih hE
+          simp only [splitAtLastLow]
+          exact ⟨ctxLowEquivC.joinR hv ih'.1, ih'.2⟩
+  | meetL E0 t ih =>
+      cases h with
+      | meetL hE ht =>
+          have ih' := ih hE
+          simp only [splitAtLastLow]
+          exact ⟨ctxLowEquivC.meetL ih'.1 ht, ih'.2⟩
+  | meetR v E0 ih =>
+      cases h with
+      | meetR hv hE =>
+          have ih' := ih hE
+          simp only [splitAtLastLow]
+          exact ⟨ctxLowEquivC.meetR hv ih'.1, ih'.2⟩
+
+/-- If the low-filtered compartment frames end in a triple, the
+    split's mid part is that triple's frame (with everything below
+    it), the inner part carries no low triples, and the outer part's
+    low frames are everything before the triple. -/
+theorem splitAtLastLow_of_filter {ell : Label} {E : ECtx}
+    {L : List (Label × Label × Label)} {l1 l3 l2 : Label}
+    (h : (compFrames E).filter (fun x => labelLeDec x.1 ell) = L ++ [(l1, l3, l2)]) :
+    ∃ E_in, (splitAtLastLow ell E).2 = ECtx.comp (.compC l1 l3 l2 .hole) E_in ∧
+      (compFrames E_in).filter (fun x => labelLeDec x.1 ell) = [] ∧
+      (compFrames (splitAtLastLow ell E).1).filter (fun x => labelLeDec x.1 ell) = L := by
+  induction E generalizing L with
+  | hole => simp [compFrames] at h
+  | compC a b c E ih =>
+      by_cases hLowA : labelLeDec a ell = true
+      · have hFilt : (compFrames (.compC a b c E)).filter (fun x => labelLeDec x.1 ell) =
+            (a, b, c) :: (compFrames E).filter (fun x => labelLeDec x.1 ell) := by
+          simp [compFrames, hLowA]
+        rw [hFilt] at h
+        by_cases hBelow : (compFrames E).filter (fun x => labelLeDec x.1 ell) = []
+        · -- The last triple is this frame.
+          have h1 : [(a, b, c)] = L ++ [(l1, l3, l2)] := by simpa [hBelow] using h
+          have hL : L = [] := by
+            cases L with
+            | nil => rfl
+            | cons b L'' =>
+                have hLen := congrArg List.length h1
+                simp only [List.length_cons, List.length_nil, List.length_append,
+                  List.length_singleton] at hLen
+                omega
+          have hTrip : (a, b, c) = (l1, l3, l2) := by
+            rw [hL] at h1
+            simpa using h1
+          simp only [Prod.mk.injEq] at hTrip
+          obtain ⟨hA, hB, hC⟩ := hTrip
+          have hHasLow : hasLowFrame ell E = false :=
+            (hasLowFrame_eq_false ell E).mpr hBelow
+          refine ⟨E, ?_, hBelow, ?_⟩
+          · have hLab : labelLeDec l1 ell = true := by rw [← hA]; exact hLowA
+            simp only [splitAtLastLow, hHasLow, hLab, if_false, if_true, ECtx.comp,
+              hA, hB, hC]
+          · simp [splitAtLastLow, hHasLow, hLowA, hL, compFrames]
+        · -- The last triple is below this frame.
+          obtain ⟨L', hE'⟩ : ∃ L', (compFrames E).filter (fun x => labelLeDec x.1 ell) =
+              L' ++ [(l1, l3, l2)] := by
+            cases L with
+            | nil =>
+                simp only [List.nil_append, List.cons.injEq] at h
+                exact absurd h.2 hBelow
+            | cons b L'' =>
+                refine ⟨L'', ?_⟩
+                simp only [List.cons_append, List.cons.injEq] at h
+                exact h.2
+          obtain ⟨E_in, hMid, hInFilt, hOutFilt⟩ := ih hE'
+          have hHasLow : hasLowFrame ell E = true :=
+            (hasLowFrame_iff ell E).mpr (by rw [hE']; simp)
+          refine ⟨E_in, ?_, hInFilt, ?_⟩
+          · simp only [splitAtLastLow, hHasLow, if_true]
+            exact hMid
+          · have hL : L = (a, b, c) :: L' := by
+              rw [hE'] at h
+              have h' : ((a, b, c) :: L') ++ [(l1, l3, l2)] = L ++ [(l1, l3, l2)] := h
+              have hLen : L'.length + 1 = L.length := by
+                have hL2 := congrArg List.length h'
+                simp only [List.length_append, List.length_singleton,
+                  List.length_cons] at hL2
+                omega
+              exact (List.append_inj h' hLen).1.symm
+            simp [splitAtLastLow, hHasLow, compFrames, hLowA, hOutFilt, hL]
+      · have hLowAF : labelLeDec a ell = false := Bool.eq_false_iff.mpr hLowA
+        have hFilt : (compFrames (.compC a b c E)).filter (fun x => labelLeDec x.1 ell) =
+            (compFrames E).filter (fun x => labelLeDec x.1 ell) := by
+          simp [compFrames, hLowAF]
+        rw [hFilt] at h
+        obtain ⟨E_in, hMid, hInFilt, hOutFilt⟩ := ih h
+        have hHasLow : hasLowFrame ell E = true :=
+          (hasLowFrame_iff ell E).mpr (by rw [h]; simp)
+        refine ⟨E_in, ?_, hInFilt, ?_⟩
+        · simp only [splitAtLastLow, hHasLow, if_true]
+          exact hMid
+        · simp [splitAtLastLow, hHasLow, compFrames, hLowAF, hOutFilt]
+  | appL E t ih =>
+      obtain ⟨E_in, hMid, hInFilt, hOutFilt⟩ := ih (by simpa [compFrames] using h)
+      exact ⟨E_in, by simpa [splitAtLastLow] using hMid, hInFilt,
+        by simpa [splitAtLastLow, compFrames] using hOutFilt⟩
+  | appR v E ih =>
+      obtain ⟨E_in, hMid, hInFilt, hOutFilt⟩ := ih (by simpa [compFrames] using h)
+      exact ⟨E_in, by simpa [splitAtLastLow] using hMid, hInFilt,
+        by simpa [splitAtLastLow, compFrames] using hOutFilt⟩
+  | ifC E t2 t3 ih =>
+      obtain ⟨E_in, hMid, hInFilt, hOutFilt⟩ := ih (by simpa [compFrames] using h)
+      exact ⟨E_in, by simpa [splitAtLastLow] using hMid, hInFilt,
+        by simpa [splitAtLastLow, compFrames] using hOutFilt⟩
+  | bindL E t ih =>
+      obtain ⟨E_in, hMid, hInFilt, hOutFilt⟩ := ih (by simpa [compFrames] using h)
+      exact ⟨E_in, by simpa [splitAtLastLow] using hMid, hInFilt,
+        by simpa [splitAtLastLow, compFrames] using hOutFilt⟩
+  | labelL E t ih =>
+      obtain ⟨E_in, hMid, hInFilt, hOutFilt⟩ := ih (by simpa [compFrames] using h)
+      exact ⟨E_in, by simpa [splitAtLastLow] using hMid, hInFilt,
+        by simpa [splitAtLastLow, compFrames] using hOutFilt⟩
+  | labelR v E ih =>
+      obtain ⟨E_in, hMid, hInFilt, hOutFilt⟩ := ih (by simpa [compFrames] using h)
+      exact ⟨E_in, by simpa [splitAtLastLow] using hMid, hInFilt,
+        by simpa [splitAtLastLow, compFrames] using hOutFilt⟩
+  | labelOfC E ih =>
+      obtain ⟨E_in, hMid, hInFilt, hOutFilt⟩ := ih (by simpa [compFrames] using h)
+      exact ⟨E_in, by simpa [splitAtLastLow] using hMid, hInFilt,
+        by simpa [splitAtLastLow, compFrames] using hOutFilt⟩
+  | unlabelC E ih =>
+      obtain ⟨E_in, hMid, hInFilt, hOutFilt⟩ := ih (by simpa [compFrames] using h)
+      exact ⟨E_in, by simpa [splitAtLastLow] using hMid, hInFilt,
+        by simpa [splitAtLastLow, compFrames] using hOutFilt⟩
+  | lowerClearanceC E ih =>
+      obtain ⟨E_in, hMid, hInFilt, hOutFilt⟩ := ih (by simpa [compFrames] using h)
+      exact ⟨E_in, by simpa [splitAtLastLow] using hMid, hInFilt,
+        by simpa [splitAtLastLow, compFrames] using hOutFilt⟩
+  | toLabeledL E t ih =>
+      obtain ⟨E_in, hMid, hInFilt, hOutFilt⟩ := ih (by simpa [compFrames] using h)
+      exact ⟨E_in, by simpa [splitAtLastLow] using hMid, hInFilt,
+        by simpa [splitAtLastLow, compFrames] using hOutFilt⟩
+  | storeL E t ih =>
+      obtain ⟨E_in, hMid, hInFilt, hOutFilt⟩ := ih (by simpa [compFrames] using h)
+      exact ⟨E_in, by simpa [splitAtLastLow] using hMid, hInFilt,
+        by simpa [splitAtLastLow, compFrames] using hOutFilt⟩
+  | storeR v E ih =>
+      obtain ⟨E_in, hMid, hInFilt, hOutFilt⟩ := ih (by simpa [compFrames] using h)
+      exact ⟨E_in, by simpa [splitAtLastLow] using hMid, hInFilt,
+        by simpa [splitAtLastLow, compFrames] using hOutFilt⟩
+  | fetchL E t ih =>
+      obtain ⟨E_in, hMid, hInFilt, hOutFilt⟩ := ih (by simpa [compFrames] using h)
+      exact ⟨E_in, by simpa [splitAtLastLow] using hMid, hInFilt,
+        by simpa [splitAtLastLow, compFrames] using hOutFilt⟩
+  | fetchR v E ih =>
+      obtain ⟨E_in, hMid, hInFilt, hOutFilt⟩ := ih (by simpa [compFrames] using h)
+      exact ⟨E_in, by simpa [splitAtLastLow] using hMid, hInFilt,
+        by simpa [splitAtLastLow, compFrames] using hOutFilt⟩
+  | joinL E t ih =>
+      obtain ⟨E_in, hMid, hInFilt, hOutFilt⟩ := ih (by simpa [compFrames] using h)
+      exact ⟨E_in, by simpa [splitAtLastLow] using hMid, hInFilt,
+        by simpa [splitAtLastLow, compFrames] using hOutFilt⟩
+  | joinR v E ih =>
+      obtain ⟨E_in, hMid, hInFilt, hOutFilt⟩ := ih (by simpa [compFrames] using h)
+      exact ⟨E_in, by simpa [splitAtLastLow] using hMid, hInFilt,
+        by simpa [splitAtLastLow, compFrames] using hOutFilt⟩
+  | meetL E t ih =>
+      obtain ⟨E_in, hMid, hInFilt, hOutFilt⟩ := ih (by simpa [compFrames] using h)
+      exact ⟨E_in, by simpa [splitAtLastLow] using hMid, hInFilt,
+        by simpa [splitAtLastLow, compFrames] using hOutFilt⟩
+  | meetR v E ih =>
+      obtain ⟨E_in, hMid, hInFilt, hOutFilt⟩ := ih (by simpa [compFrames] using h)
+      exact ⟨E_in, by simpa [splitAtLastLow] using hMid, hInFilt,
+        by simpa [splitAtLastLow, compFrames] using hOutFilt⟩
+
+/-! ##### §26.2 — The low-path equation forces the start shape -/
+
+/-- The low-path equation forces the start of an excursion into one
+    of two shapes: either the last low triple is the redex
+    compartment itself (the redex is `.comp l1 l3 l2 (.done v)` and
+    the redex context carries the earlier low triples), or it is the
+    innermost low frame of the redex context (the split's mid part
+    is that frame with everything below it, and the redex carries
+    no low triples). -/
+theorem lowPath_split {ell : Label} {t : Term} {E : ECtx} {r : Term}
+    {L : List (Label × Label × Label)} {l1 l3 l2 : Label}
+    (hFind : findRedex t = some (E, r))
+    (hPath : PathClean t)
+    (hLow : lowPathTriples ell t = L ++ [(l1, l3, l2)]) :
+    (∃ v, r = .comp l1 l3 l2 (.done v) ∧ compTriples v = [] ∧
+      (compFrames E).filter (fun x => labelLeDec x.1 ell) = L) ∨
+    (∃ E_in, (splitAtLastLow ell E).2 = ECtx.comp (.compC l1 l3 l2 .hole) E_in ∧
+      (compFrames E_in).filter (fun x => labelLeDec x.1 ell) = [] ∧
+      (compTriples r).filter (fun x => labelLeDec x.1 ell) = [] ∧
+      (compFrames (splitAtLastLow ell E).1).filter (fun x => labelLeDec x.1 ell) = L) := by
+  have hEq := lowPathTriples_eq_of_findRedex (ell := ell) hFind
+  rw [hLow] at hEq
+  have hPC := hPath E r hFind
+  rcases hPC.2 with hCr | ⟨a, b, c, v, hReq, hCv⟩
+  · -- The redex carries no compartment: the last low triple is in the context.
+    have hFiltR : (compTriples r).filter (fun x => labelLeDec x.1 ell) = [] := by
+      simp [hCr]
+    rw [hFiltR, List.append_nil] at hEq
+    right
+    obtain ⟨E_in, hMid, hInFilt, hOutFilt⟩ := splitAtLastLow_of_filter hEq.symm
+    exact ⟨E_in, hMid, hInFilt, hFiltR, hOutFilt⟩
+  · -- The redex is a compartment over `.done`.
+    by_cases hLowA : labelLe a ell
+    · have hAT : labelLeDec a ell = true := (labelLeDec_iff a ell).mpr hLowA
+      have hFiltR : (compTriples r).filter (fun x => labelLeDec x.1 ell) = [(a, b, c)] := by
+        rw [hReq]
+        simp [compTriples, hCv, hAT]
+      rw [hFiltR] at hEq
+      have hLen : L.length = ((compFrames E).filter (fun x => labelLeDec x.1 ell)).length := by
+        have hL := congrArg List.length hEq
+        simp only [List.length_append, List.length_singleton] at hL
+        omega
+      have hInj := List.append_inj hEq hLen
+      have hCons : [(a, b, c)] = [(l1, l3, l2)] := hInj.2.symm
+      simp only [List.cons.injEq] at hCons
+      obtain ⟨hTrip, -⟩ := hCons
+      simp only [Prod.mk.injEq] at hTrip
+      obtain ⟨h1, h2, h3⟩ := hTrip
+      exact Or.inl ⟨v, by rw [hReq, h1, h2, h3], hCv, hInj.1.symm⟩
+    · have hAF : labelLeDec a ell = false :=
+        Bool.eq_false_iff.mpr (fun hT => hLowA ((labelLeDec_iff a ell).mp hT))
+      have hFiltR : (compTriples r).filter (fun x => labelLeDec x.1 ell) = [] := by
+        rw [hReq]
+        simp [compTriples, hCv, hAF]
+      rw [hFiltR, List.append_nil] at hEq
+      right
+      obtain ⟨E_in, hMid, hInFilt, hOutFilt⟩ := splitAtLastLow_of_filter hEq.symm
+      exact ⟨E_in, hMid, hInFilt, hFiltR, hOutFilt⟩
+
+/-! ##### §26.3 — The one-step context-tracking lemma -/
+
+/-- Stepping the redex of a term whose redex context is
+    `ECtx.comp E_out E_mid`, with `E_mid` a low compartment frame
+    (with everything below it), keeps the new redex context of the
+    same form: either the new term has no redex, or its redex
+    context is `ECtx.comp E_out E_mid'` with `E_mid'` still the hole
+    (the compartment itself became the redex) or still a low
+    compartment frame. The outer context `E_out` — the context
+    above the innermost low compartment — is untouched by the step.
+    The proof is the frame analysis of `findRedex_suffix` /
+    `descent_lowPath` redone with the context as the conclusion: at
+    each frame the `isRedex (whole new term) = true` case is
+    impossible (the relevant `isRedex_*` helper would force the
+    plugged term to be a value over a nonempty context), the
+    `isValue` gate goes the same way it went in the original
+    descent, and the per-frame map equation lifts the induction
+    hypothesis back through the frame. -/
+theorem findRedex_plug_outer {E_out : ECtx} {E_mid E_in : ECtx} {r r' : Term}
+    {l1 l3 l2 : Label}
+    (hMid : E_mid = ECtx.comp (.compC l1 l3 l2 .hole) E_in) :
+    findRedex (plug (ECtx.comp E_out E_mid) r) = some (ECtx.comp E_out E_mid, r) →
+    findRedex (plug (ECtx.comp E_out E_mid) r') = none ∨
+      ∃ E_mid' r'', findRedex (plug (ECtx.comp E_out E_mid) r') =
+          some (ECtx.comp E_out E_mid', r'') ∧
+        (E_mid' = .hole ∨ ∃ E_in', E_mid' = ECtx.comp (.compC l1 l3 l2 .hole) E_in') := by
+  have hMidNe : E_mid ≠ .hole := by
+    rw [hMid]
+    simp [ECtx.comp]
+  induction E_out with
+  | hole =>
+      intro _hFind
+      have hPlug' : plug (ECtx.comp .hole E_mid) r' =
+          .comp l1 l3 l2 (plug E_in r') := by
+        rw [hMid]
+        simp [ECtx.comp, plug]
+      rw [hPlug']
+      by_cases hStop : isRedex (.comp l1 l3 l2 (plug E_in r')) = true
+      · -- The new redex is the compartment itself, context `.hole`.
+        right
+        refine ⟨.hole, .comp l1 l3 l2 (plug E_in r'), ?_, Or.inl rfl⟩
+        simp only [findRedex, hStop, if_true, ECtx.comp]
+      · have hStopF : isRedex (.comp l1 l3 l2 (plug E_in r')) = false :=
+          Bool.eq_false_iff.mpr hStop
+        have hInner : findRedex (.comp l1 l3 l2 (plug E_in r')) =
+            (findRedex (plug E_in r')).map fun (E', r') => (.compC l1 l3 l2 E', r') := by
+          simp only [findRedex, hStopF, if_false, findRedexInner, findRedex]
+        rw [hInner]
+        by_cases hNone : findRedex (plug E_in r') = none
+        · left
+          rw [hNone]
+          simp
+        · obtain ⟨⟨E_in', r''⟩, hFindNew⟩ := exists_some_of_ne_none hNone
+          right
+          refine ⟨ECtx.comp (.compC l1 l3 l2 .hole) E_in', r'', ?_, Or.inr ⟨E_in', rfl⟩⟩
+          rw [hFindNew]
+          simp [ECtx.comp]
+
+  | appL E t2 ih =>
+      intro hFind
+      have hTail : findRedex (plug (ECtx.comp E E_mid) r) = some (ECtx.comp E E_mid, r) := by
+        have h1 : plug (ECtx.comp (.appL E t2) E_mid) r = .app (plug (ECtx.comp E E_mid) r) t2 := by
+          simp [ECtx.comp, plug]
+        have h2 : ECtx.comp (.appL E t2) E_mid = .appL (ECtx.comp E E_mid) t2 := by
+          simp [ECtx.comp]
+        rw [h1, h2] at hFind
+        by_cases hr : isRedex (.app (plug (ECtx.comp E E_mid) r) t2) = true
+        · simp only [findRedex, hr, if_true, Option.some.injEq, Prod.mk.injEq] at hFind
+          obtain ⟨hBad, -⟩ := hFind
+          exact absurd hBad (by simp)
+        · simp only [findRedex, hr, if_false] at hFind
+          by_cases hv : isValue (plug (ECtx.comp E E_mid) r) = true
+          · have hInner : findRedexInner (.app (plug (ECtx.comp E E_mid) r) t2) =
+                (findRedex t2).map fun (E', r') => (.appR (plug (ECtx.comp E E_mid) r) E', r') := by
+              simp only [findRedexInner, findRedex, hv, if_true]
+            rw [hInner] at hFind
+            obtain ⟨⟨E2', r2⟩, -, hE2⟩ := map_some_inv hFind
+            simp only [Prod.mk.injEq] at hE2
+            obtain ⟨hBad, -⟩ := hE2
+            exact absurd hBad (by simp)
+          · have hInner : findRedexInner (.app (plug (ECtx.comp E E_mid) r) t2) =
+                (findRedex (plug (ECtx.comp E E_mid) r)).map fun (E', r') => (.appL E' t2, r') := by
+              simp only [findRedexInner, findRedex, hv, if_false]
+            rw [hInner] at hFind
+            obtain ⟨⟨E1', r1⟩, h1eq, hE1⟩ := map_some_inv hFind
+            simp only [Prod.mk.injEq] at hE1
+            obtain ⟨hE1', hR⟩ := hE1
+            injection hE1' with hE1'' _
+            subst hE1''
+            subst hR
+            exact h1eq
+      have hPlug' : plug (ECtx.comp (.appL E t2) E_mid) r' = .app (plug (ECtx.comp E E_mid) r') t2 := by
+        simp [ECtx.comp, plug]
+      have hLift : findRedex (.app (plug (ECtx.comp E E_mid) r') t2) =
+          (findRedex (plug (ECtx.comp E E_mid) r')).map fun (E', r') => (.appL E' t2, r') := by
+        by_cases hStop : isRedex (.app (plug (ECtx.comp E E_mid) r') t2) = true
+        · have hV := isRedex_appL hStop
+          rw [isValue_plug] at hV
+          exact absurd hV.1 (ECtx.comp_ne_hole_right hMidNe)
+        · have hStopF : isRedex (.app (plug (ECtx.comp E E_mid) r') t2) = false :=
+            Bool.eq_false_iff.mpr hStop
+          have hvF : isValue (plug (ECtx.comp E E_mid) r') = false :=
+            isValue_plug_comp_ne hMidNe
+          simp only [findRedex, hStopF, if_false, findRedexInner, findRedex, hvF, if_false]
+      rw [hPlug']
+      rcases ih hTail with hNone | ⟨E_mid', r'', hFindNew, hMid'⟩
+      · left
+        rw [hLift, hNone]
+        simp
+      · right
+        refine ⟨E_mid', r'', ?_, hMid'⟩
+        rw [hLift, hFindNew]
+        simp [ECtx.comp]
+
+  | labelL E t2 ih =>
+      intro hFind
+      have hTail : findRedex (plug (ECtx.comp E E_mid) r) = some (ECtx.comp E E_mid, r) := by
+        have h1 : plug (ECtx.comp (.labelL E t2) E_mid) r = .label (plug (ECtx.comp E E_mid) r) t2 := by
+          simp [ECtx.comp, plug]
+        have h2 : ECtx.comp (.labelL E t2) E_mid = .labelL (ECtx.comp E E_mid) t2 := by
+          simp [ECtx.comp]
+        rw [h1, h2] at hFind
+        by_cases hr : isRedex (.label (plug (ECtx.comp E E_mid) r) t2) = true
+        · simp only [findRedex, hr, if_true, Option.some.injEq, Prod.mk.injEq] at hFind
+          obtain ⟨hBad, -⟩ := hFind
+          exact absurd hBad (by simp)
+        · simp only [findRedex, hr, if_false] at hFind
+          by_cases hv : isValue (plug (ECtx.comp E E_mid) r) = true
+          · have hInner : findRedexInner (.label (plug (ECtx.comp E E_mid) r) t2) =
+                (findRedex t2).map fun (E', r') => (.labelR (plug (ECtx.comp E E_mid) r) E', r') := by
+              simp only [findRedexInner, findRedex, hv, if_true]
+            rw [hInner] at hFind
+            obtain ⟨⟨E2', r2⟩, -, hE2⟩ := map_some_inv hFind
+            simp only [Prod.mk.injEq] at hE2
+            obtain ⟨hBad, -⟩ := hE2
+            exact absurd hBad (by simp)
+          · have hInner : findRedexInner (.label (plug (ECtx.comp E E_mid) r) t2) =
+                (findRedex (plug (ECtx.comp E E_mid) r)).map fun (E', r') => (.labelL E' t2, r') := by
+              simp only [findRedexInner, findRedex, hv, if_false]
+            rw [hInner] at hFind
+            obtain ⟨⟨E1', r1⟩, h1eq, hE1⟩ := map_some_inv hFind
+            simp only [Prod.mk.injEq] at hE1
+            obtain ⟨hE1', hR⟩ := hE1
+            injection hE1' with hE1'' _
+            subst hE1''
+            subst hR
+            exact h1eq
+      have hPlug' : plug (ECtx.comp (.labelL E t2) E_mid) r' = .label (plug (ECtx.comp E E_mid) r') t2 := by
+        simp [ECtx.comp, plug]
+      have hLift : findRedex (.label (plug (ECtx.comp E E_mid) r') t2) =
+          (findRedex (plug (ECtx.comp E E_mid) r')).map fun (E', r') => (.labelL E' t2, r') := by
+        by_cases hStop : isRedex (.label (plug (ECtx.comp E E_mid) r') t2) = true
+        · have hV := isRedex_labelL hStop
+          rw [isValue_plug] at hV
+          exact absurd hV.1 (ECtx.comp_ne_hole_right hMidNe)
+        · have hStopF : isRedex (.label (plug (ECtx.comp E E_mid) r') t2) = false :=
+            Bool.eq_false_iff.mpr hStop
+          have hvF : isValue (plug (ECtx.comp E E_mid) r') = false :=
+            isValue_plug_comp_ne hMidNe
+          simp only [findRedex, hStopF, if_false, findRedexInner, findRedex, hvF, if_false]
+      rw [hPlug']
+      rcases ih hTail with hNone | ⟨E_mid', r'', hFindNew, hMid'⟩
+      · left
+        rw [hLift, hNone]
+        simp
+      · right
+        refine ⟨E_mid', r'', ?_, hMid'⟩
+        rw [hLift, hFindNew]
+        simp [ECtx.comp]
+
+  | storeL E t2 ih =>
+      intro hFind
+      have hTail : findRedex (plug (ECtx.comp E E_mid) r) = some (ECtx.comp E E_mid, r) := by
+        have h1 : plug (ECtx.comp (.storeL E t2) E_mid) r = .store (plug (ECtx.comp E E_mid) r) t2 := by
+          simp [ECtx.comp, plug]
+        have h2 : ECtx.comp (.storeL E t2) E_mid = .storeL (ECtx.comp E E_mid) t2 := by
+          simp [ECtx.comp]
+        rw [h1, h2] at hFind
+        by_cases hr : isRedex (.store (plug (ECtx.comp E E_mid) r) t2) = true
+        · simp only [findRedex, hr, if_true, Option.some.injEq, Prod.mk.injEq] at hFind
+          obtain ⟨hBad, -⟩ := hFind
+          exact absurd hBad (by simp)
+        · simp only [findRedex, hr, if_false] at hFind
+          by_cases hv : isValue (plug (ECtx.comp E E_mid) r) = true
+          · have hInner : findRedexInner (.store (plug (ECtx.comp E E_mid) r) t2) =
+                (findRedex t2).map fun (E', r') => (.storeR (plug (ECtx.comp E E_mid) r) E', r') := by
+              simp only [findRedexInner, findRedex, hv, if_true]
+            rw [hInner] at hFind
+            obtain ⟨⟨E2', r2⟩, -, hE2⟩ := map_some_inv hFind
+            simp only [Prod.mk.injEq] at hE2
+            obtain ⟨hBad, -⟩ := hE2
+            exact absurd hBad (by simp)
+          · have hInner : findRedexInner (.store (plug (ECtx.comp E E_mid) r) t2) =
+                (findRedex (plug (ECtx.comp E E_mid) r)).map fun (E', r') => (.storeL E' t2, r') := by
+              simp only [findRedexInner, findRedex, hv, if_false]
+            rw [hInner] at hFind
+            obtain ⟨⟨E1', r1⟩, h1eq, hE1⟩ := map_some_inv hFind
+            simp only [Prod.mk.injEq] at hE1
+            obtain ⟨hE1', hR⟩ := hE1
+            injection hE1' with hE1'' _
+            subst hE1''
+            subst hR
+            exact h1eq
+      have hPlug' : plug (ECtx.comp (.storeL E t2) E_mid) r' = .store (plug (ECtx.comp E E_mid) r') t2 := by
+        simp [ECtx.comp, plug]
+      have hLift : findRedex (.store (plug (ECtx.comp E E_mid) r') t2) =
+          (findRedex (plug (ECtx.comp E E_mid) r')).map fun (E', r') => (.storeL E' t2, r') := by
+        by_cases hStop : isRedex (.store (plug (ECtx.comp E E_mid) r') t2) = true
+        · have hV := isRedex_storeL hStop
+          rw [isValue_plug] at hV
+          exact absurd hV.1 (ECtx.comp_ne_hole_right hMidNe)
+        · have hStopF : isRedex (.store (plug (ECtx.comp E E_mid) r') t2) = false :=
+            Bool.eq_false_iff.mpr hStop
+          have hvF : isValue (plug (ECtx.comp E E_mid) r') = false :=
+            isValue_plug_comp_ne hMidNe
+          simp only [findRedex, hStopF, if_false, findRedexInner, findRedex, hvF, if_false]
+      rw [hPlug']
+      rcases ih hTail with hNone | ⟨E_mid', r'', hFindNew, hMid'⟩
+      · left
+        rw [hLift, hNone]
+        simp
+      · right
+        refine ⟨E_mid', r'', ?_, hMid'⟩
+        rw [hLift, hFindNew]
+        simp [ECtx.comp]
+
+  | fetchL E t2 ih =>
+      intro hFind
+      have hTail : findRedex (plug (ECtx.comp E E_mid) r) = some (ECtx.comp E E_mid, r) := by
+        have h1 : plug (ECtx.comp (.fetchL E t2) E_mid) r = .fetch (plug (ECtx.comp E E_mid) r) t2 := by
+          simp [ECtx.comp, plug]
+        have h2 : ECtx.comp (.fetchL E t2) E_mid = .fetchL (ECtx.comp E E_mid) t2 := by
+          simp [ECtx.comp]
+        rw [h1, h2] at hFind
+        by_cases hr : isRedex (.fetch (plug (ECtx.comp E E_mid) r) t2) = true
+        · simp only [findRedex, hr, if_true, Option.some.injEq, Prod.mk.injEq] at hFind
+          obtain ⟨hBad, -⟩ := hFind
+          exact absurd hBad (by simp)
+        · simp only [findRedex, hr, if_false] at hFind
+          by_cases hv : isValue (plug (ECtx.comp E E_mid) r) = true
+          · have hInner : findRedexInner (.fetch (plug (ECtx.comp E E_mid) r) t2) =
+                (findRedex t2).map fun (E', r') => (.fetchR (plug (ECtx.comp E E_mid) r) E', r') := by
+              simp only [findRedexInner, findRedex, hv, if_true]
+            rw [hInner] at hFind
+            obtain ⟨⟨E2', r2⟩, -, hE2⟩ := map_some_inv hFind
+            simp only [Prod.mk.injEq] at hE2
+            obtain ⟨hBad, -⟩ := hE2
+            exact absurd hBad (by simp)
+          · have hInner : findRedexInner (.fetch (plug (ECtx.comp E E_mid) r) t2) =
+                (findRedex (plug (ECtx.comp E E_mid) r)).map fun (E', r') => (.fetchL E' t2, r') := by
+              simp only [findRedexInner, findRedex, hv, if_false]
+            rw [hInner] at hFind
+            obtain ⟨⟨E1', r1⟩, h1eq, hE1⟩ := map_some_inv hFind
+            simp only [Prod.mk.injEq] at hE1
+            obtain ⟨hE1', hR⟩ := hE1
+            injection hE1' with hE1'' _
+            subst hE1''
+            subst hR
+            exact h1eq
+      have hPlug' : plug (ECtx.comp (.fetchL E t2) E_mid) r' = .fetch (plug (ECtx.comp E E_mid) r') t2 := by
+        simp [ECtx.comp, plug]
+      have hLift : findRedex (.fetch (plug (ECtx.comp E E_mid) r') t2) =
+          (findRedex (plug (ECtx.comp E E_mid) r')).map fun (E', r') => (.fetchL E' t2, r') := by
+        by_cases hStop : isRedex (.fetch (plug (ECtx.comp E E_mid) r') t2) = true
+        · have hV := isRedex_fetchL hStop
+          rw [isValue_plug] at hV
+          exact absurd hV.1 (ECtx.comp_ne_hole_right hMidNe)
+        · have hStopF : isRedex (.fetch (plug (ECtx.comp E E_mid) r') t2) = false :=
+            Bool.eq_false_iff.mpr hStop
+          have hvF : isValue (plug (ECtx.comp E E_mid) r') = false :=
+            isValue_plug_comp_ne hMidNe
+          simp only [findRedex, hStopF, if_false, findRedexInner, findRedex, hvF, if_false]
+      rw [hPlug']
+      rcases ih hTail with hNone | ⟨E_mid', r'', hFindNew, hMid'⟩
+      · left
+        rw [hLift, hNone]
+        simp
+      · right
+        refine ⟨E_mid', r'', ?_, hMid'⟩
+        rw [hLift, hFindNew]
+        simp [ECtx.comp]
+
+  | joinL E t2 ih =>
+      intro hFind
+      have hTail : findRedex (plug (ECtx.comp E E_mid) r) = some (ECtx.comp E E_mid, r) := by
+        have h1 : plug (ECtx.comp (.joinL E t2) E_mid) r = .joinOp (plug (ECtx.comp E E_mid) r) t2 := by
+          simp [ECtx.comp, plug]
+        have h2 : ECtx.comp (.joinL E t2) E_mid = .joinL (ECtx.comp E E_mid) t2 := by
+          simp [ECtx.comp]
+        rw [h1, h2] at hFind
+        by_cases hr : isRedex (.joinOp (plug (ECtx.comp E E_mid) r) t2) = true
+        · simp only [findRedex, hr, if_true, Option.some.injEq, Prod.mk.injEq] at hFind
+          obtain ⟨hBad, -⟩ := hFind
+          exact absurd hBad (by simp)
+        · simp only [findRedex, hr, if_false] at hFind
+          by_cases hv : isValue (plug (ECtx.comp E E_mid) r) = true
+          · have hInner : findRedexInner (.joinOp (plug (ECtx.comp E E_mid) r) t2) =
+                (findRedex t2).map fun (E', r') => (.joinR (plug (ECtx.comp E E_mid) r) E', r') := by
+              simp only [findRedexInner, findRedex, hv, if_true]
+            rw [hInner] at hFind
+            obtain ⟨⟨E2', r2⟩, -, hE2⟩ := map_some_inv hFind
+            simp only [Prod.mk.injEq] at hE2
+            obtain ⟨hBad, -⟩ := hE2
+            exact absurd hBad (by simp)
+          · have hInner : findRedexInner (.joinOp (plug (ECtx.comp E E_mid) r) t2) =
+                (findRedex (plug (ECtx.comp E E_mid) r)).map fun (E', r') => (.joinL E' t2, r') := by
+              simp only [findRedexInner, findRedex, hv, if_false]
+            rw [hInner] at hFind
+            obtain ⟨⟨E1', r1⟩, h1eq, hE1⟩ := map_some_inv hFind
+            simp only [Prod.mk.injEq] at hE1
+            obtain ⟨hE1', hR⟩ := hE1
+            injection hE1' with hE1'' _
+            subst hE1''
+            subst hR
+            exact h1eq
+      have hPlug' : plug (ECtx.comp (.joinL E t2) E_mid) r' = .joinOp (plug (ECtx.comp E E_mid) r') t2 := by
+        simp [ECtx.comp, plug]
+      have hLift : findRedex (.joinOp (plug (ECtx.comp E E_mid) r') t2) =
+          (findRedex (plug (ECtx.comp E E_mid) r')).map fun (E', r') => (.joinL E' t2, r') := by
+        by_cases hStop : isRedex (.joinOp (plug (ECtx.comp E E_mid) r') t2) = true
+        · have hV := isRedex_joinL hStop
+          rw [isValue_plug] at hV
+          exact absurd hV.1 (ECtx.comp_ne_hole_right hMidNe)
+        · have hStopF : isRedex (.joinOp (plug (ECtx.comp E E_mid) r') t2) = false :=
+            Bool.eq_false_iff.mpr hStop
+          have hvF : isValue (plug (ECtx.comp E E_mid) r') = false :=
+            isValue_plug_comp_ne hMidNe
+          simp only [findRedex, hStopF, if_false, findRedexInner, findRedex, hvF, if_false]
+      rw [hPlug']
+      rcases ih hTail with hNone | ⟨E_mid', r'', hFindNew, hMid'⟩
+      · left
+        rw [hLift, hNone]
+        simp
+      · right
+        refine ⟨E_mid', r'', ?_, hMid'⟩
+        rw [hLift, hFindNew]
+        simp [ECtx.comp]
+
+  | meetL E t2 ih =>
+      intro hFind
+      have hTail : findRedex (plug (ECtx.comp E E_mid) r) = some (ECtx.comp E E_mid, r) := by
+        have h1 : plug (ECtx.comp (.meetL E t2) E_mid) r = .meetOp (plug (ECtx.comp E E_mid) r) t2 := by
+          simp [ECtx.comp, plug]
+        have h2 : ECtx.comp (.meetL E t2) E_mid = .meetL (ECtx.comp E E_mid) t2 := by
+          simp [ECtx.comp]
+        rw [h1, h2] at hFind
+        by_cases hr : isRedex (.meetOp (plug (ECtx.comp E E_mid) r) t2) = true
+        · simp only [findRedex, hr, if_true, Option.some.injEq, Prod.mk.injEq] at hFind
+          obtain ⟨hBad, -⟩ := hFind
+          exact absurd hBad (by simp)
+        · simp only [findRedex, hr, if_false] at hFind
+          by_cases hv : isValue (plug (ECtx.comp E E_mid) r) = true
+          · have hInner : findRedexInner (.meetOp (plug (ECtx.comp E E_mid) r) t2) =
+                (findRedex t2).map fun (E', r') => (.meetR (plug (ECtx.comp E E_mid) r) E', r') := by
+              simp only [findRedexInner, findRedex, hv, if_true]
+            rw [hInner] at hFind
+            obtain ⟨⟨E2', r2⟩, -, hE2⟩ := map_some_inv hFind
+            simp only [Prod.mk.injEq] at hE2
+            obtain ⟨hBad, -⟩ := hE2
+            exact absurd hBad (by simp)
+          · have hInner : findRedexInner (.meetOp (plug (ECtx.comp E E_mid) r) t2) =
+                (findRedex (plug (ECtx.comp E E_mid) r)).map fun (E', r') => (.meetL E' t2, r') := by
+              simp only [findRedexInner, findRedex, hv, if_false]
+            rw [hInner] at hFind
+            obtain ⟨⟨E1', r1⟩, h1eq, hE1⟩ := map_some_inv hFind
+            simp only [Prod.mk.injEq] at hE1
+            obtain ⟨hE1', hR⟩ := hE1
+            injection hE1' with hE1'' _
+            subst hE1''
+            subst hR
+            exact h1eq
+      have hPlug' : plug (ECtx.comp (.meetL E t2) E_mid) r' = .meetOp (plug (ECtx.comp E E_mid) r') t2 := by
+        simp [ECtx.comp, plug]
+      have hLift : findRedex (.meetOp (plug (ECtx.comp E E_mid) r') t2) =
+          (findRedex (plug (ECtx.comp E E_mid) r')).map fun (E', r') => (.meetL E' t2, r') := by
+        by_cases hStop : isRedex (.meetOp (plug (ECtx.comp E E_mid) r') t2) = true
+        · have hV := isRedex_meetL hStop
+          rw [isValue_plug] at hV
+          exact absurd hV.1 (ECtx.comp_ne_hole_right hMidNe)
+        · have hStopF : isRedex (.meetOp (plug (ECtx.comp E E_mid) r') t2) = false :=
+            Bool.eq_false_iff.mpr hStop
+          have hvF : isValue (plug (ECtx.comp E E_mid) r') = false :=
+            isValue_plug_comp_ne hMidNe
+          simp only [findRedex, hStopF, if_false, findRedexInner, findRedex, hvF, if_false]
+      rw [hPlug']
+      rcases ih hTail with hNone | ⟨E_mid', r'', hFindNew, hMid'⟩
+      · left
+        rw [hLift, hNone]
+        simp
+      · right
+        refine ⟨E_mid', r'', ?_, hMid'⟩
+        rw [hLift, hFindNew]
+        simp [ECtx.comp]
+
+  | appR v E ih =>
+      intro hFind
+      have hv : isValue v = true := by
+        have hOk : (ECtx.comp (.appR v E) E_mid).ok = true := findRedex_ok hFind
+        simp only [ECtx.comp, ECtx.ok, Bool.and_eq_true] at hOk
+        exact hOk.1
+      have hTail : findRedex (plug (ECtx.comp E E_mid) r) = some (ECtx.comp E E_mid, r) := by
+        have h1 : plug (ECtx.comp (.appR v E) E_mid) r = .app v (plug (ECtx.comp E E_mid) r) := by
+          simp [ECtx.comp, plug]
+        have h2 : ECtx.comp (.appR v E) E_mid = .appR v (ECtx.comp E E_mid) := by
+          simp [ECtx.comp]
+        rw [h1, h2] at hFind
+        by_cases hr : isRedex (.app v (plug (ECtx.comp E E_mid) r)) = true
+        · simp only [findRedex, hr, if_true, Option.some.injEq, Prod.mk.injEq] at hFind
+          obtain ⟨hBad, -⟩ := hFind
+          exact absurd hBad (by simp)
+        · simp only [findRedex, hr, if_false] at hFind
+          have hInner : findRedexInner (.app v (plug (ECtx.comp E E_mid) r)) =
+              (findRedex (plug (ECtx.comp E E_mid) r)).map fun (E', r') => (.appR v E', r') := by
+            simp only [findRedexInner, findRedex, hv, if_true]
+          rw [hInner] at hFind
+          obtain ⟨⟨E1', r1⟩, h1eq, hE1⟩ := map_some_inv hFind
+          simp only [Prod.mk.injEq] at hE1
+          obtain ⟨hE1', hR⟩ := hE1
+          injection hE1' with _ hE1''
+          subst hE1''
+          subst hR
+          exact h1eq
+      have hPlug' : plug (ECtx.comp (.appR v E) E_mid) r' = .app v (plug (ECtx.comp E E_mid) r') := by
+        simp [ECtx.comp, plug]
+      have hLift : findRedex (.app v (plug (ECtx.comp E E_mid) r')) =
+          (findRedex (plug (ECtx.comp E E_mid) r')).map fun (E', r') => (.appR v E', r') := by
+        by_cases hStop : isRedex (.app v (plug (ECtx.comp E E_mid) r')) = true
+        · have hV := isRedex_appR hStop
+          rw [isValue_plug] at hV
+          exact absurd hV.1 (ECtx.comp_ne_hole_right hMidNe)
+        · have hStopF : isRedex (.app v (plug (ECtx.comp E E_mid) r')) = false :=
+            Bool.eq_false_iff.mpr hStop
+          simp only [findRedex, hStopF, if_false, findRedexInner, findRedex, hv, if_true]
+      rw [hPlug']
+      rcases ih hTail with hNone | ⟨E_mid', r'', hFindNew, hMid'⟩
+      · left
+        rw [hLift, hNone]
+        simp
+      · right
+        refine ⟨E_mid', r'', ?_, hMid'⟩
+        rw [hLift, hFindNew]
+        simp [ECtx.comp]
+
+  | labelR v E ih =>
+      intro hFind
+      have hv : isValue v = true := by
+        have hOk : (ECtx.comp (.labelR v E) E_mid).ok = true := findRedex_ok hFind
+        simp only [ECtx.comp, ECtx.ok, Bool.and_eq_true] at hOk
+        exact hOk.1
+      have hTail : findRedex (plug (ECtx.comp E E_mid) r) = some (ECtx.comp E E_mid, r) := by
+        have h1 : plug (ECtx.comp (.labelR v E) E_mid) r = .label v (plug (ECtx.comp E E_mid) r) := by
+          simp [ECtx.comp, plug]
+        have h2 : ECtx.comp (.labelR v E) E_mid = .labelR v (ECtx.comp E E_mid) := by
+          simp [ECtx.comp]
+        rw [h1, h2] at hFind
+        by_cases hr : isRedex (.label v (plug (ECtx.comp E E_mid) r)) = true
+        · simp only [findRedex, hr, if_true, Option.some.injEq, Prod.mk.injEq] at hFind
+          obtain ⟨hBad, -⟩ := hFind
+          exact absurd hBad (by simp)
+        · simp only [findRedex, hr, if_false] at hFind
+          have hInner : findRedexInner (.label v (plug (ECtx.comp E E_mid) r)) =
+              (findRedex (plug (ECtx.comp E E_mid) r)).map fun (E', r') => (.labelR v E', r') := by
+            simp only [findRedexInner, findRedex, hv, if_true]
+          rw [hInner] at hFind
+          obtain ⟨⟨E1', r1⟩, h1eq, hE1⟩ := map_some_inv hFind
+          simp only [Prod.mk.injEq] at hE1
+          obtain ⟨hE1', hR⟩ := hE1
+          injection hE1' with _ hE1''
+          subst hE1''
+          subst hR
+          exact h1eq
+      have hPlug' : plug (ECtx.comp (.labelR v E) E_mid) r' = .label v (plug (ECtx.comp E E_mid) r') := by
+        simp [ECtx.comp, plug]
+      have hLift : findRedex (.label v (plug (ECtx.comp E E_mid) r')) =
+          (findRedex (plug (ECtx.comp E E_mid) r')).map fun (E', r') => (.labelR v E', r') := by
+        by_cases hStop : isRedex (.label v (plug (ECtx.comp E E_mid) r')) = true
+        · have hV := isRedex_labelR hStop
+          rw [isValue_plug] at hV
+          exact absurd hV.1 (ECtx.comp_ne_hole_right hMidNe)
+        · have hStopF : isRedex (.label v (plug (ECtx.comp E E_mid) r')) = false :=
+            Bool.eq_false_iff.mpr hStop
+          simp only [findRedex, hStopF, if_false, findRedexInner, findRedex, hv, if_true]
+      rw [hPlug']
+      rcases ih hTail with hNone | ⟨E_mid', r'', hFindNew, hMid'⟩
+      · left
+        rw [hLift, hNone]
+        simp
+      · right
+        refine ⟨E_mid', r'', ?_, hMid'⟩
+        rw [hLift, hFindNew]
+        simp [ECtx.comp]
+
+  | storeR v E ih =>
+      intro hFind
+      have hv : isValue v = true := by
+        have hOk : (ECtx.comp (.storeR v E) E_mid).ok = true := findRedex_ok hFind
+        simp only [ECtx.comp, ECtx.ok, Bool.and_eq_true] at hOk
+        exact hOk.1
+      have hTail : findRedex (plug (ECtx.comp E E_mid) r) = some (ECtx.comp E E_mid, r) := by
+        have h1 : plug (ECtx.comp (.storeR v E) E_mid) r = .store v (plug (ECtx.comp E E_mid) r) := by
+          simp [ECtx.comp, plug]
+        have h2 : ECtx.comp (.storeR v E) E_mid = .storeR v (ECtx.comp E E_mid) := by
+          simp [ECtx.comp]
+        rw [h1, h2] at hFind
+        by_cases hr : isRedex (.store v (plug (ECtx.comp E E_mid) r)) = true
+        · simp only [findRedex, hr, if_true, Option.some.injEq, Prod.mk.injEq] at hFind
+          obtain ⟨hBad, -⟩ := hFind
+          exact absurd hBad (by simp)
+        · simp only [findRedex, hr, if_false] at hFind
+          have hInner : findRedexInner (.store v (plug (ECtx.comp E E_mid) r)) =
+              (findRedex (plug (ECtx.comp E E_mid) r)).map fun (E', r') => (.storeR v E', r') := by
+            simp only [findRedexInner, findRedex, hv, if_true]
+          rw [hInner] at hFind
+          obtain ⟨⟨E1', r1⟩, h1eq, hE1⟩ := map_some_inv hFind
+          simp only [Prod.mk.injEq] at hE1
+          obtain ⟨hE1', hR⟩ := hE1
+          injection hE1' with _ hE1''
+          subst hE1''
+          subst hR
+          exact h1eq
+      have hPlug' : plug (ECtx.comp (.storeR v E) E_mid) r' = .store v (plug (ECtx.comp E E_mid) r') := by
+        simp [ECtx.comp, plug]
+      have hLift : findRedex (.store v (plug (ECtx.comp E E_mid) r')) =
+          (findRedex (plug (ECtx.comp E E_mid) r')).map fun (E', r') => (.storeR v E', r') := by
+        by_cases hStop : isRedex (.store v (plug (ECtx.comp E E_mid) r')) = true
+        · have hV := isRedex_storeR hStop
+          rw [isValue_plug] at hV
+          exact absurd hV.1 (ECtx.comp_ne_hole_right hMidNe)
+        · have hStopF : isRedex (.store v (plug (ECtx.comp E E_mid) r')) = false :=
+            Bool.eq_false_iff.mpr hStop
+          simp only [findRedex, hStopF, if_false, findRedexInner, findRedex, hv, if_true]
+      rw [hPlug']
+      rcases ih hTail with hNone | ⟨E_mid', r'', hFindNew, hMid'⟩
+      · left
+        rw [hLift, hNone]
+        simp
+      · right
+        refine ⟨E_mid', r'', ?_, hMid'⟩
+        rw [hLift, hFindNew]
+        simp [ECtx.comp]
+
+  | fetchR v E ih =>
+      intro hFind
+      have hv : isValue v = true := by
+        have hOk : (ECtx.comp (.fetchR v E) E_mid).ok = true := findRedex_ok hFind
+        simp only [ECtx.comp, ECtx.ok, Bool.and_eq_true] at hOk
+        exact hOk.1
+      have hTail : findRedex (plug (ECtx.comp E E_mid) r) = some (ECtx.comp E E_mid, r) := by
+        have h1 : plug (ECtx.comp (.fetchR v E) E_mid) r = .fetch v (plug (ECtx.comp E E_mid) r) := by
+          simp [ECtx.comp, plug]
+        have h2 : ECtx.comp (.fetchR v E) E_mid = .fetchR v (ECtx.comp E E_mid) := by
+          simp [ECtx.comp]
+        rw [h1, h2] at hFind
+        by_cases hr : isRedex (.fetch v (plug (ECtx.comp E E_mid) r)) = true
+        · simp only [findRedex, hr, if_true, Option.some.injEq, Prod.mk.injEq] at hFind
+          obtain ⟨hBad, -⟩ := hFind
+          exact absurd hBad (by simp)
+        · simp only [findRedex, hr, if_false] at hFind
+          have hInner : findRedexInner (.fetch v (plug (ECtx.comp E E_mid) r)) =
+              (findRedex (plug (ECtx.comp E E_mid) r)).map fun (E', r') => (.fetchR v E', r') := by
+            simp only [findRedexInner, findRedex, hv, if_true]
+          rw [hInner] at hFind
+          obtain ⟨⟨E1', r1⟩, h1eq, hE1⟩ := map_some_inv hFind
+          simp only [Prod.mk.injEq] at hE1
+          obtain ⟨hE1', hR⟩ := hE1
+          injection hE1' with _ hE1''
+          subst hE1''
+          subst hR
+          exact h1eq
+      have hPlug' : plug (ECtx.comp (.fetchR v E) E_mid) r' = .fetch v (plug (ECtx.comp E E_mid) r') := by
+        simp [ECtx.comp, plug]
+      have hLift : findRedex (.fetch v (plug (ECtx.comp E E_mid) r')) =
+          (findRedex (plug (ECtx.comp E E_mid) r')).map fun (E', r') => (.fetchR v E', r') := by
+        by_cases hStop : isRedex (.fetch v (plug (ECtx.comp E E_mid) r')) = true
+        · have hV := isRedex_fetchR hStop
+          rw [isValue_plug] at hV
+          exact absurd hV.1 (ECtx.comp_ne_hole_right hMidNe)
+        · have hStopF : isRedex (.fetch v (plug (ECtx.comp E E_mid) r')) = false :=
+            Bool.eq_false_iff.mpr hStop
+          simp only [findRedex, hStopF, if_false, findRedexInner, findRedex, hv, if_true]
+      rw [hPlug']
+      rcases ih hTail with hNone | ⟨E_mid', r'', hFindNew, hMid'⟩
+      · left
+        rw [hLift, hNone]
+        simp
+      · right
+        refine ⟨E_mid', r'', ?_, hMid'⟩
+        rw [hLift, hFindNew]
+        simp [ECtx.comp]
+
+  | joinR v E ih =>
+      intro hFind
+      have hv : isValue v = true := by
+        have hOk : (ECtx.comp (.joinR v E) E_mid).ok = true := findRedex_ok hFind
+        simp only [ECtx.comp, ECtx.ok, Bool.and_eq_true] at hOk
+        exact hOk.1
+      have hTail : findRedex (plug (ECtx.comp E E_mid) r) = some (ECtx.comp E E_mid, r) := by
+        have h1 : plug (ECtx.comp (.joinR v E) E_mid) r = .joinOp v (plug (ECtx.comp E E_mid) r) := by
+          simp [ECtx.comp, plug]
+        have h2 : ECtx.comp (.joinR v E) E_mid = .joinR v (ECtx.comp E E_mid) := by
+          simp [ECtx.comp]
+        rw [h1, h2] at hFind
+        by_cases hr : isRedex (.joinOp v (plug (ECtx.comp E E_mid) r)) = true
+        · simp only [findRedex, hr, if_true, Option.some.injEq, Prod.mk.injEq] at hFind
+          obtain ⟨hBad, -⟩ := hFind
+          exact absurd hBad (by simp)
+        · simp only [findRedex, hr, if_false] at hFind
+          have hInner : findRedexInner (.joinOp v (plug (ECtx.comp E E_mid) r)) =
+              (findRedex (plug (ECtx.comp E E_mid) r)).map fun (E', r') => (.joinR v E', r') := by
+            simp only [findRedexInner, findRedex, hv, if_true]
+          rw [hInner] at hFind
+          obtain ⟨⟨E1', r1⟩, h1eq, hE1⟩ := map_some_inv hFind
+          simp only [Prod.mk.injEq] at hE1
+          obtain ⟨hE1', hR⟩ := hE1
+          injection hE1' with _ hE1''
+          subst hE1''
+          subst hR
+          exact h1eq
+      have hPlug' : plug (ECtx.comp (.joinR v E) E_mid) r' = .joinOp v (plug (ECtx.comp E E_mid) r') := by
+        simp [ECtx.comp, plug]
+      have hLift : findRedex (.joinOp v (plug (ECtx.comp E E_mid) r')) =
+          (findRedex (plug (ECtx.comp E E_mid) r')).map fun (E', r') => (.joinR v E', r') := by
+        by_cases hStop : isRedex (.joinOp v (plug (ECtx.comp E E_mid) r')) = true
+        · have hV := isRedex_joinR hStop
+          rw [isValue_plug] at hV
+          exact absurd hV.1 (ECtx.comp_ne_hole_right hMidNe)
+        · have hStopF : isRedex (.joinOp v (plug (ECtx.comp E E_mid) r')) = false :=
+            Bool.eq_false_iff.mpr hStop
+          simp only [findRedex, hStopF, if_false, findRedexInner, findRedex, hv, if_true]
+      rw [hPlug']
+      rcases ih hTail with hNone | ⟨E_mid', r'', hFindNew, hMid'⟩
+      · left
+        rw [hLift, hNone]
+        simp
+      · right
+        refine ⟨E_mid', r'', ?_, hMid'⟩
+        rw [hLift, hFindNew]
+        simp [ECtx.comp]
+
+  | meetR v E ih =>
+      intro hFind
+      have hv : isValue v = true := by
+        have hOk : (ECtx.comp (.meetR v E) E_mid).ok = true := findRedex_ok hFind
+        simp only [ECtx.comp, ECtx.ok, Bool.and_eq_true] at hOk
+        exact hOk.1
+      have hTail : findRedex (plug (ECtx.comp E E_mid) r) = some (ECtx.comp E E_mid, r) := by
+        have h1 : plug (ECtx.comp (.meetR v E) E_mid) r = .meetOp v (plug (ECtx.comp E E_mid) r) := by
+          simp [ECtx.comp, plug]
+        have h2 : ECtx.comp (.meetR v E) E_mid = .meetR v (ECtx.comp E E_mid) := by
+          simp [ECtx.comp]
+        rw [h1, h2] at hFind
+        by_cases hr : isRedex (.meetOp v (plug (ECtx.comp E E_mid) r)) = true
+        · simp only [findRedex, hr, if_true, Option.some.injEq, Prod.mk.injEq] at hFind
+          obtain ⟨hBad, -⟩ := hFind
+          exact absurd hBad (by simp)
+        · simp only [findRedex, hr, if_false] at hFind
+          have hInner : findRedexInner (.meetOp v (plug (ECtx.comp E E_mid) r)) =
+              (findRedex (plug (ECtx.comp E E_mid) r)).map fun (E', r') => (.meetR v E', r') := by
+            simp only [findRedexInner, findRedex, hv, if_true]
+          rw [hInner] at hFind
+          obtain ⟨⟨E1', r1⟩, h1eq, hE1⟩ := map_some_inv hFind
+          simp only [Prod.mk.injEq] at hE1
+          obtain ⟨hE1', hR⟩ := hE1
+          injection hE1' with _ hE1''
+          subst hE1''
+          subst hR
+          exact h1eq
+      have hPlug' : plug (ECtx.comp (.meetR v E) E_mid) r' = .meetOp v (plug (ECtx.comp E E_mid) r') := by
+        simp [ECtx.comp, plug]
+      have hLift : findRedex (.meetOp v (plug (ECtx.comp E E_mid) r')) =
+          (findRedex (plug (ECtx.comp E E_mid) r')).map fun (E', r') => (.meetR v E', r') := by
+        by_cases hStop : isRedex (.meetOp v (plug (ECtx.comp E E_mid) r')) = true
+        · have hV := isRedex_meetR hStop
+          rw [isValue_plug] at hV
+          exact absurd hV.1 (ECtx.comp_ne_hole_right hMidNe)
+        · have hStopF : isRedex (.meetOp v (plug (ECtx.comp E E_mid) r')) = false :=
+            Bool.eq_false_iff.mpr hStop
+          simp only [findRedex, hStopF, if_false, findRedexInner, findRedex, hv, if_true]
+      rw [hPlug']
+      rcases ih hTail with hNone | ⟨E_mid', r'', hFindNew, hMid'⟩
+      · left
+        rw [hLift, hNone]
+        simp
+      · right
+        refine ⟨E_mid', r'', ?_, hMid'⟩
+        rw [hLift, hFindNew]
+        simp [ECtx.comp]
+
+  | ifC E t2 t3 ih =>
+      intro hFind
+      have hTail : findRedex (plug (ECtx.comp E E_mid) r) = some (ECtx.comp E E_mid, r) := by
+        have h1 : plug (ECtx.comp (.ifC E t2 t3) E_mid) r = .if_ (plug (ECtx.comp E E_mid) r) t2 t3 := by
+          simp [ECtx.comp, plug]
+        have h2 : ECtx.comp (.ifC E t2 t3) E_mid = .ifC (ECtx.comp E E_mid) t2 t3 := by
+          simp [ECtx.comp]
+        rw [h1, h2] at hFind
+        by_cases hr : isRedex (.if_ (plug (ECtx.comp E E_mid) r) t2 t3) = true
+        · simp only [findRedex, hr, if_true, Option.some.injEq, Prod.mk.injEq] at hFind
+          obtain ⟨hBad, -⟩ := hFind
+          exact absurd hBad (by simp)
+        · simp only [findRedex, hr, if_false] at hFind
+          have hInner : findRedexInner (.if_ (plug (ECtx.comp E E_mid) r) t2 t3) =
+              (findRedex (plug (ECtx.comp E E_mid) r)).map fun (E', r') => (.ifC E' t2 t3, r') := by
+            simp only [findRedexInner, findRedex]
+          rw [hInner] at hFind
+          obtain ⟨⟨E1', r1⟩, h1eq, hE1⟩ := map_some_inv hFind
+          simp only [Prod.mk.injEq] at hE1
+          obtain ⟨hE1', hR⟩ := hE1
+          injection hE1' with hE1'' _ _
+          subst hE1''
+          subst hR
+          exact h1eq
+      have hPlug' : plug (ECtx.comp (.ifC E t2 t3) E_mid) r' = .if_ (plug (ECtx.comp E E_mid) r') t2 t3 := by
+        simp [ECtx.comp, plug]
+      have hLift : findRedex (.if_ (plug (ECtx.comp E E_mid) r') t2 t3) =
+          (findRedex (plug (ECtx.comp E E_mid) r')).map fun (E', r') => (.ifC E' t2 t3, r') := by
+        by_cases hStop : isRedex (.if_ (plug (ECtx.comp E E_mid) r') t2 t3) = true
+        · have hV := isRedex_if hStop
+          rw [isValue_plug] at hV
+          exact absurd hV.1 (ECtx.comp_ne_hole_right hMidNe)
+        · have hStopF : isRedex (.if_ (plug (ECtx.comp E E_mid) r') t2 t3) = false :=
+            Bool.eq_false_iff.mpr hStop
+          simp only [findRedex, hStopF, if_false, findRedexInner, findRedex]
+      rw [hPlug']
+      rcases ih hTail with hNone | ⟨E_mid', r'', hFindNew, hMid'⟩
+      · left
+        rw [hLift, hNone]
+        simp
+      · right
+        refine ⟨E_mid', r'', ?_, hMid'⟩
+        rw [hLift, hFindNew]
+        simp [ECtx.comp]
+
+  | bindL E t2 ih =>
+      intro hFind
+      have hTail : findRedex (plug (ECtx.comp E E_mid) r) = some (ECtx.comp E E_mid, r) := by
+        have h1 : plug (ECtx.comp (.bindL E t2) E_mid) r = .bind (plug (ECtx.comp E E_mid) r) t2 := by
+          simp [ECtx.comp, plug]
+        have h2 : ECtx.comp (.bindL E t2) E_mid = .bindL (ECtx.comp E E_mid) t2 := by
+          simp [ECtx.comp]
+        rw [h1, h2] at hFind
+        by_cases hr : isRedex (.bind (plug (ECtx.comp E E_mid) r) t2) = true
+        · simp only [findRedex, hr, if_true, Option.some.injEq, Prod.mk.injEq] at hFind
+          obtain ⟨hBad, -⟩ := hFind
+          exact absurd hBad (by simp)
+        · simp only [findRedex, hr, if_false] at hFind
+          have hInner : findRedexInner (.bind (plug (ECtx.comp E E_mid) r) t2) =
+              (findRedex (plug (ECtx.comp E E_mid) r)).map fun (E', r') => (.bindL E' t2, r') := by
+            simp only [findRedexInner, findRedex]
+          rw [hInner] at hFind
+          obtain ⟨⟨E1', r1⟩, h1eq, hE1⟩ := map_some_inv hFind
+          simp only [Prod.mk.injEq] at hE1
+          obtain ⟨hE1', hR⟩ := hE1
+          injection hE1' with hE1'' _
+          subst hE1''
+          subst hR
+          exact h1eq
+      have hPlug' : plug (ECtx.comp (.bindL E t2) E_mid) r' = .bind (plug (ECtx.comp E E_mid) r') t2 := by
+        simp [ECtx.comp, plug]
+      have hLift : findRedex (.bind (plug (ECtx.comp E E_mid) r') t2) =
+          (findRedex (plug (ECtx.comp E E_mid) r')).map fun (E', r') => (.bindL E' t2, r') := by
+        by_cases hStop : isRedex (.bind (plug (ECtx.comp E E_mid) r') t2) = true
+        · have hV := isRedex_bind hStop
+          rw [isValue_plug] at hV
+          exact absurd hV.1 (ECtx.comp_ne_hole_right hMidNe)
+        · have hStopF : isRedex (.bind (plug (ECtx.comp E E_mid) r') t2) = false :=
+            Bool.eq_false_iff.mpr hStop
+          simp only [findRedex, hStopF, if_false, findRedexInner, findRedex]
+      rw [hPlug']
+      rcases ih hTail with hNone | ⟨E_mid', r'', hFindNew, hMid'⟩
+      · left
+        rw [hLift, hNone]
+        simp
+      · right
+        refine ⟨E_mid', r'', ?_, hMid'⟩
+        rw [hLift, hFindNew]
+        simp [ECtx.comp]
+
+  | labelOfC E ih =>
+      intro hFind
+      have hTail : findRedex (plug (ECtx.comp E E_mid) r) = some (ECtx.comp E E_mid, r) := by
+        have h1 : plug (ECtx.comp (.labelOfC E) E_mid) r = .labelOf (plug (ECtx.comp E E_mid) r) := by
+          simp [ECtx.comp, plug]
+        have h2 : ECtx.comp (.labelOfC E) E_mid = .labelOfC (ECtx.comp E E_mid) := by
+          simp [ECtx.comp]
+        rw [h1, h2] at hFind
+        by_cases hr : isRedex (.labelOf (plug (ECtx.comp E E_mid) r)) = true
+        · simp only [findRedex, hr, if_true, Option.some.injEq, Prod.mk.injEq] at hFind
+          obtain ⟨hBad, -⟩ := hFind
+          exact absurd hBad (by simp)
+        · simp only [findRedex, hr, if_false] at hFind
+          have hInner : findRedexInner (.labelOf (plug (ECtx.comp E E_mid) r)) =
+              (findRedex (plug (ECtx.comp E E_mid) r)).map fun (E', r') => (.labelOfC E', r') := by
+            simp only [findRedexInner, findRedex]
+          rw [hInner] at hFind
+          obtain ⟨⟨E1', r1⟩, h1eq, hE1⟩ := map_some_inv hFind
+          simp only [Prod.mk.injEq] at hE1
+          obtain ⟨hE1', hR⟩ := hE1
+          injection hE1' with hE1''
+          subst hE1''
+          subst hR
+          exact h1eq
+      have hPlug' : plug (ECtx.comp (.labelOfC E) E_mid) r' = .labelOf (plug (ECtx.comp E E_mid) r') := by
+        simp [ECtx.comp, plug]
+      have hLift : findRedex (.labelOf (plug (ECtx.comp E E_mid) r')) =
+          (findRedex (plug (ECtx.comp E E_mid) r')).map fun (E', r') => (.labelOfC E', r') := by
+        by_cases hStop : isRedex (.labelOf (plug (ECtx.comp E E_mid) r')) = true
+        · have hV := isRedex_labelOf hStop
+          rw [isValue_plug] at hV
+          exact absurd hV.1 (ECtx.comp_ne_hole_right hMidNe)
+        · have hStopF : isRedex (.labelOf (plug (ECtx.comp E E_mid) r')) = false :=
+            Bool.eq_false_iff.mpr hStop
+          simp only [findRedex, hStopF, if_false, findRedexInner, findRedex]
+      rw [hPlug']
+      rcases ih hTail with hNone | ⟨E_mid', r'', hFindNew, hMid'⟩
+      · left
+        rw [hLift, hNone]
+        simp
+      · right
+        refine ⟨E_mid', r'', ?_, hMid'⟩
+        rw [hLift, hFindNew]
+        simp [ECtx.comp]
+
+  | unlabelC E ih =>
+      intro hFind
+      have hTail : findRedex (plug (ECtx.comp E E_mid) r) = some (ECtx.comp E E_mid, r) := by
+        have h1 : plug (ECtx.comp (.unlabelC E) E_mid) r = .unlabel (plug (ECtx.comp E E_mid) r) := by
+          simp [ECtx.comp, plug]
+        have h2 : ECtx.comp (.unlabelC E) E_mid = .unlabelC (ECtx.comp E E_mid) := by
+          simp [ECtx.comp]
+        rw [h1, h2] at hFind
+        by_cases hr : isRedex (.unlabel (plug (ECtx.comp E E_mid) r)) = true
+        · simp only [findRedex, hr, if_true, Option.some.injEq, Prod.mk.injEq] at hFind
+          obtain ⟨hBad, -⟩ := hFind
+          exact absurd hBad (by simp)
+        · simp only [findRedex, hr, if_false] at hFind
+          have hInner : findRedexInner (.unlabel (plug (ECtx.comp E E_mid) r)) =
+              (findRedex (plug (ECtx.comp E E_mid) r)).map fun (E', r') => (.unlabelC E', r') := by
+            simp only [findRedexInner, findRedex]
+          rw [hInner] at hFind
+          obtain ⟨⟨E1', r1⟩, h1eq, hE1⟩ := map_some_inv hFind
+          simp only [Prod.mk.injEq] at hE1
+          obtain ⟨hE1', hR⟩ := hE1
+          injection hE1' with hE1''
+          subst hE1''
+          subst hR
+          exact h1eq
+      have hPlug' : plug (ECtx.comp (.unlabelC E) E_mid) r' = .unlabel (plug (ECtx.comp E E_mid) r') := by
+        simp [ECtx.comp, plug]
+      have hLift : findRedex (.unlabel (plug (ECtx.comp E E_mid) r')) =
+          (findRedex (plug (ECtx.comp E E_mid) r')).map fun (E', r') => (.unlabelC E', r') := by
+        by_cases hStop : isRedex (.unlabel (plug (ECtx.comp E E_mid) r')) = true
+        · have hV := isRedex_unlabel hStop
+          rw [isValue_plug] at hV
+          exact absurd hV.1 (ECtx.comp_ne_hole_right hMidNe)
+        · have hStopF : isRedex (.unlabel (plug (ECtx.comp E E_mid) r')) = false :=
+            Bool.eq_false_iff.mpr hStop
+          simp only [findRedex, hStopF, if_false, findRedexInner, findRedex]
+      rw [hPlug']
+      rcases ih hTail with hNone | ⟨E_mid', r'', hFindNew, hMid'⟩
+      · left
+        rw [hLift, hNone]
+        simp
+      · right
+        refine ⟨E_mid', r'', ?_, hMid'⟩
+        rw [hLift, hFindNew]
+        simp [ECtx.comp]
+
+  | lowerClearanceC E ih =>
+      intro hFind
+      have hTail : findRedex (plug (ECtx.comp E E_mid) r) = some (ECtx.comp E E_mid, r) := by
+        have h1 : plug (ECtx.comp (.lowerClearanceC E) E_mid) r = .lowerClearance (plug (ECtx.comp E E_mid) r) := by
+          simp [ECtx.comp, plug]
+        have h2 : ECtx.comp (.lowerClearanceC E) E_mid = .lowerClearanceC (ECtx.comp E E_mid) := by
+          simp [ECtx.comp]
+        rw [h1, h2] at hFind
+        by_cases hr : isRedex (.lowerClearance (plug (ECtx.comp E E_mid) r)) = true
+        · simp only [findRedex, hr, if_true, Option.some.injEq, Prod.mk.injEq] at hFind
+          obtain ⟨hBad, -⟩ := hFind
+          exact absurd hBad (by simp)
+        · simp only [findRedex, hr, if_false] at hFind
+          have hInner : findRedexInner (.lowerClearance (plug (ECtx.comp E E_mid) r)) =
+              (findRedex (plug (ECtx.comp E E_mid) r)).map fun (E', r') => (.lowerClearanceC E', r') := by
+            simp only [findRedexInner, findRedex]
+          rw [hInner] at hFind
+          obtain ⟨⟨E1', r1⟩, h1eq, hE1⟩ := map_some_inv hFind
+          simp only [Prod.mk.injEq] at hE1
+          obtain ⟨hE1', hR⟩ := hE1
+          injection hE1' with hE1''
+          subst hE1''
+          subst hR
+          exact h1eq
+      have hPlug' : plug (ECtx.comp (.lowerClearanceC E) E_mid) r' = .lowerClearance (plug (ECtx.comp E E_mid) r') := by
+        simp [ECtx.comp, plug]
+      have hLift : findRedex (.lowerClearance (plug (ECtx.comp E E_mid) r')) =
+          (findRedex (plug (ECtx.comp E E_mid) r')).map fun (E', r') => (.lowerClearanceC E', r') := by
+        by_cases hStop : isRedex (.lowerClearance (plug (ECtx.comp E E_mid) r')) = true
+        · have hV := isRedex_lowerClearance hStop
+          rw [isValue_plug] at hV
+          exact absurd hV.1 (ECtx.comp_ne_hole_right hMidNe)
+        · have hStopF : isRedex (.lowerClearance (plug (ECtx.comp E E_mid) r')) = false :=
+            Bool.eq_false_iff.mpr hStop
+          simp only [findRedex, hStopF, if_false, findRedexInner, findRedex]
+      rw [hPlug']
+      rcases ih hTail with hNone | ⟨E_mid', r'', hFindNew, hMid'⟩
+      · left
+        rw [hLift, hNone]
+        simp
+      · right
+        refine ⟨E_mid', r'', ?_, hMid'⟩
+        rw [hLift, hFindNew]
+        simp [ECtx.comp]
+
+  | toLabeledL E t2 ih =>
+      intro hFind
+      have hTail : findRedex (plug (ECtx.comp E E_mid) r) = some (ECtx.comp E E_mid, r) := by
+        have h1 : plug (ECtx.comp (.toLabeledL E t2) E_mid) r = .toLabeled (plug (ECtx.comp E E_mid) r) t2 := by
+          simp [ECtx.comp, plug]
+        have h2 : ECtx.comp (.toLabeledL E t2) E_mid = .toLabeledL (ECtx.comp E E_mid) t2 := by
+          simp [ECtx.comp]
+        rw [h1, h2] at hFind
+        by_cases hr : isRedex (.toLabeled (plug (ECtx.comp E E_mid) r) t2) = true
+        · simp only [findRedex, hr, if_true, Option.some.injEq, Prod.mk.injEq] at hFind
+          obtain ⟨hBad, -⟩ := hFind
+          exact absurd hBad (by simp)
+        · simp only [findRedex, hr, if_false] at hFind
+          have hInner : findRedexInner (.toLabeled (plug (ECtx.comp E E_mid) r) t2) =
+              (findRedex (plug (ECtx.comp E E_mid) r)).map fun (E', r') => (.toLabeledL E' t2, r') := by
+            simp only [findRedexInner, findRedex]
+          rw [hInner] at hFind
+          obtain ⟨⟨E1', r1⟩, h1eq, hE1⟩ := map_some_inv hFind
+          simp only [Prod.mk.injEq] at hE1
+          obtain ⟨hE1', hR⟩ := hE1
+          injection hE1' with hE1'' _
+          subst hE1''
+          subst hR
+          exact h1eq
+      have hPlug' : plug (ECtx.comp (.toLabeledL E t2) E_mid) r' = .toLabeled (plug (ECtx.comp E E_mid) r') t2 := by
+        simp [ECtx.comp, plug]
+      have hLift : findRedex (.toLabeled (plug (ECtx.comp E E_mid) r') t2) =
+          (findRedex (plug (ECtx.comp E E_mid) r')).map fun (E', r') => (.toLabeledL E' t2, r') := by
+        by_cases hStop : isRedex (.toLabeled (plug (ECtx.comp E E_mid) r') t2) = true
+        · have hV := isRedex_toLabeled hStop
+          rw [isValue_plug] at hV
+          exact absurd hV.1 (ECtx.comp_ne_hole_right hMidNe)
+        · have hStopF : isRedex (.toLabeled (plug (ECtx.comp E E_mid) r') t2) = false :=
+            Bool.eq_false_iff.mpr hStop
+          simp only [findRedex, hStopF, if_false, findRedexInner, findRedex]
+      rw [hPlug']
+      rcases ih hTail with hNone | ⟨E_mid', r'', hFindNew, hMid'⟩
+      · left
+        rw [hLift, hNone]
+        simp
+      · right
+        refine ⟨E_mid', r'', ?_, hMid'⟩
+        rw [hLift, hFindNew]
+        simp [ECtx.comp]
+
+  | compC l1 l3 l2 E ih =>
+      intro hFind
+      have hTail : findRedex (plug (ECtx.comp E E_mid) r) = some (ECtx.comp E E_mid, r) := by
+        have h1 : plug (ECtx.comp (.compC l1 l3 l2 E) E_mid) r = .comp l1 l3 l2 (plug (ECtx.comp E E_mid) r) := by
+          simp [ECtx.comp, plug]
+        have h2 : ECtx.comp (.compC l1 l3 l2 E) E_mid = .compC l1 l3 l2 (ECtx.comp E E_mid) := by
+          simp [ECtx.comp]
+        rw [h1, h2] at hFind
+        by_cases hr : isRedex (.comp l1 l3 l2 (plug (ECtx.comp E E_mid) r)) = true
+        · simp only [findRedex, hr, if_true, Option.some.injEq, Prod.mk.injEq] at hFind
+          obtain ⟨hBad, -⟩ := hFind
+          exact absurd hBad (by simp)
+        · simp only [findRedex, hr, if_false] at hFind
+          have hInner : findRedexInner (.comp l1 l3 l2 (plug (ECtx.comp E E_mid) r)) =
+              (findRedex (plug (ECtx.comp E E_mid) r)).map fun (E', r') => (.compC l1 l3 l2 E', r') := by
+            simp only [findRedexInner, findRedex]
+          rw [hInner] at hFind
+          obtain ⟨⟨E1', r1⟩, h1eq, hE1⟩ := map_some_inv hFind
+          simp only [Prod.mk.injEq] at hE1
+          obtain ⟨hE1', hR⟩ := hE1
+          injection hE1' with _ _ _ hE1''
+          subst hE1''
+          subst hR
+          exact h1eq
+      have hPlug' : plug (ECtx.comp (.compC l1 l3 l2 E) E_mid) r' = .comp l1 l3 l2 (plug (ECtx.comp E E_mid) r') := by
+        simp [ECtx.comp, plug]
+      have hLift : findRedex (.comp l1 l3 l2 (plug (ECtx.comp E E_mid) r')) =
+          (findRedex (plug (ECtx.comp E E_mid) r')).map fun (E', r') => (.compC l1 l3 l2 E', r') := by
+        by_cases hStop : isRedex (.comp l1 l3 l2 (plug (ECtx.comp E E_mid) r')) = true
+        · have hV := isRedex_comp hStop
+          rw [isValue_plug] at hV
+          exact absurd hV.1 (ECtx.comp_ne_hole_right hMidNe)
+        · have hStopF : isRedex (.comp l1 l3 l2 (plug (ECtx.comp E E_mid) r')) = false :=
+            Bool.eq_false_iff.mpr hStop
+          simp only [findRedex, hStopF, if_false, findRedexInner, findRedex]
+      rw [hPlug']
+      rcases ih hTail with hNone | ⟨E_mid', r'', hFindNew, hMid'⟩
+      · left
+        rw [hLift, hNone]
+        simp
+      · right
+        refine ⟨E_mid', r'', ?_, hMid'⟩
+        rw [hLift, hFindNew]
+        simp [ECtx.comp]
+
+/-! ##### §26.4 — The excursion prefix lemma -/
+
+/-- If the redex sits directly in the outer context `E_out` (the
+    innermost low compartment has already been entered), then the
+    redex is that low compartment over `.done`, and the step is a
+    low reset to its first label. In particular such a step cannot
+    be followed by another high step. -/
+theorem redex_at_out_is_reset {ell : Label} {d d' : LIOCfg} {α : Event} {E_out : ECtx}
+    {r : Term} {L : List (Label × Label × Label)} {l1 l3 l2 : Label}
+    (hPath : PathClean d.term)
+    (hLow : lowPathTriples ell d.term = L ++ [(l1, l3, l2)])
+    (hOutFilt : (compFrames E_out).filter (fun x => labelLeDec x.1 ell) = L)
+    (hFind : findRedex d.term = some (E_out, r))
+    (hStep : FRStep ell d α d') :
+    ∃ v, r = .comp l1 l3 l2 (.done v) ∧ d'.lcur = l1 ∧ labelLe l1 ell := by
+  have hEq := lowPathTriples_eq_of_findRedex (ell := ell) hFind
+  rw [hLow, hOutFilt] at hEq
+  have hFilt : (compTriples r).filter (fun x => labelLeDec x.1 ell) = [(l1, l3, l2)] :=
+    (List.append_inj hEq rfl).2.symm
+  have hPC := hPath E_out r hFind
+  rcases hPC.2 with hCr | ⟨a, b, c, v, hReq, hCv⟩
+  · simp [hCr] at hFilt
+  · by_cases hDec : labelLeDec a ell = true
+    · have hF : (compTriples r).filter (fun x => labelLeDec x.1 ell) = [(a, b, c)] := by
+        rw [hReq]
+        simp [compTriples, hCv, hDec]
+      rw [hF] at hFilt
+      have hTrip : (a, b, c) = (l1, l3, l2) := by
+        have h1 : [(a, b, c)] = [(l1, l3, l2)] := hFilt
+        simp only [List.cons.injEq] at h1
+        exact h1.1
+      simp only [Prod.mk.injEq] at hTrip
+      obtain ⟨hA, hB, hC⟩ := hTrip
+      refine ⟨v, by rw [hReq, hA, hB, hC], ?_, (labelLeDec_iff _ _).mp (hA ▸ hDec)⟩
+      obtain ⟨E, r0, r0', hFindStep, hDStep, _hTerm⟩ := hStep
+      have hr0 : r0 = r := by
+        have h := hFindStep.symm.trans hFind
+        have h2 : E = E_out ∧ r0 = r := by
+          simpa only [Option.some.injEq, Prod.mk.injEq] using h
+        exact h2.2
+      rw [hr0, hReq, hA, hB, hC] at hDStep
+      have hRes := directStep_reset_eq hDStep
+      simp only [LIOCfg.mk.injEq] at hRes
+      exact hRes.1
+    · have hDecF : labelLeDec a ell = false := Bool.eq_false_iff.mpr hDec
+      have hF : (compTriples r).filter (fun x => labelLeDec x.1 ell) = [] := by
+        rw [hReq]
+        simp [compTriples, hCv, hDecF]
+      rw [hF] at hFilt
+      simp at hFilt
+
+/-- Through a high excursion, the context above the innermost low
+    compartment is invariant: the final reset context is the outer
+    part `E_out` of the start split. The proof is by induction on
+    the excursion (following the `highFRExcursion_reset` pattern:
+    the hypotheses about the start config are implications in the
+    goal, introed in each case). At each step `stack_oneStep`
+    preserves the low path (a low reset would end the excursion,
+    and a stuck term contradicts the next step), and
+    `findRedex_plug_outer` keeps the redex context in the form
+    `ECtx.comp E_out E_mid'`. At the final step the redex is the
+    low compartment; if the mid part were still a compartment
+    frame, the low path would contain its triple twice (once from
+    the frame, once from the redex), contradicting the preserved
+    low path — so the mid part is the hole and the final context
+    is `E_out` itself. -/
+theorem ctxTrack_excursion {ell : Label} {c cEnd : LIOCfg} {E_out : ECtx}
+    {L : List (Label × Label × Label)} {l1 l3 l2 : Label}
+    (hExc : HighFRExcursion ell c cEnd)
+    (hOutFilt : (compFrames E_out).filter (fun x => labelLeDec x.1 ell) = L) :
+    PathClean c.term →
+    lowPathTriples ell c.term = L ++ [(l1, l3, l2)] →
+    (∃ E_mid r, findRedex c.term = some (ECtx.comp E_out E_mid, r) ∧
+      (E_mid = .hole ∨ ∃ E_in, E_mid = ECtx.comp (.compC l1 l3 l2 .hole) E_in)) →
+    ∃ E_final v, E_final = E_out ∧
+      (∃ α cMid, FRStep ell cMid α cEnd ∧
+        findRedex cMid.term = some (E_final, .comp l1 l3 l2 (.done v))) := by
+  induction hExc with
+  | last hhigh hlow hStep =>
+    intro hPath hLow hStart
+    obtain ⟨E_mid, r, hFindStart, hMidDisj⟩ := hStart
+    have hStepCopy := hStep
+    obtain ⟨E, r0, r0', hFindStep, hDStep, _hTerm⟩ := hStep
+    have hEq : E = ECtx.comp E_out E_mid ∧ r0 = r := by
+      have h := hFindStep.symm.trans hFindStart
+      simpa only [Option.some.injEq, Prod.mk.injEq] using h
+    obtain ⟨hE, hr0⟩ := hEq
+    obtain ⟨l1', l3', l2', v, hReq, _hR', _hLcur, _hLclr, hLow1⟩ :=
+      frStep_high_to_low_is_reset hhigh hlow hDStep
+    have hr : r = .comp l1' l3' l2' (.done v) := by
+      rw [← hr0]
+      exact hReq
+    have hCv : compTriples v = [] := by
+      have hPC := hPath (ECtx.comp E_out E_mid) r hFindStart
+      rcases hPC.2 with hC | ⟨a, b, c, v', hReq2, hCv2⟩
+      · rw [hr] at hC
+        simp [compTriples] at hC
+      · have hId : v = v' := by
+          have h := hr.symm.trans hReq2
+          simp only [Term.comp.injEq, Term.done.injEq] at h
+          exact h.2.2.2
+        rw [hId]
+        exact hCv2
+    have hEqL := lowPathTriples_eq_of_findRedex (ell := ell) hFindStep
+    rw [hLow, hr0, hr] at hEqL
+    have hDec : labelLeDec l1' ell = true := (labelLeDec_iff _ _).mpr hLow1
+    have hFiltR : (compTriples (.comp l1' l3' l2' (.done v))).filter
+        (fun x => labelLeDec x.1 ell) = [(l1', l3', l2')] := by
+      simp [compTriples, hCv, hDec]
+    rw [hFiltR] at hEqL
+    have hLen : L.length =
+        ((compFrames E).filter (fun x => labelLeDec x.1 ell)).length := by
+      have hL := congrArg List.length hEqL
+      simp only [List.length_append, List.length_singleton] at hL
+      omega
+    have hInj := List.append_inj hEqL hLen
+    have hFiltE : (compFrames E).filter (fun x => labelLeDec x.1 ell) = L := hInj.1.symm
+    have hTripEq : (l1', l3', l2') = (l1, l3, l2) := by
+      have hCons : [(l1, l3, l2)] = [(l1', l3', l2')] := hInj.2
+      simp only [List.cons.injEq] at hCons
+      exact hCons.1.symm
+    simp only [Prod.mk.injEq] at hTripEq
+    obtain ⟨hA, hB, hC⟩ := hTripEq
+    rcases hMidDisj with hHole | ⟨E_in, hMidEq⟩
+    · -- E_mid = .hole: the final context is E_out.
+      subst hHole
+      rw [ECtx.comp_hole] at hE
+      refine ⟨E_out, v, rfl, _, _, hStepCopy, ?_⟩
+      rw [hFindStep, hE, hr0, hr, hA, hB, hC]
+    · -- E_mid compC-headed: the count argument rules it out.
+      exfalso
+      have hDec1 : labelLeDec l1 ell = true := by
+        rw [← hA]
+        exact (labelLeDec_iff _ _).mpr hLow1
+      have h1 : (compFrames (ECtx.comp (.compC l1 l3 l2 .hole) E_in)).filter
+          (fun x => labelLeDec x.1 ell) =
+          [(l1, l3, l2)] ++ (compFrames E_in).filter (fun x => labelLeDec x.1 ell) := by
+        rw [compFrames_comp]
+        simp [compFrames, hDec1]
+      have hFiltE2 : (compFrames E).filter (fun x => labelLeDec x.1 ell) =
+          L ++ [(l1, l3, l2)] ++ (compFrames E_in).filter (fun x => labelLeDec x.1 ell) := by
+        rw [hE, hMidEq, compFrames_comp_filter, hOutFilt, h1, List.append_assoc]
+      rw [hFiltE] at hFiltE2
+      have hLen2 := congrArg List.length hFiltE2
+      simp only [List.length_append, List.length_singleton] at hLen2
+      omega
+  | cons hhigh hStep h2 ih =>
+    intro hPath hLow hStart
+    rcases stack_oneStep hhigh hPath hStep with hPres | hReset | hStuck
+    · obtain ⟨hLowEq, hP'⟩ := hPres
+      have hLow' := hLowEq.trans hLow
+      obtain ⟨E_mid, r, hFindStart, hMidDisj⟩ := hStart
+      have hStepCopy := hStep
+      obtain ⟨E, r0, r0', hFindStep, hDStep, hTerm⟩ := hStep
+      have hEq : E = ECtx.comp E_out E_mid ∧ r0 = r := by
+        have h := hFindStep.symm.trans hFindStart
+        simpa only [Option.some.injEq, Prod.mk.injEq] using h
+      obtain ⟨hE, hr0⟩ := hEq
+      rw [hE] at hTerm
+      rcases hMidDisj with hHole | ⟨E_in, hMidEq⟩
+      · -- E_mid = .hole: the step is a low reset, contradicting the high tail.
+        exfalso
+        rw [hHole, ECtx.comp_hole] at hFindStart
+        obtain ⟨v, _hr, hLcur, hLowL⟩ :=
+          redex_at_out_is_reset hPath hLow hOutFilt hFindStart hStepCopy
+        cases h2 with
+        | last hh _ _ => exact absurd (hLcur ▸ hLowL) hh
+        | cons hh _ _ => exact absurd (hLcur ▸ hLowL) hh
+      · -- E_mid compC-headed: apply the one-step lemma, then the IH.
+        have hPlugFind : findRedex (plug (ECtx.comp E_out E_mid) r) =
+            some (ECtx.comp E_out E_mid, r) := by
+          rw [findRedex_plug hFindStart]
+          exact hFindStart
+        rcases findRedex_plug_outer (r' := r0') hMidEq hPlugFind with hNone |
+            ⟨E_mid', r'', hFindNew, hMid'Disj⟩
+        · -- No redex after the step: contradicts the tail excursion.
+          exfalso
+          rw [← hTerm] at hNone
+          cases h2 with
+          | last _ _ hS =>
+            obtain ⟨E2, r2, r2', hFind2, _, _⟩ := hS
+            rw [hNone] at hFind2
+            simp at hFind2
+          | cons _ hS _ =>
+            obtain ⟨E2, r2, r2', hFind2, _, _⟩ := hS
+            rw [hNone] at hFind2
+            simp at hFind2
+        · rw [← hTerm] at hFindNew
+          exact ih hP' hLow' ⟨E_mid', r'', hFindNew, hMid'Disj⟩
+    · obtain ⟨E, l1r, l3r, l2r, v, Lr, _hFind, _hCv, hLowR, _hLast, _hTerm, hLcur, _hLclr⟩ := hReset
+      cases h2 with
+      | last hh _ _ => exact absurd (hLcur ▸ hLowR) hh
+      | cons hh _ _ => exact absurd (hLcur ▸ hLowR) hh
+    · cases h2 with
+      | last _ _ hS =>
+        obtain ⟨E, r, r', hFind, _, _⟩ := hS
+        rw [hStuck] at hFind
+        simp at hFind
+      | cons _ hS _ =>
+        obtain ⟨E, r, r', hFind, _, _⟩ := hS
+        rw [hStuck] at hFind
+        simp at hFind
+
+/-! ##### §26.5 — The full `ctxAgree_highFR`, and the both-high clause
+
+`ctxAgree_highFR` (the Prop-valued `def` at the end of §25) is now
+proved as a theorem. The proof assembles the §26 pieces: the shared
+low-path triple comes from `highFRExcursion_reset` (the two runs
+have equal low paths, so they share one triple); `lowPath_split`
+puts each run into case (a) (the redex is the last low triple) or
+case (b) (it is the innermost low frame of the redex context);
+`ctxTrack_excursion` then says the final reset context is the
+start's outer part in each case. The two runs cannot be in different
+cases: `ctxLowEquivC_compFrames` forces their (filtered) frame
+lists to agree, while case (a) has filtered length `L` and case (b)
+has filtered length `L ++ [(l1, l3, l2)]` — a length contradiction.
+In case (a) the final contexts are the start contexts themselves
+(low-equivalent by hypothesis); in case (b) they are the split outer
+parts (low-equivalent by `splitAtLastLow_ctxLowEquivC`).
+
+`bothHigh_clause_final` packages the conclusion the `runAlignment`
+induction needs at a both-high reset: the two excursions agree on
+the compartment and the final contexts, and — modulo the hypotheses
+`resetSaved_agree_of_sameEntry` already carries (`¬ confLe l2.C
+ell.C`, the type-tag `valType w1 = valType w2`) and the value-form
+(the done-terms are `.val w1`, `.val w2`) — the post-reset+`label`
+configurations are low-equivalent. The value-form and the
+compartment ordering (`labelLe l1 l2`, `labelLe l2 l3`, needed for
+the `label` step itself to fire) are not proved here: they belong to
+the typed judgment with subject reduction, which the minimal
+`WellTyped` does not carry. The actual stepping from the final
+`FRStep` to the post-`label` configuration (reset, then `label`
+under the context) belongs to the `runAlignment` induction, which
+has the both-high hypothesis and `WellTyped` in hand and invokes
+this lemma. -/
+
+/-- The full context agreement: two high excursions from
+    low-equivalent starts (equal low paths, path-clean terms) reset
+    the same compartment, and their final reset contexts are
+    low-equivalent. This replaces the Prop-valued `def` at the end
+    of §25. -/
+theorem ctxAgree_highFR (ell : Label) :
+    ∀ {c1 c2 c1' c2' : LIOCfg} {E1s E2s : ECtx} {r1 r2 : Term},
+      findRedex c1.term = some (E1s, r1) → findRedex c2.term = some (E2s, r2) →
+      ctxLowEquivC ell E1s E2s →
+      HighFRExcursion ell c1 c1' → HighFRExcursion ell c2 c2' →
+      lowPathTriples ell c1.term = lowPathTriples ell c2.term →
+      PathClean c1.term → PathClean c2.term →
+      ∃ E1 E2 l1 l3 l2 v1 v2,
+        (∃ α1 cMid1, FRStep ell cMid1 α1 c1' ∧
+          findRedex cMid1.term = some (E1, .comp l1 l3 l2 (.done v1))) ∧
+        (∃ α2 cMid2, FRStep ell cMid2 α2 c2' ∧
+          findRedex cMid2.term = some (E2, .comp l1 l3 l2 (.done v2))) ∧
+        ctxLowEquivC ell E1 E2 := by
+  intro c1 c2 c1' c2' E1s E2s r1 r2 hFind1 hFind2 hCtx hExc1 hExc2 hLowEq hP1 hP2
+  obtain ⟨l1, l3, l2, L, hLow1, _, _⟩ := highFRExcursion_reset hExc1 hP1
+  have hLow2 : lowPathTriples ell c2.term = L ++ [(l1, l3, l2)] := by
+    rw [← hLowEq]
+    exact hLow1
+  have hFrames := ctxLowEquivC_compFrames hCtx
+  rcases lowPath_split hFind1 hP1 hLow1 with
+      ⟨_v1, _hr1, _hCv1, hFilt1⟩ | ⟨E_in1, hMid1, _hInFilt1, hFiltR1, hOutFilt1⟩
+  · -- Run 1, case (a): the redex is the last low triple.
+    rcases lowPath_split hFind2 hP2 hLow2 with
+        ⟨_v2, _hr2, _hCv2, hFilt2⟩ | ⟨_E_in2, _hMid2, _hInFilt2, hFiltR2, _hOutFilt2⟩
+    · -- (a,a): both redexes are the last low triple.
+      obtain ⟨E1, v1', hE1, hFR1⟩ :=
+        ctxTrack_excursion hExc1 hFilt1 hP1 hLow1
+          ⟨.hole, r1, by rw [ECtx.comp_hole]; exact hFind1, Or.inl rfl⟩
+      obtain ⟨E2, v2', hE2, hFR2⟩ :=
+        ctxTrack_excursion hExc2 hFilt2 hP2 hLow2
+          ⟨.hole, r2, by rw [ECtx.comp_hole]; exact hFind2, Or.inl rfl⟩
+      refine ⟨E1s, E2s, l1, l3, l2, v1', v2', ?_, ?_, hCtx⟩
+      · rw [← hE1]; exact hFR1
+      · rw [← hE2]; exact hFR2
+    · -- (a,b): mixed — contradiction by filtered frame length.
+      exfalso
+      have hEq2 := lowPathTriples_eq_of_findRedex (ell := ell) hFind2
+      rw [hLow2, hFiltR2, List.append_nil] at hEq2
+      have hFiltEq : (compFrames E1s).filter (fun x => labelLeDec x.1 ell) =
+          (compFrames E2s).filter (fun x => labelLeDec x.1 ell) := by
+        rw [hFrames]
+      rw [hFilt1, ← hEq2] at hFiltEq
+      have hLen := congrArg List.length hFiltEq
+      simp only [List.length_append, List.length_singleton] at hLen
+      omega
+  · -- Run 1, case (b): the last low triple is in the context.
+    rcases lowPath_split hFind2 hP2 hLow2 with
+        ⟨_v2, _hr2, _hCv2, hFilt2⟩ | ⟨E_in2, hMid2, _hInFilt2, _hFiltR2, hOutFilt2⟩
+    · -- (b,a): mixed — contradiction by filtered frame length.
+      exfalso
+      have hEq1 := lowPathTriples_eq_of_findRedex (ell := ell) hFind1
+      rw [hLow1, hFiltR1, List.append_nil] at hEq1
+      have hFiltEq : (compFrames E1s).filter (fun x => labelLeDec x.1 ell) =
+          (compFrames E2s).filter (fun x => labelLeDec x.1 ell) := by
+        rw [hFrames]
+      rw [← hEq1, hFilt2] at hFiltEq
+      have hLen := congrArg List.length hFiltEq
+      simp only [List.length_append, List.length_singleton] at hLen
+      omega
+    · -- (b,b): both in the context.
+      have hFind1' : findRedex c1.term =
+          some (ECtx.comp (splitAtLastLow ell E1s).1 (splitAtLastLow ell E1s).2, r1) := by
+        rw [← (splitAtLastLow_spec ell E1s).1]
+        exact hFind1
+      have hFind2' : findRedex c2.term =
+          some (ECtx.comp (splitAtLastLow ell E2s).1 (splitAtLastLow ell E2s).2, r2) := by
+        rw [← (splitAtLastLow_spec ell E2s).1]
+        exact hFind2
+      obtain ⟨E1, v1', hE1, hFR1⟩ :=
+        ctxTrack_excursion hExc1 hOutFilt1 hP1 hLow1
+          ⟨(splitAtLastLow ell E1s).2, r1, hFind1', Or.inr ⟨E_in1, hMid1⟩⟩
+      obtain ⟨E2, v2', hE2, hFR2⟩ :=
+        ctxTrack_excursion hExc2 hOutFilt2 hP2 hLow2
+          ⟨(splitAtLastLow ell E2s).2, r2, hFind2', Or.inr ⟨E_in2, hMid2⟩⟩
+      refine ⟨(splitAtLastLow ell E1s).1, (splitAtLastLow ell E2s).1,
+        l1, l3, l2, v1', v2', ?_, ?_, (splitAtLastLow_ctxLowEquivC hCtx).1⟩
+      · rw [← hE1]; exact hFR1
+      · rw [← hE2]; exact hFR2
+
+/-- The both-high clause of `runAlignment` in its final form, for
+    two high excursions from low-equivalent starts: the excursions
+    agree on the reset compartment and the final contexts, and —
+    modulo the value-form (the done-terms are `.val w1`, `.val w2`),
+    the high-target hypothesis, and the type-tag hypothesis — the
+    post-reset+`label` configurations are low-equivalent. The
+    value-form and the compartment ordering (needed for the `label`
+    step to fire) are carried as hypotheses, not proved: they need
+    the typed judgment with subject reduction. -/
+theorem bothHigh_clause_final {ell : Label} {c1 c2 c1' c2' : LIOCfg}
+    {E1s E2s : ECtx} {r1 r2 : Term}
+    (hFind1 : findRedex c1.term = some (E1s, r1))
+    (hFind2 : findRedex c2.term = some (E2s, r2))
+    (hCtx : ctxLowEquivC ell E1s E2s)
+    (hExc1 : HighFRExcursion ell c1 c1') (hExc2 : HighFRExcursion ell c2 c2')
+    (hLowEq : lowPathTriples ell c1.term = lowPathTriples ell c2.term)
+    (hP1 : PathClean c1.term) (hP2 : PathClean c2.term) :
+    ∃ E1 E2 l1 l3 l2 v1 v2,
+      (∃ α1 cMid1, FRStep ell cMid1 α1 c1' ∧
+        findRedex cMid1.term = some (E1, .comp l1 l3 l2 (.done v1))) ∧
+      (∃ α2 cMid2, FRStep ell cMid2 α2 c2' ∧
+        findRedex cMid2.term = some (E2, .comp l1 l3 l2 (.done v2))) ∧
+      ctxLowEquivC ell E1 E2 ∧
+      (∀ {w1 w2 : Val}, v1 = .val w1 → v2 = .val w2 →
+        ¬ confLe l2.C ell.C → valType w1 = valType w2 →
+        cfgLowEquiv ell ⟨l1, l3, plug E1 (.ret (.val (.labeled w1 l2)))⟩
+                         ⟨l1, l3, plug E2 (.ret (.val (.labeled w2 l2)))⟩) := by
+  obtain ⟨E1, E2, l1, l3, l2, v1, v2, hFR1, hFR2, hE⟩ :=
+    ctxAgree_highFR ell hFind1 hFind2 hCtx hExc1 hExc2 hLowEq hP1 hP2
+  exact ⟨E1, E2, l1, l3, l2, v1, v2, hFR1, hFR2, hE,
+    fun _ _ h2high hType => resetSaved_agree_of_sameEntry hE h2high hType⟩
+
+/-! ## §27 — The full `runAlignment` induction
+
+    (2026-12-01.) This section assembles the one-step alignment
+    (`realStep_align_low`, §20) and the both-high clause
+    (`bothHigh_clause_final`, §26) into the complete run-alignment
+    theorem, in the conditional form §19 stated: two runs from
+    low-equivalent starts, under the same strategy, produce aligned
+    traces (`TracesAligned`).
+
+    The induction runs over the `j` low steps, with a two-form
+    invariant between low steps (`BoundaryAlign`): either the runs
+    are aligned (`AlignedRealCfg`, low current label, path-clean
+    terms), or both have just reset the same compartment and are
+    waiting on the pending `label` step (same labels, agreeing
+    contexts, equal value types, high target label, low reset
+    label). The one-low-step lemma (`lowStep_preserves_boundaryAlign`)
+    handles both forms: a low first step aligns lock-step; a first
+    step that raises the current label runs a high excursion, and the
+    both-high clause aligns the post-reset configurations; a pending
+    `label` step either fires (landing aligned) or is stuck on the
+    compartment ordering (staying post-reset).
+
+    The hypotheses the pieces need are carried explicitly: crypto and
+    codec correctness, ground-string step keys (`StepKeysAgree`),
+    a put-preserving strategy (`StrategyPutPreserving`), the
+    both-high hypotheses (`BothHighHyps` — the value-form, the
+    type-tag, and the high-target hypothesis for the reset
+    compartment, which the typed judgment with subject reduction
+    would discharge), excursions always returning
+    (`ExcursionsReturn`), a low starting label, and a
+    compartment-free program body. `StrategySkeletonPreserving` is
+    §19's stated hypothesis; the proof itself uses the stronger
+    `StrategyPutPreserving`. The §19 `runAlignment` as stated (its
+    three hypotheses alone) is therefore NOT proved; the conditional
+    form `runAlignment_cond` is.
+
+    Supporting lemmas: `findRedex` through `plug` (a redex plugs to
+    itself; a non-value plugs through), `PathClean` preservation
+    under real steps and excursions, the `realStepFn` outcome bridge
+    (`realStepFn_outcome`), `runUntilLow` excursion extraction, and
+    the `stepPGo` support lemmas (`stepPGo_mem_bind`,
+    `stepPGo_mem`).
+-/
+
+/-- A redex is never a value, and plugging a redex into any context
+    never produces a value: the plugged term's head is the redex's
+    head (hole) or a frame constructor (non-hole), neither of which
+    is a value. -/
+theorem isValue_plug_of_isRedex {E : ECtx} {r : Term}
+    (hr : isRedex r = true) : isValue (plug E r) = false := by
+  cases E with
+  | hole =>
+      cases r with
+      | var n => simp [isRedex] at hr
+      | lam t => simp [isRedex] at hr
+      | app t1 t2 =>
+          cases t1 with
+          | lam t1' => simp [plug, isValue]
+          | _ => simp [isRedex] at hr
+      | fix t =>
+          cases t with
+          | lam t' => simp [plug, isValue]
+          | _ => simp [isRedex] at hr
+      | if_ c t2 t3 =>
+          cases c with
+          | val v =>
+              cases v with
+              | bool b => simp [plug, isValue]
+              | _ => simp [isRedex] at hr
+          | _ => simp [isRedex] at hr
+      | ret v => simp [plug, isValue]
+      | bind t1 t2 =>
+          cases t1 with
+          | done v => simp [plug, isValue]
+          | _ => simp [isRedex] at hr
+      | label t1 t2 =>
+          cases t1 with
+          | labLit l =>
+              cases t2 with
+              | val v => simp [plug, isValue]
+              | _ => simp [isRedex] at hr
+          | _ => simp [isRedex] at hr
+      | labelOf t =>
+          cases t with
+          | val v =>
+              cases v with
+              | labeled v' l => simp [plug, isValue]
+              | _ => simp [isRedex] at hr
+          | _ => simp [isRedex] at hr
+      | unlabel t =>
+          cases t with
+          | val v =>
+              cases v with
+              | labeled v' l => simp [plug, isValue]
+              | _ => simp [isRedex] at hr
+          | _ => simp [isRedex] at hr
+      | getLabel => simp [plug, isValue]
+      | getClearance => simp [plug, isValue]
+      | lowerClearance t =>
+          cases t with
+          | labLit l => simp [plug, isValue]
+          | _ => simp [isRedex] at hr
+      | toLabeled t1 t2 =>
+          cases t1 with
+          | labLit l => simp [plug, isValue]
+          | _ => simp [isRedex] at hr
+      | comp l1 l3 l2 t =>
+          cases t with
+          | done v => simp [plug, isValue]
+          | _ => simp [isRedex] at hr
+      | store t1 t2 =>
+          cases t1 with
+          | val k =>
+              cases t2 with
+              | val v =>
+                  cases v with
+                  | labeled v' l => simp [plug, isValue]
+                  | _ => simp [isRedex] at hr
+              | _ => simp [isRedex] at hr
+          | _ => simp [isRedex] at hr
+      | fetch t1 t2 =>
+          cases t1 with
+          | val k =>
+              cases t2 with
+              | val v =>
+                  cases v with
+                  | labeled v' l => simp [plug, isValue]
+                  | _ => simp [isRedex] at hr
+              | _ => simp [isRedex] at hr
+          | _ => simp [isRedex] at hr
+      | labLit l => simp [isRedex] at hr
+      | joinOp t1 t2 =>
+          cases t1 with
+          | labLit l1 =>
+              cases t2 with
+              | labLit l2 => simp [plug, isValue]
+              | _ => simp [isRedex] at hr
+          | _ => simp [isRedex] at hr
+      | meetOp t1 t2 =>
+          cases t1 with
+          | labLit l1 =>
+              cases t2 with
+              | labLit l2 => simp [plug, isValue]
+              | _ => simp [isRedex] at hr
+          | _ => simp [isRedex] at hr
+      | val v => simp [isRedex] at hr
+      | done v => simp [isRedex] at hr
+  | appL E t2 => simp [plug, isValue]
+  | appR v E => simp [plug, isValue]
+  | ifC E t2 t3 => simp [plug, isValue]
+  | bindL E t2 => simp [plug, isValue]
+  | labelL E t2 => simp [plug, isValue]
+  | labelR v E => simp [plug, isValue]
+  | labelOfC E => simp [plug, isValue]
+  | unlabelC E => simp [plug, isValue]
+  | lowerClearanceC E => simp [plug, isValue]
+  | toLabeledL E t2 => simp [plug, isValue]
+  | compC l1 l3 l2 E => simp [plug, isValue]
+  | storeL E t2 => simp [plug, isValue]
+  | storeR v E => simp [plug, isValue]
+  | fetchL E t2 => simp [plug, isValue]
+  | fetchR v E => simp [plug, isValue]
+  | joinL E t2 => simp [plug, isValue]
+  | joinR v E => simp [plug, isValue]
+  | meetL E t2 => simp [plug, isValue]
+  | meetR v E => simp [plug, isValue]
+
+/-- A plugged term is a redex only at the hole: below a nonempty
+    context the plugged term's head is a frame constructor, and the
+    shape lemmas force a stored value where `isValue_plug_of_isRedex`
+    says there is none. -/
+theorem isRedex_plug {E : ECtx} {r : Term} (hr : isRedex r = true) :
+    isRedex (plug E r) = true ↔ E = .hole := by
+  constructor
+  · intro h
+    by_cases hE : E = .hole
+    · exact hE
+    · exfalso
+      cases E with
+      | hole => exact absurd rfl hE
+      | appL E' t2 =>
+          exact absurd (isRedex_appL h) (by simp [isValue_plug_of_isRedex hr])
+      | appR v E' =>
+          exact absurd (isRedex_appR h) (by simp [isValue_plug_of_isRedex hr])
+      | ifC E' t2 t3 =>
+          exact absurd (isRedex_if h) (by simp [isValue_plug_of_isRedex hr])
+      | bindL E' t2 =>
+          exact absurd (isRedex_bind h) (by simp [isValue_plug_of_isRedex hr])
+      | labelL E' t2 =>
+          exact absurd (isRedex_labelL h) (by simp [isValue_plug_of_isRedex hr])
+      | labelR v E' =>
+          exact absurd (isRedex_labelR h) (by simp [isValue_plug_of_isRedex hr])
+      | labelOfC E' =>
+          exact absurd (isRedex_labelOf h) (by simp [isValue_plug_of_isRedex hr])
+      | unlabelC E' =>
+          exact absurd (isRedex_unlabel h) (by simp [isValue_plug_of_isRedex hr])
+      | lowerClearanceC E' =>
+          exact absurd (isRedex_lowerClearance h) (by simp [isValue_plug_of_isRedex hr])
+      | toLabeledL E' t2 =>
+          exact absurd (isRedex_toLabeled h) (by simp [isValue_plug_of_isRedex hr])
+      | compC l1 l3 l2 E' =>
+          exact absurd (isRedex_comp h) (by simp [isValue_plug_of_isRedex hr])
+      | storeL E' t2 =>
+          exact absurd (isRedex_storeL h) (by simp [isValue_plug_of_isRedex hr])
+      | storeR v E' =>
+          exact absurd (isRedex_storeR h) (by simp [isValue_plug_of_isRedex hr])
+      | fetchL E' t2 =>
+          exact absurd (isRedex_fetchL h) (by simp [isValue_plug_of_isRedex hr])
+      | fetchR v E' =>
+          exact absurd (isRedex_fetchR h) (by simp [isValue_plug_of_isRedex hr])
+      | joinL E' t2 =>
+          exact absurd (isRedex_joinL h) (by simp [isValue_plug_of_isRedex hr])
+      | joinR v E' =>
+          exact absurd (isRedex_joinR h) (by simp [isValue_plug_of_isRedex hr])
+      | meetL E' t2 =>
+          exact absurd (isRedex_meetL h) (by simp [isValue_plug_of_isRedex hr])
+      | meetR v E' =>
+          exact absurd (isRedex_meetR h) (by simp [isValue_plug_of_isRedex hr])
+  · intro h
+    subst h
+    simpa [plug] using hr
+
+/-- Plugging a redex into an ok context: `findRedex` finds exactly
+    that redex at that context. The outer term is never itself a
+    redex (shape lemmas + `isValue_plug_of_isRedex`), and the
+    `isValue` gates all go toward the hole. -/
+theorem findRedex_plug_redex {E : ECtx} {r : Term}
+    (hr : isRedex r = true) (hOk : E.ok = true) :
+    findRedex (plug E r) = some (E, r) := by
+  induction E with
+  | hole =>
+      simp only [plug, findRedex, hr, if_true]
+  | appL E t2 ih =>
+      have hOkE : E.ok = true := by simpa [ECtx.ok] using hOk
+      have hNotRed : isRedex (.app (plug E r) t2) = false := by
+        by_cases h : isRedex (.app (plug E r) t2) = true
+        · exact absurd (isRedex_appL h) (by simp [isValue_plug_of_isRedex hr])
+        · exact Bool.eq_false_iff.mpr h
+      have hVal : isValue (plug E r) = false := isValue_plug_of_isRedex hr
+      have hOuter : findRedex (.app (plug E r) t2) = findRedexInner (.app (plug E r) t2) := by
+        simp only [findRedex, hNotRed, if_false]
+      have hInner : findRedexInner (.app (plug E r) t2) =
+          (findRedex (plug E r)).map fun (E', r') => (.appL E' t2, r') := by
+        simp only [findRedexInner, hVal, if_false]
+        rfl
+      show findRedex (.app (plug E r) t2) = some (.appL E t2, r)
+      rw [hOuter, hInner, ih hOkE]
+      rfl
+  | appR v E ih =>
+      have hOkE : E.ok = true := by
+        have h := hOk
+        simp only [ECtx.ok, Bool.and_eq_true_iff] at h
+        exact h.2
+      have hv : isValue v = true := by
+        have h := hOk
+        simp only [ECtx.ok, Bool.and_eq_true_iff] at h
+        exact h.1
+      have hNotRed : isRedex (.app v (plug E r)) = false := by
+        by_cases h : isRedex (.app v (plug E r)) = true
+        · exact absurd (isRedex_appR h) (by simp [isValue_plug_of_isRedex hr])
+        · exact Bool.eq_false_iff.mpr h
+      have hOuter : findRedex (.app v (plug E r)) = findRedexInner (.app v (plug E r)) := by
+        simp only [findRedex, hNotRed, if_false]
+      have hInner : findRedexInner (.app v (plug E r)) =
+          (findRedex (plug E r)).map fun (E', r') => (.appR v E', r') := by
+        simp only [findRedexInner, hv, if_true]
+        rfl
+      show findRedex (.app v (plug E r)) = some (.appR v E, r)
+      rw [hOuter, hInner, ih hOkE]
+      rfl
+  | ifC E t2 t3 ih =>
+      have hOkE : E.ok = true := by simpa [ECtx.ok] using hOk
+      have hNotRed : isRedex (.if_ (plug E r) t2 t3) = false := by
+        by_cases h : isRedex (.if_ (plug E r) t2 t3) = true
+        · exact absurd (isRedex_if h) (by simp [isValue_plug_of_isRedex hr])
+        · exact Bool.eq_false_iff.mpr h
+      have hOuter : findRedex (.if_ (plug E r) t2 t3) = findRedexInner (.if_ (plug E r) t2 t3) := by
+        simp only [findRedex, hNotRed, if_false]
+      have hInner : findRedexInner (.if_ (plug E r) t2 t3) =
+          (findRedex (plug E r)).map fun (E', r') => (.ifC E' t2 t3, r') := by
+        simp only [findRedexInner]
+        rfl
+      show findRedex (.if_ (plug E r) t2 t3) = some (.ifC E t2 t3, r)
+      rw [hOuter, hInner, ih hOkE]
+      rfl
+  | bindL E t2 ih =>
+      have hOkE : E.ok = true := by simpa [ECtx.ok] using hOk
+      have hNotRed : isRedex (.bind (plug E r) t2) = false := by
+        by_cases h : isRedex (.bind (plug E r) t2) = true
+        · exact absurd (isRedex_bind h) (by simp [isValue_plug_of_isRedex hr])
+        · exact Bool.eq_false_iff.mpr h
+      have hOuter : findRedex (.bind (plug E r) t2) = findRedexInner (.bind (plug E r) t2) := by
+        simp only [findRedex, hNotRed, if_false]
+      have hInner : findRedexInner (.bind (plug E r) t2) =
+          (findRedex (plug E r)).map fun (E', r') => (.bindL E' t2, r') := by
+        simp only [findRedexInner]
+        rfl
+      show findRedex (.bind (plug E r) t2) = some (.bindL E t2, r)
+      rw [hOuter, hInner, ih hOkE]
+      rfl
+  | labelL E t2 ih =>
+      have hOkE : E.ok = true := by simpa [ECtx.ok] using hOk
+      have hNotRed : isRedex (.label (plug E r) t2) = false := by
+        by_cases h : isRedex (.label (plug E r) t2) = true
+        · exact absurd (isRedex_labelL h) (by simp [isValue_plug_of_isRedex hr])
+        · exact Bool.eq_false_iff.mpr h
+      have hVal : isValue (plug E r) = false := isValue_plug_of_isRedex hr
+      have hOuter : findRedex (.label (plug E r) t2) = findRedexInner (.label (plug E r) t2) := by
+        simp only [findRedex, hNotRed, if_false]
+      have hInner : findRedexInner (.label (plug E r) t2) =
+          (findRedex (plug E r)).map fun (E', r') => (.labelL E' t2, r') := by
+        simp only [findRedexInner, hVal, if_false]
+        rfl
+      show findRedex (.label (plug E r) t2) = some (.labelL E t2, r)
+      rw [hOuter, hInner, ih hOkE]
+      rfl
+  | labelR v E ih =>
+      have hOkE : E.ok = true := by
+        have h := hOk
+        simp only [ECtx.ok, Bool.and_eq_true_iff] at h
+        exact h.2
+      have hv : isValue v = true := by
+        have h := hOk
+        simp only [ECtx.ok, Bool.and_eq_true_iff] at h
+        exact h.1
+      have hNotRed : isRedex (.label v (plug E r)) = false := by
+        by_cases h : isRedex (.label v (plug E r)) = true
+        · exact absurd (isRedex_labelR h) (by simp [isValue_plug_of_isRedex hr])
+        · exact Bool.eq_false_iff.mpr h
+      have hOuter : findRedex (.label v (plug E r)) = findRedexInner (.label v (plug E r)) := by
+        simp only [findRedex, hNotRed, if_false]
+      have hInner : findRedexInner (.label v (plug E r)) =
+          (findRedex (plug E r)).map fun (E', r') => (.labelR v E', r') := by
+        simp only [findRedexInner, hv, if_true]
+        rfl
+      show findRedex (.label v (plug E r)) = some (.labelR v E, r)
+      rw [hOuter, hInner, ih hOkE]
+      rfl
+  | labelOfC E ih =>
+      have hOkE : E.ok = true := by simpa [ECtx.ok] using hOk
+      have hNotRed : isRedex (.labelOf (plug E r)) = false := by
+        by_cases h : isRedex (.labelOf (plug E r)) = true
+        · exact absurd (isRedex_labelOf h) (by simp [isValue_plug_of_isRedex hr])
+        · exact Bool.eq_false_iff.mpr h
+      have hOuter : findRedex (.labelOf (plug E r)) = findRedexInner (.labelOf (plug E r)) := by
+        simp only [findRedex, hNotRed, if_false]
+      have hInner : findRedexInner (.labelOf (plug E r)) =
+          (findRedex (plug E r)).map fun (E', r') => (.labelOfC E', r') := by
+        simp only [findRedexInner]
+        rfl
+      show findRedex (.labelOf (plug E r)) = some (.labelOfC E, r)
+      rw [hOuter, hInner, ih hOkE]
+      rfl
+  | unlabelC E ih =>
+      have hOkE : E.ok = true := by simpa [ECtx.ok] using hOk
+      have hNotRed : isRedex (.unlabel (plug E r)) = false := by
+        by_cases h : isRedex (.unlabel (plug E r)) = true
+        · exact absurd (isRedex_unlabel h) (by simp [isValue_plug_of_isRedex hr])
+        · exact Bool.eq_false_iff.mpr h
+      have hOuter : findRedex (.unlabel (plug E r)) = findRedexInner (.unlabel (plug E r)) := by
+        simp only [findRedex, hNotRed, if_false]
+      have hInner : findRedexInner (.unlabel (plug E r)) =
+          (findRedex (plug E r)).map fun (E', r') => (.unlabelC E', r') := by
+        simp only [findRedexInner]
+        rfl
+      show findRedex (.unlabel (plug E r)) = some (.unlabelC E, r)
+      rw [hOuter, hInner, ih hOkE]
+      rfl
+  | lowerClearanceC E ih =>
+      have hOkE : E.ok = true := by simpa [ECtx.ok] using hOk
+      have hNotRed : isRedex (.lowerClearance (plug E r)) = false := by
+        by_cases h : isRedex (.lowerClearance (plug E r)) = true
+        · exact absurd (isRedex_lowerClearance h) (by simp [isValue_plug_of_isRedex hr])
+        · exact Bool.eq_false_iff.mpr h
+      have hOuter : findRedex (.lowerClearance (plug E r)) = findRedexInner (.lowerClearance (plug E r)) := by
+        simp only [findRedex, hNotRed, if_false]
+      have hInner : findRedexInner (.lowerClearance (plug E r)) =
+          (findRedex (plug E r)).map fun (E', r') => (.lowerClearanceC E', r') := by
+        simp only [findRedexInner]
+        rfl
+      show findRedex (.lowerClearance (plug E r)) = some (.lowerClearanceC E, r)
+      rw [hOuter, hInner, ih hOkE]
+      rfl
+  | toLabeledL E t2 ih =>
+      have hOkE : E.ok = true := by simpa [ECtx.ok] using hOk
+      have hNotRed : isRedex (.toLabeled (plug E r) t2) = false := by
+        by_cases h : isRedex (.toLabeled (plug E r) t2) = true
+        · exact absurd (isRedex_toLabeled h) (by simp [isValue_plug_of_isRedex hr])
+        · exact Bool.eq_false_iff.mpr h
+      have hOuter : findRedex (.toLabeled (plug E r) t2) = findRedexInner (.toLabeled (plug E r) t2) := by
+        simp only [findRedex, hNotRed, if_false]
+      have hInner : findRedexInner (.toLabeled (plug E r) t2) =
+          (findRedex (plug E r)).map fun (E', r') => (.toLabeledL E' t2, r') := by
+        simp only [findRedexInner]
+        rfl
+      show findRedex (.toLabeled (plug E r) t2) = some (.toLabeledL E t2, r)
+      rw [hOuter, hInner, ih hOkE]
+      rfl
+  | compC l1 l3 l2 E ih =>
+      have hOkE : E.ok = true := by simpa [ECtx.ok] using hOk
+      have hNotRed : isRedex (.comp l1 l3 l2 (plug E r)) = false := by
+        by_cases h : isRedex (.comp l1 l3 l2 (plug E r)) = true
+        · exact absurd (isRedex_comp h) (by simp [isValue_plug_of_isRedex hr])
+        · exact Bool.eq_false_iff.mpr h
+      have hOuter : findRedex (.comp l1 l3 l2 (plug E r)) = findRedexInner (.comp l1 l3 l2 (plug E r)) := by
+        simp only [findRedex, hNotRed, if_false]
+      have hInner : findRedexInner (.comp l1 l3 l2 (plug E r)) =
+          (findRedex (plug E r)).map fun (E', r') => (.compC l1 l3 l2 E', r') := by
+        simp only [findRedexInner]
+        rfl
+      show findRedex (.comp l1 l3 l2 (plug E r)) = some (.compC l1 l3 l2 E, r)
+      rw [hOuter, hInner, ih hOkE]
+      rfl
+  | storeL E t2 ih =>
+      have hOkE : E.ok = true := by simpa [ECtx.ok] using hOk
+      have hNotRed : isRedex (.store (plug E r) t2) = false := by
+        by_cases h : isRedex (.store (plug E r) t2) = true
+        · exact absurd (isRedex_storeL h) (by simp [isValue_plug_of_isRedex hr])
+        · exact Bool.eq_false_iff.mpr h
+      have hVal : isValue (plug E r) = false := isValue_plug_of_isRedex hr
+      have hOuter : findRedex (.store (plug E r) t2) = findRedexInner (.store (plug E r) t2) := by
+        simp only [findRedex, hNotRed, if_false]
+      have hInner : findRedexInner (.store (plug E r) t2) =
+          (findRedex (plug E r)).map fun (E', r') => (.storeL E' t2, r') := by
+        simp only [findRedexInner, hVal, if_false]
+        rfl
+      show findRedex (.store (plug E r) t2) = some (.storeL E t2, r)
+      rw [hOuter, hInner, ih hOkE]
+      rfl
+  | storeR v E ih =>
+      have hOkE : E.ok = true := by
+        have h := hOk
+        simp only [ECtx.ok, Bool.and_eq_true_iff] at h
+        exact h.2
+      have hv : isValue v = true := by
+        have h := hOk
+        simp only [ECtx.ok, Bool.and_eq_true_iff] at h
+        exact h.1
+      have hNotRed : isRedex (.store v (plug E r)) = false := by
+        by_cases h : isRedex (.store v (plug E r)) = true
+        · exact absurd (isRedex_storeR h) (by simp [isValue_plug_of_isRedex hr])
+        · exact Bool.eq_false_iff.mpr h
+      have hOuter : findRedex (.store v (plug E r)) = findRedexInner (.store v (plug E r)) := by
+        simp only [findRedex, hNotRed, if_false]
+      have hInner : findRedexInner (.store v (plug E r)) =
+          (findRedex (plug E r)).map fun (E', r') => (.storeR v E', r') := by
+        simp only [findRedexInner, hv, if_true]
+        rfl
+      show findRedex (.store v (plug E r)) = some (.storeR v E, r)
+      rw [hOuter, hInner, ih hOkE]
+      rfl
+  | fetchL E t2 ih =>
+      have hOkE : E.ok = true := by simpa [ECtx.ok] using hOk
+      have hNotRed : isRedex (.fetch (plug E r) t2) = false := by
+        by_cases h : isRedex (.fetch (plug E r) t2) = true
+        · exact absurd (isRedex_fetchL h) (by simp [isValue_plug_of_isRedex hr])
+        · exact Bool.eq_false_iff.mpr h
+      have hVal : isValue (plug E r) = false := isValue_plug_of_isRedex hr
+      have hOuter : findRedex (.fetch (plug E r) t2) = findRedexInner (.fetch (plug E r) t2) := by
+        simp only [findRedex, hNotRed, if_false]
+      have hInner : findRedexInner (.fetch (plug E r) t2) =
+          (findRedex (plug E r)).map fun (E', r') => (.fetchL E' t2, r') := by
+        simp only [findRedexInner, hVal, if_false]
+        rfl
+      show findRedex (.fetch (plug E r) t2) = some (.fetchL E t2, r)
+      rw [hOuter, hInner, ih hOkE]
+      rfl
+  | fetchR v E ih =>
+      have hOkE : E.ok = true := by
+        have h := hOk
+        simp only [ECtx.ok, Bool.and_eq_true_iff] at h
+        exact h.2
+      have hv : isValue v = true := by
+        have h := hOk
+        simp only [ECtx.ok, Bool.and_eq_true_iff] at h
+        exact h.1
+      have hNotRed : isRedex (.fetch v (plug E r)) = false := by
+        by_cases h : isRedex (.fetch v (plug E r)) = true
+        · exact absurd (isRedex_fetchR h) (by simp [isValue_plug_of_isRedex hr])
+        · exact Bool.eq_false_iff.mpr h
+      have hOuter : findRedex (.fetch v (plug E r)) = findRedexInner (.fetch v (plug E r)) := by
+        simp only [findRedex, hNotRed, if_false]
+      have hInner : findRedexInner (.fetch v (plug E r)) =
+          (findRedex (plug E r)).map fun (E', r') => (.fetchR v E', r') := by
+        simp only [findRedexInner, hv, if_true]
+        rfl
+      show findRedex (.fetch v (plug E r)) = some (.fetchR v E, r)
+      rw [hOuter, hInner, ih hOkE]
+      rfl
+  | joinL E t2 ih =>
+      have hOkE : E.ok = true := by simpa [ECtx.ok] using hOk
+      have hNotRed : isRedex (.joinOp (plug E r) t2) = false := by
+        by_cases h : isRedex (.joinOp (plug E r) t2) = true
+        · exact absurd (isRedex_joinL h) (by simp [isValue_plug_of_isRedex hr])
+        · exact Bool.eq_false_iff.mpr h
+      have hVal : isValue (plug E r) = false := isValue_plug_of_isRedex hr
+      have hOuter : findRedex (.joinOp (plug E r) t2) = findRedexInner (.joinOp (plug E r) t2) := by
+        simp only [findRedex, hNotRed, if_false]
+      have hInner : findRedexInner (.joinOp (plug E r) t2) =
+          (findRedex (plug E r)).map fun (E', r') => (.joinL E' t2, r') := by
+        simp only [findRedexInner, hVal, if_false]
+        rfl
+      show findRedex (.joinOp (plug E r) t2) = some (.joinL E t2, r)
+      rw [hOuter, hInner, ih hOkE]
+      rfl
+  | joinR v E ih =>
+      have hOkE : E.ok = true := by
+        have h := hOk
+        simp only [ECtx.ok, Bool.and_eq_true_iff] at h
+        exact h.2
+      have hv : isValue v = true := by
+        have h := hOk
+        simp only [ECtx.ok, Bool.and_eq_true_iff] at h
+        exact h.1
+      have hNotRed : isRedex (.joinOp v (plug E r)) = false := by
+        by_cases h : isRedex (.joinOp v (plug E r)) = true
+        · exact absurd (isRedex_joinR h) (by simp [isValue_plug_of_isRedex hr])
+        · exact Bool.eq_false_iff.mpr h
+      have hOuter : findRedex (.joinOp v (plug E r)) = findRedexInner (.joinOp v (plug E r)) := by
+        simp only [findRedex, hNotRed, if_false]
+      have hInner : findRedexInner (.joinOp v (plug E r)) =
+          (findRedex (plug E r)).map fun (E', r') => (.joinR v E', r') := by
+        simp only [findRedexInner, hv, if_true]
+        rfl
+      show findRedex (.joinOp v (plug E r)) = some (.joinR v E, r)
+      rw [hOuter, hInner, ih hOkE]
+      rfl
+  | meetL E t2 ih =>
+      have hOkE : E.ok = true := by simpa [ECtx.ok] using hOk
+      have hNotRed : isRedex (.meetOp (plug E r) t2) = false := by
+        by_cases h : isRedex (.meetOp (plug E r) t2) = true
+        · exact absurd (isRedex_meetL h) (by simp [isValue_plug_of_isRedex hr])
+        · exact Bool.eq_false_iff.mpr h
+      have hVal : isValue (plug E r) = false := isValue_plug_of_isRedex hr
+      have hOuter : findRedex (.meetOp (plug E r) t2) = findRedexInner (.meetOp (plug E r) t2) := by
+        simp only [findRedex, hNotRed, if_false]
+      have hInner : findRedexInner (.meetOp (plug E r) t2) =
+          (findRedex (plug E r)).map fun (E', r') => (.meetL E' t2, r') := by
+        simp only [findRedexInner, hVal, if_false]
+        rfl
+      show findRedex (.meetOp (plug E r) t2) = some (.meetL E t2, r)
+      rw [hOuter, hInner, ih hOkE]
+      rfl
+  | meetR v E ih =>
+      have hOkE : E.ok = true := by
+        have h := hOk
+        simp only [ECtx.ok, Bool.and_eq_true_iff] at h
+        exact h.2
+      have hv : isValue v = true := by
+        have h := hOk
+        simp only [ECtx.ok, Bool.and_eq_true_iff] at h
+        exact h.1
+      have hNotRed : isRedex (.meetOp v (plug E r)) = false := by
+        by_cases h : isRedex (.meetOp v (plug E r)) = true
+        · exact absurd (isRedex_meetR h) (by simp [isValue_plug_of_isRedex hr])
+        · exact Bool.eq_false_iff.mpr h
+      have hOuter : findRedex (.meetOp v (plug E r)) = findRedexInner (.meetOp v (plug E r)) := by
+        simp only [findRedex, hNotRed, if_false]
+      have hInner : findRedexInner (.meetOp v (plug E r)) =
+          (findRedex (plug E r)).map fun (E', r') => (.meetR v E', r') := by
+        simp only [findRedexInner, hv, if_true]
+        rfl
+      show findRedex (.meetOp v (plug E r)) = some (.meetR v E, r)
+      rw [hOuter, hInner, ih hOkE]
+      rfl
+
+/-- Every `pureStep` outcome is a `DirectStep` on the redex itself
+    (the bridge from the executable `pureStep` to the relational
+    `DirectStep`, mirroring `pureStep_sound`). -/
+theorem directStep_of_pureStep {ell : Label} {c : LIOCfg} {r : Term} {c' : LIOCfg} {α : Event}
+    (h : pureStep ell c r = some (c', α)) :
+    DirectStep ell ⟨c.lcur, c.lclr, r⟩ α ⟨c'.lcur, c'.lclr, c'.term⟩ := by
+  obtain ⟨lcur, lclr, t⟩ := c
+  cases r with
+  | var n => simp [pureStep] at h
+  | lam t => simp [pureStep] at h
+  | app t1 t2 =>
+      cases t1 with
+      | lam t1' =>
+          by_cases hv : isValue t2 = true
+          · simp only [pureStep, hv, if_true, Option.some.injEq, Prod.mk.injEq] at h
+            obtain ⟨hcfg, hα⟩ := h
+            subst hcfg
+            subst hα
+            exact DirectStep.beta hv
+          · simp [pureStep, hv] at h
+      | _ => simp [pureStep] at h
+  | fix t =>
+      cases t with
+      | lam t' =>
+          simp only [pureStep, Option.some.injEq, Prod.mk.injEq] at h
+          obtain ⟨hcfg, hα⟩ := h
+          subst hcfg
+          subst hα
+          exact DirectStep.fix
+      | _ => simp [pureStep] at h
+  | if_ cnd t2 t3 =>
+      cases cnd with
+      | val v =>
+          cases v with
+          | bool b =>
+              cases b with
+              | true =>
+                  simp only [pureStep, Option.some.injEq, Prod.mk.injEq] at h
+                  obtain ⟨hcfg, hα⟩ := h
+                  subst hcfg
+                  subst hα
+                  exact DirectStep.ifTrue
+              | false =>
+                  simp only [pureStep, Option.some.injEq, Prod.mk.injEq] at h
+                  obtain ⟨hcfg, hα⟩ := h
+                  subst hcfg
+                  subst hα
+                  exact DirectStep.ifFalse
+          | _ => simp [pureStep] at h
+      | _ => simp [pureStep] at h
+  | ret v =>
+      by_cases hv : isValue v = true
+      · simp only [pureStep, hv, if_true, Option.some.injEq, Prod.mk.injEq] at h
+        obtain ⟨hcfg, hα⟩ := h
+        subst hcfg
+        subst hα
+        exact DirectStep.retStep hv
+      · simp [pureStep, hv] at h
+  | done v => simp [pureStep] at h
+  | bind t1 t2 =>
+      cases t1 with
+      | done v =>
+          simp only [pureStep, Option.some.injEq, Prod.mk.injEq] at h
+          obtain ⟨hcfg, hα⟩ := h
+          subst hcfg
+          subst hα
+          exact DirectStep.bind
+      | _ => simp [pureStep] at h
+  | label t1 t2 =>
+      cases t1 with
+      | labLit l1 =>
+          cases t2 with
+          | val v =>
+              by_cases hc : (labelLeDec lcur l1 && labelLeDec l1 lclr) = true
+              · simp only [pureStep, hc, if_true, Option.some.injEq, Prod.mk.injEq] at h
+                obtain ⟨hcfg, hα⟩ := h
+                subst hcfg
+                subst hα
+                obtain ⟨h1, h2⟩ := (Bool.and_eq_true_iff _ _).mp hc
+                exact DirectStep.label ((labelLeDec_iff _ _).mp h1) ((labelLeDec_iff _ _).mp h2)
+              · simp [pureStep, hc] at h
+          | _ => simp [pureStep] at h
+      | _ => simp [pureStep] at h
+  | labelOf t =>
+      cases t with
+      | val v =>
+          cases v with
+          | labeled v' l =>
+              simp only [pureStep, Option.some.injEq, Prod.mk.injEq] at h
+              obtain ⟨hcfg, hα⟩ := h
+              subst hcfg
+              subst hα
+              exact DirectStep.labelOf
+          | _ => simp [pureStep] at h
+      | _ => simp [pureStep] at h
+  | unlabel t =>
+      cases t with
+      | val v =>
+          cases v with
+          | labeled v' l =>
+              by_cases hc : labelLeDec (labelJoin lcur l) lclr = true
+              · simp only [pureStep, hc, if_true, Option.some.injEq, Prod.mk.injEq] at h
+                obtain ⟨hcfg, hα⟩ := h
+                subst hcfg
+                subst hα
+                exact DirectStep.unlabel ((labelLeDec_iff _ _).mp hc)
+              · simp [pureStep, hc] at h
+          | _ => simp [pureStep] at h
+      | _ => simp [pureStep] at h
+  | getLabel =>
+      simp only [pureStep, Option.some.injEq, Prod.mk.injEq] at h
+      obtain ⟨hcfg, hα⟩ := h
+      subst hcfg
+      subst hα
+      exact DirectStep.getLabel
+  | getClearance =>
+      simp only [pureStep, Option.some.injEq, Prod.mk.injEq] at h
+      obtain ⟨hcfg, hα⟩ := h
+      subst hcfg
+      subst hα
+      exact DirectStep.getClearance
+  | lowerClearance t =>
+      cases t with
+      | labLit l1 =>
+          by_cases hc : (labelLeDec lcur l1 && labelLeDec l1 lclr) = true
+          · simp only [pureStep, hc, if_true, Option.some.injEq, Prod.mk.injEq] at h
+            obtain ⟨hcfg, hα⟩ := h
+            subst hcfg
+            subst hα
+            obtain ⟨h1, h2⟩ := (Bool.and_eq_true_iff _ _).mp hc
+            exact DirectStep.lowerClearance ((labelLeDec_iff _ _).mp h1) ((labelLeDec_iff _ _).mp h2)
+          · simp [pureStep, hc] at h
+      | _ => simp [pureStep] at h
+  | toLabeled t1 t2 =>
+      cases t1 with
+      | labLit l1 =>
+          by_cases hc : (labelLeDec lcur l1 && labelLeDec l1 lclr) = true
+          · simp only [pureStep, hc, if_true, Option.some.injEq, Prod.mk.injEq] at h
+            obtain ⟨hcfg, hα⟩ := h
+            subst hcfg
+            subst hα
+            obtain ⟨h1, h2⟩ := (Bool.and_eq_true_iff _ _).mp hc
+            exact DirectStep.toLabeled ((labelLeDec_iff _ _).mp h1) ((labelLeDec_iff _ _).mp h2)
+          · simp [pureStep, hc] at h
+      | _ => simp [pureStep] at h
+  | comp l1 l3 l2 t =>
+      cases t with
+      | done v =>
+          by_cases hc : labelLeDec lcur l2 = true
+          · simp only [pureStep, hc, if_true, Option.some.injEq, Prod.mk.injEq] at h
+            obtain ⟨hcfg, hα⟩ := h
+            subst hcfg
+            subst hα
+            exact DirectStep.reset ((labelLeDec_iff _ _).mp hc)
+          · simp [pureStep, hc] at h
+      | _ => simp [pureStep] at h
+  | store t1 t2 => simp [pureStep] at h
+  | fetch t1 t2 => simp [pureStep] at h
+  | labLit l => simp [pureStep] at h
+  | joinOp t1 t2 =>
+      cases t1 with
+      | labLit l1 =>
+          cases t2 with
+          | labLit l2 =>
+              simp only [pureStep, Option.some.injEq, Prod.mk.injEq] at h
+              obtain ⟨hcfg, hα⟩ := h
+              subst hcfg
+              subst hα
+              exact DirectStep.labelJoinOp
+          | _ => simp [pureStep] at h
+      | _ => simp [pureStep] at h
+  | meetOp t1 t2 =>
+      cases t1 with
+      | labLit l1 =>
+          cases t2 with
+          | labLit l2 =>
+              simp only [pureStep, Option.some.injEq, Prod.mk.injEq] at h
+              obtain ⟨hcfg, hα⟩ := h
+              subst hcfg
+              subst hα
+              exact DirectStep.labelMeetOp
+          | _ => simp [pureStep] at h
+      | _ => simp [pureStep] at h
+  | val v => simp [pureStep] at h
+
+/-- Bridge A: every `realStepFn` outcome is the same configuration
+    or a single `FRStep`, with the keystore unchanged, `inters`
+    changed only by a low store append, and `versions` changed only
+    by a store's single-key update. -/
+theorem realStepFn_outcome {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature) (ell : Label)
+    (rc : RealCfg Msg PubKey PrivKey)
+    {rc' : RealCfg Msg PubKey PrivKey}
+    (hmem : rc' ∈ (realStepFn cs codec ell rc).map Prod.fst) :
+    rc'.keystore = rc.keystore ∧
+    (rc' = rc ∨ ∃ α, FRStep ell rc.cfg α rc'.cfg) ∧
+    ((rc'.inters = rc.inters ∧ rc'.versions = rc.versions) ∨
+      ∃ (c : Msg) (l1 : Label) (k : Val),
+        rc'.inters = distMap (fun R => R ++ [.putBits c l1 k]) rc.inters ∧
+        rc'.versions = (fun k' => if k' = k then rc.versions k + 1 else rc.versions k') ∧
+        labelLeDec rc.cfg.lcur ell = true ∧ labelLeDec rc.cfg.lcur l1 = true) := by
+  cases hFind : findRedex rc.cfg.term with
+  | none =>
+      have hEq : realStepFn cs codec ell rc = Dist.pure rc := by
+        simp only [realStepFn, hFind]
+      rw [hEq, mem_dist_pure] at hmem
+      subst hmem
+      exact ⟨rfl, Or.inl rfl, Or.inl ⟨rfl, rfl⟩⟩
+  | some ER =>
+      obtain ⟨E, r⟩ := ER
+      by_cases hStore : ∃ k v l1,
+        r = .store (.val k) (.val (.labeled v l1))
+      · obtain ⟨k, v, l1, rfl⟩ := hStore
+        by_cases hc : (labelLeDec rc.cfg.lcur ell &&
+            labelLeDec rc.cfg.lcur l1) = true
+        · have hEq : realStepFn cs codec ell rc =
+              Dist.bind (serialize cs codec rc.keystore l1 v k (rc.versions k + 1))
+                fun c =>
+                  Dist.pure
+                    { cfg := ⟨rc.cfg.lcur, rc.cfg.lclr,
+                        plug E (.ret (.val .unit))⟩,
+                      inters := distMap (fun R => R ++ [.putBits c l1 k]) rc.inters,
+                      versions := fun k' =>
+                        if k' = k then rc.versions k + 1 else rc.versions k',
+                      keystore := rc.keystore } := by
+            simp only [realStepFn, hFind, hc, if_true, if_false]
+          rw [hEq, mem_bind_map_fst] at hmem
+          obtain ⟨c, _hc, hmem⟩ := hmem
+          rw [mem_dist_pure] at hmem
+          subst hmem
+          obtain ⟨h1, h2⟩ := (Bool.and_eq_true_iff _ _).mp hc
+          refine ⟨rfl, Or.inr ⟨.put v l1 k, E, .store (.val k) (.val (.labeled v l1)),
+            .ret (.val .unit), hFind, DirectStep.store ((labelLeDec_iff _ _).mp h1)
+              ((labelLeDec_iff _ _).mp h2), rfl⟩,
+            Or.inr ⟨c, l1, k, rfl, rfl, h1, h2⟩⟩
+        · have hEq : realStepFn cs codec ell rc = Dist.pure rc := by
+            simp only [realStepFn, hFind, hc, if_true, if_false]
+          rw [hEq, mem_dist_pure] at hmem
+          subst hmem
+          exact ⟨rfl, Or.inl rfl, Or.inl ⟨rfl, rfl⟩⟩
+      · by_cases hFetch : ∃ k vd ld,
+          r = .fetch (.val k) (.val (.labeled vd ld))
+        · obtain ⟨k, vd, ld, rfl⟩ := hFetch
+          by_cases hA : impDec ell.A ld.A = true
+          · have hEq : realStepFn cs codec ell rc =
+                Dist.bind rc.inters fun R =>
+                  match realStoreOf R k with
+                  | none =>
+                      Dist.pure { rc with cfg :=
+                        ⟨rc.cfg.lcur, rc.cfg.lclr, plug E (.ret (.val (.labeled vd ld)))⟩ }
+                  | some (c, _l) =>
+                      match deserialize cs codec rc.keystore ld c k (rc.versions k) with
+                      | none =>
+                          Dist.pure { rc with cfg :=
+                            ⟨rc.cfg.lcur, rc.cfg.lclr, plug E (.ret (.val (.labeled vd ld)))⟩ }
+                      | some (v, l') =>
+                          if labelLeDec l' ld then
+                            Dist.pure { rc with cfg :=
+                              ⟨rc.cfg.lcur, rc.cfg.lclr, plug E (.ret (.val (.labeled v l')))⟩ }
+                          else
+                            Dist.pure { rc with cfg :=
+                              ⟨rc.cfg.lcur, rc.cfg.lclr, plug E (.ret (.val (.labeled vd ld)))⟩ } := by
+              simp only [realStepFn, hFind, hA, if_true, if_false]
+            rw [hEq, mem_bind_map_fst] at hmem
+            obtain ⟨R, _hR, hmem⟩ := hmem
+            cases hσ : realStoreOf R k with
+            | none =>
+                simp only [hσ] at hmem
+                rw [mem_dist_pure] at hmem
+                subst hmem
+                exact ⟨rfl, Or.inr ⟨.nothing k, E, .fetch (.val k) (.val (.labeled vd ld)),
+                  .ret (.val (.labeled vd ld)), hFind,
+                  DirectStep.fetchInvalidNothing (impDec_sound hA), rfl⟩,
+                  Or.inl ⟨rfl, rfl⟩⟩
+            | some sc =>
+                obtain ⟨c, _l⟩ := sc
+                simp only [hσ] at hmem
+                cases hDes : deserialize cs codec rc.keystore ld c k (rc.versions k) with
+                | none =>
+                    simp only [hDes] at hmem
+                    rw [mem_dist_pure] at hmem
+                    subst hmem
+                    exact ⟨rfl, Or.inr ⟨.nothing k, E, .fetch (.val k) (.val (.labeled vd ld)),
+                      .ret (.val (.labeled vd ld)), hFind,
+                      DirectStep.fetchInvalidNothing (impDec_sound hA), rfl⟩,
+                      Or.inl ⟨rfl, rfl⟩⟩
+                | some vl =>
+                    obtain ⟨v, l'⟩ := vl
+                    simp only [hDes] at hmem
+                    by_cases hl : labelLeDec l' ld = true
+                    · simp only [hl, if_true] at hmem
+                      rw [mem_dist_pure] at hmem
+                      subst hmem
+                      exact ⟨rfl, Or.inr ⟨.got v l' k, E, .fetch (.val k) (.val (.labeled vd ld)),
+                        .ret (.val (.labeled v l')), hFind,
+                        DirectStep.fetchValid (impDec_sound hA) ((labelLeDec_iff _ _).mp hl),
+                        rfl⟩, Or.inl ⟨rfl, rfl⟩⟩
+                    · have hl' : labelLeDec l' ld = false := by
+                        cases h : labelLeDec l' ld with
+                        | true => exact absurd h hl
+                        | false => rfl
+                      have hnl : ¬ labelLe l' ld :=
+                        fun h => hl ((labelLeDec_iff l' ld).mpr h)
+                      simp only [hl', if_false] at hmem
+                      rw [mem_dist_pure] at hmem
+                      subst hmem
+                      exact ⟨rfl, Or.inr ⟨.got v l' k, E, .fetch (.val k) (.val (.labeled vd ld)),
+                        .ret (.val (.labeled vd ld)), hFind,
+                        DirectStep.fetchInvalidLabel (impDec_sound hA) hnl, rfl⟩,
+                        Or.inl ⟨rfl, rfl⟩⟩
+          · have hEq : realStepFn cs codec ell rc = Dist.pure rc := by
+              simp only [realStepFn, hFind, hA, if_true, if_false]
+            rw [hEq, mem_dist_pure] at hmem
+            subst hmem
+            exact ⟨rfl, Or.inl rfl, Or.inl ⟨rfl, rfl⟩⟩
+        · have hEq : realStepFn cs codec ell rc =
+              match pureStep ell rc.cfg r with
+              | some (c', .skip) =>
+                  Dist.pure { rc with cfg := ⟨c'.lcur, c'.lclr, plug E c'.term⟩ }
+              | _ => Dist.pure rc := by
+            unfold realStepFn
+            rw [hFind]
+            cases r with
+            | store t1 t2 =>
+                cases t1 with
+                | val k =>
+                    cases t2 with
+                    | val v =>
+                        cases v with
+                        | labeled v l1 => exact (hStore ⟨k, v, l1, rfl⟩).elim
+                        | _ => rfl
+                    | _ => rfl
+                | _ => rfl
+            | fetch t1 t2 =>
+                cases t1 with
+                | val k =>
+                    cases t2 with
+                    | val v =>
+                        cases v with
+                        | labeled vd ld => exact (hFetch ⟨k, vd, ld, rfl⟩).elim
+                        | _ => rfl
+                    | _ => rfl
+                | _ => rfl
+            | _ => rfl
+          rw [hEq] at hmem
+          obtain ⟨po, hP⟩ : ∃ po, pureStep ell rc.cfg r = po := ⟨_, rfl⟩
+          cases po with
+          | none =>
+              rw [hP] at hmem
+              change rc' ∈ (Dist.pure rc).map Prod.fst at hmem
+              rw [mem_dist_pure] at hmem
+              subst hmem
+              exact ⟨rfl, Or.inl rfl, Or.inl ⟨rfl, rfl⟩⟩
+          | some pe =>
+              obtain ⟨c', α⟩ := pe
+              cases α with
+              | skip =>
+                  rw [hP] at hmem
+                  change rc' ∈
+                    (Dist.pure { rc with cfg := ⟨c'.lcur, c'.lclr, plug E c'.term⟩ }).map
+                      Prod.fst at hmem
+                  rw [mem_dist_pure] at hmem
+                  subst hmem
+                  exact ⟨rfl, Or.inr ⟨.skip, E, r, c'.term, hFind,
+                    directStep_of_pureStep hP, rfl⟩, Or.inl ⟨rfl, rfl⟩⟩
+              | _ =>
+                  rw [hP] at hmem
+                  change rc' ∈ (Dist.pure rc).map Prod.fst at hmem
+                  rw [mem_dist_pure] at hmem
+                  subst hmem
+                  exact ⟨rfl, Or.inl rfl, Or.inl ⟨rfl, rfl⟩⟩
+
+/-- At high `lcur`, a real step changes nothing but the configuration
+    itself (no store can fire: it needs `labelLeDec lcur ell`). -/
+theorem realStepFn_high_inv {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature) (ell : Label)
+    (rc : RealCfg Msg PubKey PrivKey)
+    (hhigh : ¬ labelLe rc.cfg.lcur ell)
+    {rc' : RealCfg Msg PubKey PrivKey}
+    (hmem : rc' ∈ (realStepFn cs codec ell rc).map Prod.fst) :
+    rc'.inters = rc.inters ∧ rc'.versions = rc.versions ∧ rc'.keystore = rc.keystore ∧
+    (rc' = rc ∨ ∃ α, FRStep ell rc.cfg α rc'.cfg) := by
+  obtain ⟨hks, hfr, hIV⟩ := realStepFn_outcome cs codec ell rc hmem
+  cases hIV with
+  | inl h =>
+      exact ⟨h.1, h.2, hks, hfr⟩
+  | inr h =>
+      obtain ⟨c, l1, k, _, _, h1, _⟩ := h
+      exact absurd ((labelLeDec_iff _ _).mp h1) hhigh
+
+/-- `runUntilLow` from a stuck configuration returns it unchanged. -/
+theorem runUntilLow_stuck {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature) (ell : Label)
+    (fuel : Nat) (rc : RealCfg Msg PubKey PrivKey)
+    (hStuck : findRedex rc.cfg.term = none)
+    {rc' : RealCfg Msg PubKey PrivKey}
+    (hmem : rc' ∈ (runUntilLow cs codec ell fuel rc).map Prod.fst) :
+    rc' = rc := by
+  induction fuel generalizing rc with
+  | zero =>
+      simp only [runUntilLow, mem_dist_pure] at hmem
+      exact hmem
+  | succ fuel ih =>
+      by_cases hlow : labelLeDec rc.cfg.lcur ell = true
+      · simp only [runUntilLow, hlow, if_true, mem_dist_pure] at hmem
+        exact hmem
+      · have hlow' : labelLeDec rc.cfg.lcur ell = false := by
+          cases h : labelLeDec rc.cfg.lcur ell with
+          | true => exact absurd h hlow
+          | false => rfl
+        have hEq : realStepFn cs codec ell rc = Dist.pure rc := by
+          simp only [realStepFn, hStuck]
+        have hStep : runUntilLow cs codec ell (fuel + 1) rc =
+            Dist.bind (Dist.pure rc) (runUntilLow cs codec ell fuel) := by
+          simp only [runUntilLow, hlow', if_false, hEq]
+        rw [hStep, mem_bind_map_fst] at hmem
+        obtain ⟨rc1, h1, hmem⟩ := hmem
+        rw [mem_dist_pure] at h1
+        subst h1
+        exact ih _ hStuck hmem
+
+/-- `runUntilLow` from a low configuration returns it immediately. -/
+theorem runUntilLow_low {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature) (ell : Label)
+    (fuel : Nat) (rc : RealCfg Msg PubKey PrivKey)
+    (hlow : labelLe rc.cfg.lcur ell)
+    {rc' : RealCfg Msg PubKey PrivKey}
+    (hmem : rc' ∈ (runUntilLow cs codec ell fuel rc).map Prod.fst) :
+    rc' = rc := by
+  cases fuel with
+  | zero =>
+      simp only [runUntilLow, mem_dist_pure] at hmem
+      exact hmem
+  | succ fuel =>
+      have hlow' : labelLeDec rc.cfg.lcur ell = true := (labelLeDec_iff _ _).mpr hlow
+      simp only [runUntilLow, hlow', if_true, mem_dist_pure] at hmem
+      exact hmem
+
+/-- The `runUntilLow` excursion lemma: from a high, path-clean
+    configuration, an outcome that is low again comes via a
+    `HighFRExcursion`, with `inters`, `versions`, and `keystore`
+    unchanged (high steps never store, and fetch never changes
+    them). -/
+theorem runUntilLow_high_excursion {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature) (ell : Label)
+    (fuel : Nat) (rc : RealCfg Msg PubKey PrivKey)
+    (hhigh : ¬ labelLe rc.cfg.lcur ell)
+    (hPath : PathClean rc.cfg.term)
+    {rc' : RealCfg Msg PubKey PrivKey}
+    (hmem : rc' ∈ (runUntilLow cs codec ell fuel rc).map Prod.fst)
+    (hlow' : labelLe rc'.cfg.lcur ell) :
+    HighFRExcursion ell rc.cfg rc'.cfg ∧
+    rc'.inters = rc.inters ∧ rc'.versions = rc.versions ∧ rc'.keystore = rc.keystore := by
+  induction fuel generalizing rc with
+  | zero =>
+      simp only [runUntilLow, mem_dist_pure] at hmem
+      subst hmem
+      exact absurd hlow' hhigh
+  | succ fuel ih =>
+      have hlowF : labelLeDec rc.cfg.lcur ell = false := by
+        cases h : labelLeDec rc.cfg.lcur ell with
+        | true => exact absurd ((labelLeDec_iff _ _).mp h) hhigh
+        | false => rfl
+      have hStep : runUntilLow cs codec ell (fuel + 1) rc =
+          Dist.bind (realStepFn cs codec ell rc) (runUntilLow cs codec ell fuel) := by
+        simp only [runUntilLow, hlowF, if_false]
+      rw [hStep, mem_bind_map_fst] at hmem
+      obtain ⟨rc1, h1, hmem⟩ := hmem
+      obtain ⟨hint1, hver1, hks1, hfr1⟩ := realStepFn_high_inv cs codec ell rc hhigh h1
+      rcases hfr1 with hEq | ⟨α, hFR⟩
+      · subst hEq
+        obtain ⟨hexc, hint, hver, hks⟩ := ih _ hhigh hPath hmem
+        exact ⟨hexc, hint, hver, hks⟩
+      · by_cases hlow1 : labelLe rc1.cfg.lcur ell
+        · have hrc' : rc' = rc1 := runUntilLow_low cs codec ell fuel rc1 hlow1 hmem
+          subst hrc'
+          exact ⟨HighFRExcursion.last hhigh hlow1 hFR, hint1, hver1, hks1⟩
+        · rcases stack_oneStep hhigh hPath hFR with hLeft | hMid | hStuck
+          · obtain ⟨_, hPath1⟩ := hLeft
+            obtain ⟨hexc, hint, hver, hks⟩ := ih _ hlow1 hPath1 hmem
+            exact ⟨HighFRExcursion.cons hhigh hFR hexc,
+              hint.trans hint1, hver.trans hver1, hks.trans hks1⟩
+          · obtain ⟨E, l1, l3, l2, v, L, _, _, hLow1, _, _, hLcur, _⟩ := hMid
+            rw [← hLcur] at hLow1
+            exact absurd hLow1 hlow1
+          · have hrc' : rc' = rc1 := runUntilLow_stuck cs codec ell fuel rc1 hStuck hmem
+            subst hrc'
+            exact absurd hlow' hlow1
+/-- Plugging a non-value into any context never produces a value. -/
+theorem isValue_plug_of_not_value {E : ECtx} {r : Term}
+    (h : isValue r = false) : isValue (plug E r) = false := by
+  cases E with
+  | hole => simpa [plug] using h
+  | appL E t2 => simp [plug, isValue]
+  | appR v E => simp [plug, isValue]
+  | ifC E t2 t3 => simp [plug, isValue]
+  | bindL E t2 => simp [plug, isValue]
+  | labelL E t2 => simp [plug, isValue]
+  | labelR v E => simp [plug, isValue]
+  | labelOfC E => simp [plug, isValue]
+  | unlabelC E => simp [plug, isValue]
+  | lowerClearanceC E => simp [plug, isValue]
+  | toLabeledL E t2 => simp [plug, isValue]
+  | compC l1 l3 l2 E => simp [plug, isValue]
+  | storeL E t2 => simp [plug, isValue]
+  | storeR v E => simp [plug, isValue]
+  | fetchL E t2 => simp [plug, isValue]
+  | fetchR v E => simp [plug, isValue]
+  | joinL E t2 => simp [plug, isValue]
+  | joinR v E => simp [plug, isValue]
+  | meetL E t2 => simp [plug, isValue]
+  | meetR v E => simp [plug, isValue]
+
+/-- Plugging a non-value into an ok context: `findRedex` descends
+    through the context to the redex inside the plugged term (if
+    any), at the composed context. No frame-level redex can form,
+    since the plugged term is not a value. (When the plugged term
+    itself is a redex, this agrees with `findRedex_plug_redex`.) -/
+theorem findRedex_plug_nonvalue {E : ECtx} {r : Term}
+    (hVal : isValue r = false) (hOk : E.ok = true) :
+    findRedex (plug E r) =
+      (findRedex r).map fun (E', r') => (ECtx.comp E E', r') := by
+  induction E with
+  | hole =>
+      simp only [plug, ECtx.comp]
+      simp
+  | appL E t2 ih =>
+      have hOkE : E.ok = true := by simpa [ECtx.ok] using hOk
+      have hNotRed : isRedex (.app (plug E r) t2) = false := by
+        by_cases h : isRedex (.app (plug E r) t2) = true
+        · exact absurd (isRedex_appL h) (by simp [isValue_plug_of_not_value hVal])
+        · exact Bool.eq_false_iff.mpr h
+      have hValP : isValue (plug E r) = false := isValue_plug_of_not_value hVal
+      have hOuter : findRedex (.app (plug E r) t2) = findRedexInner (.app (plug E r) t2) := by
+        simp only [findRedex, hNotRed, if_false]
+      have hInner : findRedexInner (.app (plug E r) t2) =
+          (findRedex (plug E r)).map fun (E', r') => (.appL E' t2, r') := by
+        simp only [findRedexInner, hValP, if_false]
+        rfl
+      show findRedex (.app (plug E r) t2) =
+        (findRedex r).map fun (E', r') => (ECtx.comp (.appL E t2) E', r')
+      rw [hOuter, hInner, ih hOkE, Option.map_map]
+      rfl
+  | appR v E ih =>
+      have hOkE : E.ok = true := by
+        have h := hOk
+        simp only [ECtx.ok, Bool.and_eq_true_iff] at h
+        exact h.2
+      have hv : isValue v = true := by
+        have h := hOk
+        simp only [ECtx.ok, Bool.and_eq_true_iff] at h
+        exact h.1
+      have hNotRed : isRedex (.app v (plug E r)) = false := by
+        by_cases h : isRedex (.app v (plug E r)) = true
+        · exact absurd (isRedex_appR h) (by simp [isValue_plug_of_not_value hVal])
+        · exact Bool.eq_false_iff.mpr h
+      have hOuter : findRedex (.app v (plug E r)) = findRedexInner (.app v (plug E r)) := by
+        simp only [findRedex, hNotRed, if_false]
+      have hInner : findRedexInner (.app v (plug E r)) =
+          (findRedex (plug E r)).map fun (E', r') => (.appR v E', r') := by
+        simp only [findRedexInner, hv, if_true]
+        rfl
+      show findRedex (.app v (plug E r)) =
+        (findRedex r).map fun (E', r') => (ECtx.comp (.appR v E) E', r')
+      rw [hOuter, hInner, ih hOkE, Option.map_map]
+      rfl
+  | ifC E t2 t3 ih =>
+      have hOkE : E.ok = true := by simpa [ECtx.ok] using hOk
+      have hNotRed : isRedex (.if_ (plug E r) t2 t3) = false := by
+        by_cases h : isRedex (.if_ (plug E r) t2 t3) = true
+        · exact absurd (isRedex_if h) (by simp [isValue_plug_of_not_value hVal])
+        · exact Bool.eq_false_iff.mpr h
+      have hOuter : findRedex (.if_ (plug E r) t2 t3) = findRedexInner (.if_ (plug E r) t2 t3) := by
+        simp only [findRedex, hNotRed, if_false]
+      have hInner : findRedexInner (.if_ (plug E r) t2 t3) =
+          (findRedex (plug E r)).map fun (E', r') => (.ifC E' t2 t3, r') := by
+        simp only [findRedexInner]
+        rfl
+      show findRedex (.if_ (plug E r) t2 t3) =
+        (findRedex r).map fun (E', r') => (ECtx.comp (.ifC E t2 t3) E', r')
+      rw [hOuter, hInner, ih hOkE, Option.map_map]
+      rfl
+  | bindL E t2 ih =>
+      have hOkE : E.ok = true := by simpa [ECtx.ok] using hOk
+      have hNotRed : isRedex (.bind (plug E r) t2) = false := by
+        by_cases h : isRedex (.bind (plug E r) t2) = true
+        · exact absurd (isRedex_bind h) (by simp [isValue_plug_of_not_value hVal])
+        · exact Bool.eq_false_iff.mpr h
+      have hOuter : findRedex (.bind (plug E r) t2) = findRedexInner (.bind (plug E r) t2) := by
+        simp only [findRedex, hNotRed, if_false]
+      have hInner : findRedexInner (.bind (plug E r) t2) =
+          (findRedex (plug E r)).map fun (E', r') => (.bindL E' t2, r') := by
+        simp only [findRedexInner]
+        rfl
+      show findRedex (.bind (plug E r) t2) =
+        (findRedex r).map fun (E', r') => (ECtx.comp (.bindL E t2) E', r')
+      rw [hOuter, hInner, ih hOkE, Option.map_map]
+      rfl
+  | labelL E t2 ih =>
+      have hOkE : E.ok = true := by simpa [ECtx.ok] using hOk
+      have hNotRed : isRedex (.label (plug E r) t2) = false := by
+        by_cases h : isRedex (.label (plug E r) t2) = true
+        · exact absurd (isRedex_labelL h) (by simp [isValue_plug_of_not_value hVal])
+        · exact Bool.eq_false_iff.mpr h
+      have hValP : isValue (plug E r) = false := isValue_plug_of_not_value hVal
+      have hOuter : findRedex (.label (plug E r) t2) = findRedexInner (.label (plug E r) t2) := by
+        simp only [findRedex, hNotRed, if_false]
+      have hInner : findRedexInner (.label (plug E r) t2) =
+          (findRedex (plug E r)).map fun (E', r') => (.labelL E' t2, r') := by
+        simp only [findRedexInner, hValP, if_false]
+        rfl
+      show findRedex (.label (plug E r) t2) =
+        (findRedex r).map fun (E', r') => (ECtx.comp (.labelL E t2) E', r')
+      rw [hOuter, hInner, ih hOkE, Option.map_map]
+      rfl
+  | labelR v E ih =>
+      have hOkE : E.ok = true := by
+        have h := hOk
+        simp only [ECtx.ok, Bool.and_eq_true_iff] at h
+        exact h.2
+      have hv : isValue v = true := by
+        have h := hOk
+        simp only [ECtx.ok, Bool.and_eq_true_iff] at h
+        exact h.1
+      have hNotRed : isRedex (.label v (plug E r)) = false := by
+        by_cases h : isRedex (.label v (plug E r)) = true
+        · exact absurd (isRedex_labelR h) (by simp [isValue_plug_of_not_value hVal])
+        · exact Bool.eq_false_iff.mpr h
+      have hOuter : findRedex (.label v (plug E r)) = findRedexInner (.label v (plug E r)) := by
+        simp only [findRedex, hNotRed, if_false]
+      have hInner : findRedexInner (.label v (plug E r)) =
+          (findRedex (plug E r)).map fun (E', r') => (.labelR v E', r') := by
+        simp only [findRedexInner, hv, if_true]
+        rfl
+      show findRedex (.label v (plug E r)) =
+        (findRedex r).map fun (E', r') => (ECtx.comp (.labelR v E) E', r')
+      rw [hOuter, hInner, ih hOkE, Option.map_map]
+      rfl
+  | labelOfC E ih =>
+      have hOkE : E.ok = true := by simpa [ECtx.ok] using hOk
+      have hNotRed : isRedex (.labelOf (plug E r)) = false := by
+        by_cases h : isRedex (.labelOf (plug E r)) = true
+        · exact absurd (isRedex_labelOf h) (by simp [isValue_plug_of_not_value hVal])
+        · exact Bool.eq_false_iff.mpr h
+      have hOuter : findRedex (.labelOf (plug E r)) = findRedexInner (.labelOf (plug E r)) := by
+        simp only [findRedex, hNotRed, if_false]
+      have hInner : findRedexInner (.labelOf (plug E r)) =
+          (findRedex (plug E r)).map fun (E', r') => (.labelOfC E', r') := by
+        simp only [findRedexInner]
+        rfl
+      show findRedex (.labelOf (plug E r)) =
+        (findRedex r).map fun (E', r') => (ECtx.comp (.labelOfC E) E', r')
+      rw [hOuter, hInner, ih hOkE, Option.map_map]
+      rfl
+  | unlabelC E ih =>
+      have hOkE : E.ok = true := by simpa [ECtx.ok] using hOk
+      have hNotRed : isRedex (.unlabel (plug E r)) = false := by
+        by_cases h : isRedex (.unlabel (plug E r)) = true
+        · exact absurd (isRedex_unlabel h) (by simp [isValue_plug_of_not_value hVal])
+        · exact Bool.eq_false_iff.mpr h
+      have hOuter : findRedex (.unlabel (plug E r)) = findRedexInner (.unlabel (plug E r)) := by
+        simp only [findRedex, hNotRed, if_false]
+      have hInner : findRedexInner (.unlabel (plug E r)) =
+          (findRedex (plug E r)).map fun (E', r') => (.unlabelC E', r') := by
+        simp only [findRedexInner]
+        rfl
+      show findRedex (.unlabel (plug E r)) =
+        (findRedex r).map fun (E', r') => (ECtx.comp (.unlabelC E) E', r')
+      rw [hOuter, hInner, ih hOkE, Option.map_map]
+      rfl
+  | lowerClearanceC E ih =>
+      have hOkE : E.ok = true := by simpa [ECtx.ok] using hOk
+      have hNotRed : isRedex (.lowerClearance (plug E r)) = false := by
+        by_cases h : isRedex (.lowerClearance (plug E r)) = true
+        · exact absurd (isRedex_lowerClearance h) (by simp [isValue_plug_of_not_value hVal])
+        · exact Bool.eq_false_iff.mpr h
+      have hOuter : findRedex (.lowerClearance (plug E r)) = findRedexInner (.lowerClearance (plug E r)) := by
+        simp only [findRedex, hNotRed, if_false]
+      have hInner : findRedexInner (.lowerClearance (plug E r)) =
+          (findRedex (plug E r)).map fun (E', r') => (.lowerClearanceC E', r') := by
+        simp only [findRedexInner]
+        rfl
+      show findRedex (.lowerClearance (plug E r)) =
+        (findRedex r).map fun (E', r') => (ECtx.comp (.lowerClearanceC E) E', r')
+      rw [hOuter, hInner, ih hOkE, Option.map_map]
+      rfl
+  | toLabeledL E t2 ih =>
+      have hOkE : E.ok = true := by simpa [ECtx.ok] using hOk
+      have hNotRed : isRedex (.toLabeled (plug E r) t2) = false := by
+        by_cases h : isRedex (.toLabeled (plug E r) t2) = true
+        · exact absurd (isRedex_toLabeled h) (by simp [isValue_plug_of_not_value hVal])
+        · exact Bool.eq_false_iff.mpr h
+      have hOuter : findRedex (.toLabeled (plug E r) t2) = findRedexInner (.toLabeled (plug E r) t2) := by
+        simp only [findRedex, hNotRed, if_false]
+      have hInner : findRedexInner (.toLabeled (plug E r) t2) =
+          (findRedex (plug E r)).map fun (E', r') => (.toLabeledL E' t2, r') := by
+        simp only [findRedexInner]
+        rfl
+      show findRedex (.toLabeled (plug E r) t2) =
+        (findRedex r).map fun (E', r') => (ECtx.comp (.toLabeledL E t2) E', r')
+      rw [hOuter, hInner, ih hOkE, Option.map_map]
+      rfl
+  | compC l1 l3 l2 E ih =>
+      have hOkE : E.ok = true := by simpa [ECtx.ok] using hOk
+      have hNotRed : isRedex (.comp l1 l3 l2 (plug E r)) = false := by
+        by_cases h : isRedex (.comp l1 l3 l2 (plug E r)) = true
+        · exact absurd (isRedex_comp h) (by simp [isValue_plug_of_not_value hVal])
+        · exact Bool.eq_false_iff.mpr h
+      have hOuter : findRedex (.comp l1 l3 l2 (plug E r)) = findRedexInner (.comp l1 l3 l2 (plug E r)) := by
+        simp only [findRedex, hNotRed, if_false]
+      have hInner : findRedexInner (.comp l1 l3 l2 (plug E r)) =
+          (findRedex (plug E r)).map fun (E', r') => (.compC l1 l3 l2 E', r') := by
+        simp only [findRedexInner]
+        rfl
+      show findRedex (.comp l1 l3 l2 (plug E r)) =
+        (findRedex r).map fun (E', r') => (ECtx.comp (.compC l1 l3 l2 E) E', r')
+      rw [hOuter, hInner, ih hOkE, Option.map_map]
+      rfl
+  | storeL E t2 ih =>
+      have hOkE : E.ok = true := by simpa [ECtx.ok] using hOk
+      have hNotRed : isRedex (.store (plug E r) t2) = false := by
+        by_cases h : isRedex (.store (plug E r) t2) = true
+        · exact absurd (isRedex_storeL h) (by simp [isValue_plug_of_not_value hVal])
+        · exact Bool.eq_false_iff.mpr h
+      have hValP : isValue (plug E r) = false := isValue_plug_of_not_value hVal
+      have hOuter : findRedex (.store (plug E r) t2) = findRedexInner (.store (plug E r) t2) := by
+        simp only [findRedex, hNotRed, if_false]
+      have hInner : findRedexInner (.store (plug E r) t2) =
+          (findRedex (plug E r)).map fun (E', r') => (.storeL E' t2, r') := by
+        simp only [findRedexInner, hValP, if_false]
+        rfl
+      show findRedex (.store (plug E r) t2) =
+        (findRedex r).map fun (E', r') => (ECtx.comp (.storeL E t2) E', r')
+      rw [hOuter, hInner, ih hOkE, Option.map_map]
+      rfl
+  | storeR v E ih =>
+      have hOkE : E.ok = true := by
+        have h := hOk
+        simp only [ECtx.ok, Bool.and_eq_true_iff] at h
+        exact h.2
+      have hv : isValue v = true := by
+        have h := hOk
+        simp only [ECtx.ok, Bool.and_eq_true_iff] at h
+        exact h.1
+      have hNotRed : isRedex (.store v (plug E r)) = false := by
+        by_cases h : isRedex (.store v (plug E r)) = true
+        · exact absurd (isRedex_storeR h) (by simp [isValue_plug_of_not_value hVal])
+        · exact Bool.eq_false_iff.mpr h
+      have hOuter : findRedex (.store v (plug E r)) = findRedexInner (.store v (plug E r)) := by
+        simp only [findRedex, hNotRed, if_false]
+      have hInner : findRedexInner (.store v (plug E r)) =
+          (findRedex (plug E r)).map fun (E', r') => (.storeR v E', r') := by
+        simp only [findRedexInner, hv, if_true]
+        rfl
+      show findRedex (.store v (plug E r)) =
+        (findRedex r).map fun (E', r') => (ECtx.comp (.storeR v E) E', r')
+      rw [hOuter, hInner, ih hOkE, Option.map_map]
+      rfl
+  | fetchL E t2 ih =>
+      have hOkE : E.ok = true := by simpa [ECtx.ok] using hOk
+      have hNotRed : isRedex (.fetch (plug E r) t2) = false := by
+        by_cases h : isRedex (.fetch (plug E r) t2) = true
+        · exact absurd (isRedex_fetchL h) (by simp [isValue_plug_of_not_value hVal])
+        · exact Bool.eq_false_iff.mpr h
+      have hValP : isValue (plug E r) = false := isValue_plug_of_not_value hVal
+      have hOuter : findRedex (.fetch (plug E r) t2) = findRedexInner (.fetch (plug E r) t2) := by
+        simp only [findRedex, hNotRed, if_false]
+      have hInner : findRedexInner (.fetch (plug E r) t2) =
+          (findRedex (plug E r)).map fun (E', r') => (.fetchL E' t2, r') := by
+        simp only [findRedexInner, hValP, if_false]
+        rfl
+      show findRedex (.fetch (plug E r) t2) =
+        (findRedex r).map fun (E', r') => (ECtx.comp (.fetchL E t2) E', r')
+      rw [hOuter, hInner, ih hOkE, Option.map_map]
+      rfl
+  | fetchR v E ih =>
+      have hOkE : E.ok = true := by
+        have h := hOk
+        simp only [ECtx.ok, Bool.and_eq_true_iff] at h
+        exact h.2
+      have hv : isValue v = true := by
+        have h := hOk
+        simp only [ECtx.ok, Bool.and_eq_true_iff] at h
+        exact h.1
+      have hNotRed : isRedex (.fetch v (plug E r)) = false := by
+        by_cases h : isRedex (.fetch v (plug E r)) = true
+        · exact absurd (isRedex_fetchR h) (by simp [isValue_plug_of_not_value hVal])
+        · exact Bool.eq_false_iff.mpr h
+      have hOuter : findRedex (.fetch v (plug E r)) = findRedexInner (.fetch v (plug E r)) := by
+        simp only [findRedex, hNotRed, if_false]
+      have hInner : findRedexInner (.fetch v (plug E r)) =
+          (findRedex (plug E r)).map fun (E', r') => (.fetchR v E', r') := by
+        simp only [findRedexInner, hv, if_true]
+        rfl
+      show findRedex (.fetch v (plug E r)) =
+        (findRedex r).map fun (E', r') => (ECtx.comp (.fetchR v E) E', r')
+      rw [hOuter, hInner, ih hOkE, Option.map_map]
+      rfl
+  | joinL E t2 ih =>
+      have hOkE : E.ok = true := by simpa [ECtx.ok] using hOk
+      have hNotRed : isRedex (.joinOp (plug E r) t2) = false := by
+        by_cases h : isRedex (.joinOp (plug E r) t2) = true
+        · exact absurd (isRedex_joinL h) (by simp [isValue_plug_of_not_value hVal])
+        · exact Bool.eq_false_iff.mpr h
+      have hValP : isValue (plug E r) = false := isValue_plug_of_not_value hVal
+      have hOuter : findRedex (.joinOp (plug E r) t2) = findRedexInner (.joinOp (plug E r) t2) := by
+        simp only [findRedex, hNotRed, if_false]
+      have hInner : findRedexInner (.joinOp (plug E r) t2) =
+          (findRedex (plug E r)).map fun (E', r') => (.joinL E' t2, r') := by
+        simp only [findRedexInner, hValP, if_false]
+        rfl
+      show findRedex (.joinOp (plug E r) t2) =
+        (findRedex r).map fun (E', r') => (ECtx.comp (.joinL E t2) E', r')
+      rw [hOuter, hInner, ih hOkE, Option.map_map]
+      rfl
+  | joinR v E ih =>
+      have hOkE : E.ok = true := by
+        have h := hOk
+        simp only [ECtx.ok, Bool.and_eq_true_iff] at h
+        exact h.2
+      have hv : isValue v = true := by
+        have h := hOk
+        simp only [ECtx.ok, Bool.and_eq_true_iff] at h
+        exact h.1
+      have hNotRed : isRedex (.joinOp v (plug E r)) = false := by
+        by_cases h : isRedex (.joinOp v (plug E r)) = true
+        · exact absurd (isRedex_joinR h) (by simp [isValue_plug_of_not_value hVal])
+        · exact Bool.eq_false_iff.mpr h
+      have hOuter : findRedex (.joinOp v (plug E r)) = findRedexInner (.joinOp v (plug E r)) := by
+        simp only [findRedex, hNotRed, if_false]
+      have hInner : findRedexInner (.joinOp v (plug E r)) =
+          (findRedex (plug E r)).map fun (E', r') => (.joinR v E', r') := by
+        simp only [findRedexInner, hv, if_true]
+        rfl
+      show findRedex (.joinOp v (plug E r)) =
+        (findRedex r).map fun (E', r') => (ECtx.comp (.joinR v E) E', r')
+      rw [hOuter, hInner, ih hOkE, Option.map_map]
+      rfl
+  | meetL E t2 ih =>
+      have hOkE : E.ok = true := by simpa [ECtx.ok] using hOk
+      have hNotRed : isRedex (.meetOp (plug E r) t2) = false := by
+        by_cases h : isRedex (.meetOp (plug E r) t2) = true
+        · exact absurd (isRedex_meetL h) (by simp [isValue_plug_of_not_value hVal])
+        · exact Bool.eq_false_iff.mpr h
+      have hValP : isValue (plug E r) = false := isValue_plug_of_not_value hVal
+      have hOuter : findRedex (.meetOp (plug E r) t2) = findRedexInner (.meetOp (plug E r) t2) := by
+        simp only [findRedex, hNotRed, if_false]
+      have hInner : findRedexInner (.meetOp (plug E r) t2) =
+          (findRedex (plug E r)).map fun (E', r') => (.meetL E' t2, r') := by
+        simp only [findRedexInner, hValP, if_false]
+        rfl
+      show findRedex (.meetOp (plug E r) t2) =
+        (findRedex r).map fun (E', r') => (ECtx.comp (.meetL E t2) E', r')
+      rw [hOuter, hInner, ih hOkE, Option.map_map]
+      rfl
+  | meetR v E ih =>
+      have hOkE : E.ok = true := by
+        have h := hOk
+        simp only [ECtx.ok, Bool.and_eq_true_iff] at h
+        exact h.2
+      have hv : isValue v = true := by
+        have h := hOk
+        simp only [ECtx.ok, Bool.and_eq_true_iff] at h
+        exact h.1
+      have hNotRed : isRedex (.meetOp v (plug E r)) = false := by
+        by_cases h : isRedex (.meetOp v (plug E r)) = true
+        · exact absurd (isRedex_meetR h) (by simp [isValue_plug_of_not_value hVal])
+        · exact Bool.eq_false_iff.mpr h
+      have hOuter : findRedex (.meetOp v (plug E r)) = findRedexInner (.meetOp v (plug E r)) := by
+        simp only [findRedex, hNotRed, if_false]
+      have hInner : findRedexInner (.meetOp v (plug E r)) =
+          (findRedex (plug E r)).map fun (E', r') => (.meetR v E', r') := by
+        simp only [findRedexInner, hv, if_true]
+        rfl
+      show findRedex (.meetOp v (plug E r)) =
+        (findRedex r).map fun (E', r') => (ECtx.comp (.meetR v E) E', r')
+      rw [hOuter, hInner, ih hOkE, Option.map_map]
+      rfl
+
+/-- Forward direction for `ECtxClean` over context composition. -/
+theorem ECtxClean_comp {E1 E2 : ECtx} (h1 : ECtxClean E1 = true) (h2 : ECtxClean E2 = true) :
+    ECtxClean (ECtx.comp E1 E2) = true := by
+  induction E1 with
+  | hole => simpa [ECtx.comp] using h2
+  | appL E t2 ih =>
+      simp only [ECtx.comp, ECtxClean, Bool.and_eq_true_iff] at h1 ⊢
+      exact ⟨ih h1.1, h1.2⟩
+  | appR v E ih =>
+      simp only [ECtx.comp, ECtxClean, Bool.and_eq_true_iff] at h1 ⊢
+      exact ⟨h1.1, ih h1.2⟩
+  | ifC E t2 t3 ih =>
+      simp only [ECtx.comp, ECtxClean, Bool.and_eq_true_iff] at h1 ⊢
+      exact ⟨⟨ih h1.1.1, h1.1.2⟩, h1.2⟩
+  | bindL E t2 ih =>
+      simp only [ECtx.comp, ECtxClean, Bool.and_eq_true_iff] at h1 ⊢
+      exact ⟨ih h1.1, h1.2⟩
+  | labelL E t2 ih =>
+      simp only [ECtx.comp, ECtxClean, Bool.and_eq_true_iff] at h1 ⊢
+      exact ⟨ih h1.1, h1.2⟩
+  | labelR v E ih =>
+      simp only [ECtx.comp, ECtxClean, Bool.and_eq_true_iff] at h1 ⊢
+      exact ⟨h1.1, ih h1.2⟩
+  | labelOfC E ih =>
+      simp only [ECtx.comp, ECtxClean] at h1 ⊢
+      exact ih h1
+  | unlabelC E ih =>
+      simp only [ECtx.comp, ECtxClean] at h1 ⊢
+      exact ih h1
+  | lowerClearanceC E ih =>
+      simp only [ECtx.comp, ECtxClean] at h1 ⊢
+      exact ih h1
+  | toLabeledL E t2 ih =>
+      simp only [ECtx.comp, ECtxClean, Bool.and_eq_true_iff] at h1 ⊢
+      exact ⟨ih h1.1, h1.2⟩
+  | compC l1 l3 l2 E ih =>
+      simp only [ECtx.comp, ECtxClean] at h1 ⊢
+      exact ih h1
+  | storeL E t2 ih =>
+      simp only [ECtx.comp, ECtxClean, Bool.and_eq_true_iff] at h1 ⊢
+      exact ⟨ih h1.1, h1.2⟩
+  | storeR v E ih =>
+      simp only [ECtx.comp, ECtxClean, Bool.and_eq_true_iff] at h1 ⊢
+      exact ⟨h1.1, ih h1.2⟩
+  | fetchL E t2 ih =>
+      simp only [ECtx.comp, ECtxClean, Bool.and_eq_true_iff] at h1 ⊢
+      exact ⟨ih h1.1, h1.2⟩
+  | fetchR v E ih =>
+      simp only [ECtx.comp, ECtxClean, Bool.and_eq_true_iff] at h1 ⊢
+      exact ⟨h1.1, ih h1.2⟩
+  | joinL E t2 ih =>
+      simp only [ECtx.comp, ECtxClean, Bool.and_eq_true_iff] at h1 ⊢
+      exact ⟨ih h1.1, h1.2⟩
+  | joinR v E ih =>
+      simp only [ECtx.comp, ECtxClean, Bool.and_eq_true_iff] at h1 ⊢
+      exact ⟨h1.1, ih h1.2⟩
+  | meetL E t2 ih =>
+      simp only [ECtx.comp, ECtxClean, Bool.and_eq_true_iff] at h1 ⊢
+      exact ⟨ih h1.1, h1.2⟩
+  | meetR v E ih =>
+      simp only [ECtx.comp, ECtxClean, Bool.and_eq_true_iff] at h1 ⊢
+      exact ⟨h1.1, ih h1.2⟩
+
+/-- Plugging a `label` step result (compartment-free) into a clean
+    ok context stays path-clean: the redex is the `label` itself
+    or inside its (compartment-free) value. -/
+theorem pathClean_plug_label {E : ECtx} {l2 : Label} {v : Term}
+    (hClean : ECtxClean E = true) (hOk : E.ok = true) (hCv : compTriples v = []) :
+    PathClean (plug E (.label (.labLit l2) v)) := by
+  intro E2 r2 hFind2
+  have hVal : isValue (.label (.labLit l2) v) = false := by simp [isValue]
+  have hC : compTriples (.label (.labLit l2) v) = [] := by simp [compTriples, hCv]
+  rw [findRedex_plug_nonvalue hVal hOk] at hFind2
+  cases hFR : findRedex (.label (.labLit l2) v) with
+  | none =>
+      simp [hFR] at hFind2
+  | some p =>
+      obtain ⟨E', r'⟩ := p
+      simp only [hFR, Option.map_some', Option.some.injEq, Prod.mk.injEq] at hFind2
+      obtain ⟨hE2, hr2⟩ := hFind2
+      subst hE2
+      subst hr2
+      have hNoComp := findRedex_noComp hC hFR
+      exact ⟨ECtxClean_comp hClean hNoComp.1, Or.inl hNoComp.2⟩
+
+/-- Plugging a fresh compartment (compartment-free body) into a
+    clean ok context stays path-clean: the redex is the compartment
+    itself (if the body is done) or inside its body. -/
+theorem pathClean_plug_comp {E : ECtx} {l1 l3 l2 : Label} {t : Term}
+    (hClean : ECtxClean E = true) (hOk : E.ok = true) (hCt : compTriples t = []) :
+    PathClean (plug E (.comp l1 l3 l2 t)) := by
+  intro E2 r2 hFind2
+  by_cases hDone : ∃ v, t = .done v
+  · obtain ⟨v, rfl⟩ := hDone
+    have hRed : isRedex (.comp l1 l3 l2 (.done v)) = true := isRedex_comp_done
+    rw [findRedex_plug_redex hRed hOk] at hFind2
+    simp only [Option.some.injEq, Prod.mk.injEq] at hFind2
+    obtain ⟨hE2, hr2⟩ := hFind2
+    subst hE2
+    subst hr2
+    refine ⟨hClean, Or.inr ⟨l1, l3, l2, v, rfl, ?_⟩⟩
+    exact hCt
+  · have hVal : isValue (.comp l1 l3 l2 t) = false := by simp [isValue]
+    rw [findRedex_plug_nonvalue hVal hOk] at hFind2
+    have hRedF : isRedex (.comp l1 l3 l2 t) = false :=
+      isRedex_comp_not_done (fun v hv => hDone ⟨v, hv⟩)
+    have hDesc : findRedex (.comp l1 l3 l2 t) =
+        (findRedex t).map fun (E', r') => (.compC l1 l3 l2 E', r') := by
+      simp only [findRedex, hRedF, if_false, findRedexInner]
+    cases hFR : findRedex t with
+    | none =>
+        rw [hDesc, hFR] at hFind2
+        simp at hFind2
+    | some p =>
+        obtain ⟨E'', r''⟩ := p
+        rw [hDesc, hFR] at hFind2
+        simp only [Option.map_some', Option.some.injEq, Prod.mk.injEq] at hFind2
+        obtain ⟨hE2, hr2⟩ := hFind2
+        subst hE2
+        subst hr2
+        have hNoComp := findRedex_noComp hCt hFR
+        refine ⟨ECtxClean_comp hClean ?_, Or.inl hNoComp.2⟩
+        simp only [ECtxClean]
+        exact hNoComp.1
+
+/-- One `FRStep` preserves `PathClean`: `descent_lowPath` covers
+    every case except a low reset (handled by
+    `pathClean_plug_label`) and a fresh low compartment from
+    `toLabeled` (handled by `pathClean_plug_comp`). -/
+theorem frStep_preserves_pathClean {ell : Label} {c c' : LIOCfg} {α : Event}
+    (h : FRStep ell c α c') (hP : PathClean c.term) : PathClean c'.term := by
+  obtain ⟨E, r, r', hFind, hStep, hTerm⟩ := h
+  obtain ⟨hCleanE, hCr⟩ := hP E r hFind
+  have hOkE : E.ok = true := findRedex_ok hFind
+  have hPlug : plug E r = c.term := findRedex_plug hFind
+  have hFind' : findRedex (plug E r) = some (E, r) := by
+    rw [hPlug]; exact hFind
+  have hP' : PathClean (plug E r) := by
+    rw [hPlug]; exact hP
+  rw [hTerm]
+  rcases hCr with hCr | ⟨l1, l3, l2, v, hReq, hCv⟩
+  · rcases compTriples_directStep_nil hStep hCr with hNil' | ⟨lT, tB, hr'eq, ht⟩
+    · have hr' : (∃ l1 l3 l2 v, r = .comp l1 l3 l2 (.done v) ∧ r' = .label (.labLit l2) v ∧
+              compTriples v = [] ∧ labelLe l1 ell) ∨
+           ((compTriples r' = [] ∧ (compTriples r).filter (fun x => labelLeDec x.1 ell) = []) ∨
+            (∃ l1 l3 l2 t, r' = .comp l1 l3 l2 t ∧ compTriples t = [] ∧ ¬ labelLe l1 ell ∧
+               compTriples r = [])) := by
+        right; left
+        exact ⟨hNil', by simp [hCr]⟩
+      rcases descent_lowPath hFind' hCleanE hP' hr' with hLeft | hMid | hStuck
+      · exact hLeft.2
+      · obtain ⟨l1', l3', l2', v', hReq2, _, _, _⟩ := hMid
+        simp [compTriples, hReq2] at hCr
+      · intro E2 r2 hFind2
+        rw [hStuck] at hFind2
+        simp at hFind2
+    · subst hr'eq
+      by_cases hLow : labelLe c.lcur ell
+      · exact pathClean_plug_comp hCleanE hOkE ht
+      · have hr' : (∃ l1 l3 l2 v, r = .comp l1 l3 l2 (.done v) ∧
+                Term.comp c.lcur c.lclr lT tB = .label (.labLit l2) v ∧ compTriples v = [] ∧
+                labelLe l1 ell) ∨
+             ((compTriples (Term.comp c.lcur c.lclr lT tB) = [] ∧
+               (compTriples r).filter (fun x => labelLeDec x.1 ell) = []) ∨
+              (∃ l1 l3 l2 t, Term.comp c.lcur c.lclr lT tB = .comp l1 l3 l2 t ∧ compTriples t = [] ∧
+               ¬ labelLe l1 ell ∧ compTriples r = [])) := by
+          right; right
+          exact ⟨c.lcur, c.lclr, lT, tB, rfl, ht, hLow, hCr⟩
+        rcases descent_lowPath hFind' hCleanE hP' hr' with hLeft | hMid | hStuck
+        · exact hLeft.2
+        · obtain ⟨l1', l3', l2', v', hReq2, _, _, _⟩ := hMid
+          simp [compTriples, hReq2] at hCr
+        · intro E2 r2 hFind2
+          rw [hStuck] at hFind2
+          simp at hFind2
+  · subst hReq
+    have hReset := directStep_reset_eq hStep
+    simp only [LIOCfg.mk.injEq] at hReset
+    obtain ⟨_, _, hr'eq⟩ := hReset
+    rw [hr'eq]
+    exact pathClean_plug_label hCleanE hOkE hCv
+
+/-- `findRedex` of a `label` whose value is not yet a `.val`:
+    the redex is inside the value, under a `labelR` frame. -/
+theorem findRedex_label_not_val {l2 : Label} {v : Term}
+    (h : ∀ w : Val, v ≠ .val w) :
+    findRedex (.label (.labLit l2) v) =
+      (findRedex v).map fun (E', r') => (.labelR (.labLit l2) E', r') := by
+  have hRedF : isRedex (.label (.labLit l2) v) = false := by
+    cases v with
+    | val w => exact absurd rfl (h w)
+    | _ => rfl
+  simp only [findRedex, hRedF, if_false, findRedexInner, isValue, if_true]
+
+
+
+/-- Shape inversions for `termLowEquivC`, in existential form so
+    callers can name the components (plain `cases` leaves them
+    inaccessible). -/
+theorem termLowEquivC_unlabel_shape {ell : Label} {t : Term} {r1 : Term}
+    (h : termLowEquivC ell (.unlabel t) r1) :
+    ∃ t1, r1 = .unlabel t1 ∧ termLowEquivC ell t t1 := by
+  cases h with
+  | unlabel h => exact ⟨_, rfl, h⟩
+
+theorem termLowEquivC_comp_shape {ell : Label} {l1 l3 l2 : Label} {t : Term} {r1 : Term}
+    (h : termLowEquivC ell (.comp l1 l3 l2 t) r1) :
+    ∃ t1, r1 = .comp l1 l3 l2 t1 ∧ termLowEquivC ell t t1 := by
+  cases h with
+  | comp h => exact ⟨_, rfl, h⟩
+
+theorem termLowEquivC_done_shape {ell : Label} {t : Term} {r1 : Term}
+    (h : termLowEquivC ell (.done t) r1) :
+    ∃ t1, r1 = .done t1 ∧ termLowEquivC ell t t1 := by
+  cases h with
+  | done h => exact ⟨_, rfl, h⟩
+
+theorem termLowEquivC_val_shape {ell : Label} {v : Val} {r1 : Term}
+    (h : termLowEquivC ell (.val v) r1) :
+    ∃ v1, r1 = .val v1 ∧ valLowEquivC ell v v1 := by
+  cases h with
+  | val h => exact ⟨_, rfl, h⟩
+
+theorem termLowEquivC_val_shape' {ell : Label} {v : Val} {r0 : Term}
+    (h : termLowEquivC ell r0 (.val v)) :
+    ∃ v0, r0 = .val v0 ∧ valLowEquivC ell v0 v := by
+  cases h with
+  | val h => exact ⟨_, rfl, h⟩
+
+theorem valLowEquivC_labeled_shape {ell : Label} {v : Val} {l : Label} {v1 : Val}
+    (h : valLowEquivC ell (.labeled v l) v1) :
+    ∃ v1', v1 = .labeled v1' l ∧ (confLe l.C ell.C → valLowEquivC ell v v1') ∧
+      valType v = valType v1' := by
+  cases h with
+  | labeled hLow hType => exact ⟨_, rfl, hLow, hType⟩
+
+/-- Outcome of an `unlabel` direct step, in equation form. -/
+theorem directStep_unlabel_outcome {ell : Label} {lcur lclr : Label} {v : Val} {l : Label}
+    {α : Event} {lcur' lclr' : Label} {r' : Term}
+    (h : DirectStep ell ⟨lcur, lclr, .unlabel (.val (.labeled v l))⟩ α ⟨lcur', lclr', r'⟩) :
+    lcur' = labelJoin lcur l ∧ lclr' = lclr ∧ r' = .ret (.val v) ∧ α = .skip ∧
+      labelLe (labelJoin lcur l) lclr := by
+  cases h with
+  | unlabel h => exact ⟨rfl, rfl, rfl, rfl, h⟩
+
+/-- Outcome of a `reset` direct step, in equation form. -/
+theorem directStep_reset_outcome {ell : Label} {lcur lclr : Label} {l1 l3 l2 : Label}
+    {v : Term} {α : Event} {lcur' lclr' : Label} {r' : Term}
+    (h : DirectStep ell ⟨lcur, lclr, .comp l1 l3 l2 (.done v)⟩ α ⟨lcur', lclr', r'⟩) :
+    lcur' = l1 ∧ lclr' = l3 ∧ r' = .label (.labLit l2) v ∧ α = .skip ∧
+      labelLe lcur l2 := by
+  cases h with
+  | reset h => exact ⟨rfl, rfl, rfl, rfl, h⟩
+
+/-- Extract the context agreement from `RedexAgree` when both sides
+    are known to be `some`. -/
+theorem redexAgree_some {ell : Label} {t t' : Term} {E E' : ECtx} {r r' : Term}
+    (h : termLowEquivC ell t t')
+    (hF : findRedex t = some (E, r)) (hF' : findRedex t' = some (E', r')) :
+    ctxLowEquivC ell E E' ∧ termLowEquivC ell r r' := by
+  have hAgree := findRedex_agree h
+  rw [hF, hF'] at hAgree
+  cases hAgree with
+  | some hE hr => exact ⟨hE, hr⟩
+
+/-- Excursion-start data: one `FRStep` from aligned low configs
+    that raises `lcur` (an `unlabel` or a `reset`) produces
+    excursion starts whose redex contexts agree, whose low paths
+    agree, and which are path-clean. The two first steps have the
+    same shape (the pre-step redexes are term-low-equivalent), and
+    a reset's done-body is a `.val` in both runs or in neither. -/
+theorem excursion_start_data {ell : Label}
+    {c0 c1 : LIOCfg} {E0 E1 : ECtx} {r0 r1 : Term}
+    (hFind0 : findRedex c0.term = some (E0, r0))
+    (hFind1 : findRedex c1.term = some (E1, r1))
+    (hCtx : ctxLowEquivC ell E0 E1)
+    (hRedex : termLowEquivC ell r0 r1)
+    (hPath0 : PathClean c0.term) (hPath1 : PathClean c1.term)
+    (hLow0 : labelLe c0.lcur ell)
+    {c0s c1s : LIOCfg} {α0 α1 : Event}
+    (hStep0 : FRStep ell c0 α0 c0s) (hStep1 : FRStep ell c1 α1 c1s)
+    (hHigh0 : ¬ labelLe c0s.lcur ell) (hHigh1 : ¬ labelLe c1s.lcur ell)
+    (hStuck0 : findRedex c0s.term ≠ none) (hStuck1 : findRedex c1s.term ≠ none) :
+    ∃ E0s E1s r0s r1s,
+      findRedex c0s.term = some (E0s, r0s) ∧
+      findRedex c1s.term = some (E1s, r1s) ∧
+      ctxLowEquivC ell E0s E1s ∧
+      lowPathTriples ell c0s.term = lowPathTriples ell c1s.term ∧
+      PathClean c0s.term ∧ PathClean c1s.term := by
+  obtain ⟨lcur0s, lclr0s, t0s⟩ := c0s
+  obtain ⟨lcur1s, lclr1s, t1s⟩ := c1s
+  obtain ⟨E0', r0', r0'', hFind0', hD0, hTerm0⟩ := hStep0
+  obtain ⟨E1', r1', r1'', hFind1', hD1, hTerm1⟩ := hStep1
+  simp only [hFind0, Option.some.injEq, Prod.mk.injEq] at hFind0'
+  obtain ⟨rfl, rfl⟩ := hFind0'
+  simp only [hFind1, Option.some.injEq, Prod.mk.injEq] at hFind1'
+  obtain ⟨rfl, rfl⟩ := hFind1'
+  have hPath0s : PathClean t0s :=
+    frStep_preserves_pathClean ⟨E0, r0, r0'', hFind0, hD0, hTerm0⟩ hPath0
+  have hPath1s : PathClean t1s :=
+    frStep_preserves_pathClean ⟨E1, r1, r1'', hFind1, hD1, hTerm1⟩ hPath1
+  have hOk0 : E0.ok = true := findRedex_ok hFind0
+  have hOk1 : E1.ok = true := findRedex_ok hFind1
+  cases hD0 with
+  | beta hv => exact absurd hLow0 hHigh0
+  | fix => exact absurd hLow0 hHigh0
+  | ifTrue => exact absurd hLow0 hHigh0
+  | ifFalse => exact absurd hLow0 hHigh0
+  | retStep hv => exact absurd hLow0 hHigh0
+  | bind => exact absurd hLow0 hHigh0
+  | label h1 h2 => exact absurd hLow0 hHigh0
+  | labelOf => exact absurd hLow0 hHigh0
+  | getLabel => exact absurd hLow0 hHigh0
+  | getClearance => exact absurd hLow0 hHigh0
+  | lowerClearance h1 h2 => exact absurd hLow0 hHigh0
+  | labelJoinOp => exact absurd hLow0 hHigh0
+  | labelMeetOp => exact absurd hLow0 hHigh0
+  | toLabeled h1 h2 => exact absurd hLow0 hHigh0
+  | store h1 h2 => exact absurd hLow0 hHigh0
+  | fetchValid hA h => exact absurd hLow0 hHigh0
+  | fetchInvalidNothing hA => exact absurd hLow0 hHigh0
+  | fetchInvalidLabel hA h => exact absurd hLow0 hHigh0
+  | unlabel h =>
+    rename_i v l
+    obtain ⟨t1, hr1, hV⟩ := termLowEquivC_unlabel_shape hRedex
+    obtain ⟨v1, hr1v, hVal⟩ := termLowEquivC_val_shape hV
+    obtain ⟨v1', hr1l, _, _⟩ := valLowEquivC_labeled_shape hVal
+    subst hr1; subst hr1v; subst hr1l
+    obtain ⟨hL1, hC1, hR1, _, _⟩ := directStep_unlabel_outcome hD1
+    subst hL1; subst hC1; subst hR1
+    have hR0 : isRedex (.ret (.val v)) = true := by simp [isRedex, isValue]
+    have hR1 : isRedex (.ret (.val v1')) = true := by simp [isRedex, isValue]
+    have hFind0s : findRedex t0s = some (E0, .ret (.val v)) := by
+      have hT : t0s = plug E0 (.ret (.val v)) := hTerm0
+      rw [hT]; exact findRedex_plug_redex hR0 hOk0
+    have hFind1s : findRedex t1s = some (E1, .ret (.val v1')) := by
+      have hT : t1s = plug E1 (.ret (.val v1')) := hTerm1
+      rw [hT]; exact findRedex_plug_redex hR1 hOk1
+    have hLP : lowPathTriples ell t0s = lowPathTriples ell t1s := by
+      rw [lowPathTriples_eq_of_findRedex hFind0s, lowPathTriples_eq_of_findRedex hFind1s]
+      simp only [compTriples, List.filter_nil, List.append_nil]
+      exact compFrames_filter_low_ctxLowEquivC hCtx
+    exact ⟨E0, E1, .ret (.val v), .ret (.val v1'), hFind0s, hFind1s, hCtx, hLP, hPath0s, hPath1s⟩
+  | reset h =>
+    rename_i l2 v
+    obtain ⟨t1, hr1, hV⟩ := termLowEquivC_comp_shape hRedex
+    obtain ⟨v1, hr1d, hVv⟩ := termLowEquivC_done_shape hV
+    subst hr1; subst hr1d
+    obtain ⟨hL1, hC1, hR1, _, _⟩ := directStep_reset_outcome hD1
+    subst hL1; subst hC1; subst hR1
+    obtain ⟨_, hCr0⟩ := hPath0 E0 _ hFind0
+    obtain ⟨_, hCr1⟩ := hPath1 E1 _ hFind1
+    have hCv0 : compTriples v = [] := by
+      rcases hCr0 with h | ⟨l1', l3', l2', v', hEq, hCv⟩
+      · simp [compTriples] at h
+      · injection hEq with _ _ _ hDone
+        injection hDone with hv
+        subst hv; exact hCv
+    have hCv1 : compTriples v1 = [] := by
+      rcases hCr1 with h | ⟨l1', l3', l2', v', hEq, hCv⟩
+      · simp [compTriples] at h
+      · injection hEq with _ _ _ hDone
+        injection hDone with hv
+        subst hv; exact hCv
+    by_cases hVal0 : ∃ w, v = .val w
+    · obtain ⟨w0, rfl⟩ := hVal0
+      obtain ⟨w1, hr1w, _⟩ := termLowEquivC_val_shape hVv
+      subst hr1w
+      have hR0 : isRedex (.label (.labLit l2) (.val w0)) = true := by simp [isRedex, isValue]
+      have hR1 : isRedex (.label (.labLit l2) (.val w1)) = true := by simp [isRedex, isValue]
+      have hFind0s : findRedex t0s = some (E0, .label (.labLit l2) (.val w0)) := by
+        have hT : t0s = plug E0 (.label (.labLit l2) (.val w0)) := hTerm0
+        rw [hT]; exact findRedex_plug_redex hR0 hOk0
+      have hFind1s : findRedex t1s = some (E1, .label (.labLit l2) (.val w1)) := by
+        have hT : t1s = plug E1 (.label (.labLit l2) (.val w1)) := hTerm1
+        rw [hT]; exact findRedex_plug_redex hR1 hOk1
+      have hLP : lowPathTriples ell t0s = lowPathTriples ell t1s := by
+        rw [lowPathTriples_eq_of_findRedex hFind0s, lowPathTriples_eq_of_findRedex hFind1s]
+        simp only [compTriples, List.filter_nil, List.append_nil, List.nil_append]
+        exact compFrames_filter_low_ctxLowEquivC hCtx
+      exact ⟨E0, E1, .label (.labLit l2) (.val w0), .label (.labLit l2) (.val w1),
+        hFind0s, hFind1s, hCtx, hLP, hPath0s, hPath1s⟩
+    · have hVal0' : ∀ w : Val, v ≠ .val w := fun w hw => hVal0 ⟨w, hw⟩
+      have hVal1 : ∀ w : Val, v1 ≠ .val w := by
+        intro w hw
+        subst hw
+        obtain ⟨w0, hw0, _⟩ := termLowEquivC_val_shape' hVv
+        exact hVal0 ⟨w0, hw0⟩
+      have hVal1' : ∀ w : Val, v1 ≠ .val w := fun w hw => hVal1 w hw
+      have hNV0 : isValue (.label (.labLit l2) v) = false := by simp [isValue]
+      have hNV1 : isValue (.label (.labLit l2) v1) = false := by simp [isValue]
+      have hFv0 : findRedex v ≠ none := by
+        intro hN
+        apply hStuck0
+        have hT : t0s = plug E0 (.label (.labLit l2) v) := hTerm0
+        rw [hT, findRedex_plug_nonvalue hNV0 hOk0,
+          findRedex_label_not_val hVal0', hN]
+        simp
+      have hFv1 : findRedex v1 ≠ none := by
+        intro hN
+        apply hStuck1
+        have hT : t1s = plug E1 (.label (.labLit l2) v1) := hTerm1
+        rw [hT, findRedex_plug_nonvalue hNV1 hOk1,
+          findRedex_label_not_val hVal1', hN]
+        simp
+      obtain ⟨p0, hF0⟩ := Option.ne_none_iff_exists.mp hFv0
+      obtain ⟨E_in0, r0s⟩ := p0
+      obtain ⟨p1, hF1⟩ := Option.ne_none_iff_exists.mp hFv1
+      obtain ⟨E_in1, r1s⟩ := p1
+      -- `ne_none_iff_exists` yields the equation reversed; flip it.
+      have hF0 : findRedex v = some (E_in0, r0s) := hF0.symm
+      have hF1 : findRedex v1 = some (E_in1, r1s) := hF1.symm
+      obtain ⟨hCtxIn, _⟩ := redexAgree_some hVv hF0 hF1
+      have hFind0s : findRedex t0s =
+          some (ECtx.comp E0 (.labelR (.labLit l2) E_in0), r0s) := by
+        have hT : t0s = plug E0 (.label (.labLit l2) v) := hTerm0
+        rw [hT, findRedex_plug_nonvalue hNV0 hOk0,
+          findRedex_label_not_val hVal0', hF0]
+        simp [Option.map_map]
+      have hFind1s : findRedex t1s =
+          some (ECtx.comp E1 (.labelR (.labLit l2) E_in1), r1s) := by
+        have hT : t1s = plug E1 (.label (.labLit l2) v1) := hTerm1
+        rw [hT, findRedex_plug_nonvalue hNV1 hOk1,
+          findRedex_label_not_val hVal1', hF1]
+        simp [Option.map_map]
+      have hCtxS : ctxLowEquivC ell (ECtx.comp E0 (.labelR (.labLit l2) E_in0))
+          (ECtx.comp E1 (.labelR (.labLit l2) E_in1)) :=
+        ctxLowEquivC_comp hCtx (ctxLowEquivC.labelR termLowEquivC.labLit hCtxIn)
+      have hLP : lowPathTriples ell t0s = lowPathTriples ell t1s := by
+        rw [lowPathTriples_eq_of_findRedex hFind0s, lowPathTriples_eq_of_findRedex hFind1s]
+        have hCr0s : compTriples r0s = [] := (findRedex_noComp hCv0 hF0).2
+        have hCr1s : compTriples r1s = [] := (findRedex_noComp hCv1 hF1).2
+        simp only [compFrames_comp, compFrames, List.filter_append, hCr0s, hCr1s,
+          List.filter_nil, List.append_nil]
+        rw [compFrames_filter_low_ctxLowEquivC hCtx, compFrames_filter_low_ctxLowEquivC hCtxIn]
+      exact ⟨ECtx.comp E0 (.labelR (.labLit l2) E_in0),
+        ECtx.comp E1 (.labelR (.labLit l2) E_in1), r0s, r1s,
+        hFind0s, hFind1s, hCtxS, hLP, hPath0s, hPath1s⟩
+
+/-- The both-high hypotheses: the typed-judgment content the
+    both-high clause needs at a reset — the done-bodies are `.val`s
+    with equal types, and the reset target label is high. Stated
+    universally over reset contexts (the form
+    `bothHigh_clause_final` produces); the typed judgment with
+    subject reduction is the candidate to discharge it for
+    reachable programs. -/
+def BothHighHyps (ell : Label) : Prop :=
+  ∀ {c1 c2 : LIOCfg} {E1 E2 : ECtx} {l1 l3 l2 : Label} {v1 v2 : Term},
+    findRedex c1.term = some (E1, .comp l1 l3 l2 (.done v1)) →
+    findRedex c2.term = some (E2, .comp l1 l3 l2 (.done v2)) →
+    ctxLowEquivC ell E1 E2 →
+    (∃ w1, v1 = .val w1) ∧ (∃ w2, v2 = .val w2) ∧
+    (∀ w1 w2, v1 = .val w1 → v2 = .val w2 → valType w1 = valType w2) ∧
+    ¬ confLe l2.C ell.C
+
+/-- Excursions return: from a low configuration, one low step
+    always lands low again. This is the paper's assumption that
+    programs always take `j` low steps (the `runUntilLow` fuel
+    never runs out mid-excursion). -/
+def ExcursionsReturn {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature) (ell : Label)
+    (S : Dist (List (RealInt Msg)) → Dist (List (RealInt Msg))) : Prop :=
+  ∀ (rc : RealCfg Msg PubKey PrivKey),
+    labelLeDec rc.cfg.lcur ell = true →
+    ∀ rc' ∈ (lowStepFn cs codec ell S 1024 rc).map Prod.fst,
+      labelLeDec rc'.cfg.lcur ell = true
+
+/-- The boundary invariant between low steps: either aligned
+    (low, `AlignedRealCfg`, path-clean) or post-reset (both
+    configurations are `⟨l1, l3, plug E (.label (.labLit l2)
+    (.val w))⟩` with agreeing contexts, type-tag, high `l2`, and
+    agreeing put histories / versions / keystore). -/
+inductive BoundaryAlign {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature) (P : Keystore PubKey PrivKey)
+    (ell : Label) (rc0 rc1 : RealCfg Msg PubKey PrivKey) : Prop
+  | aligned (hA : AlignedRealCfg cs codec P ell rc0 rc1)
+      (hLow : labelLeDec rc0.cfg.lcur ell = true)
+      (hP0 : PathClean rc0.cfg.term) (hP1 : PathClean rc1.cfg.term) :
+      BoundaryAlign cs codec P ell rc0 rc1
+  | postReset {l1 l3 l2 : Label} {E0 E1 : ECtx} {w0 w1 : Val}
+      (hT0 : rc0.cfg = ⟨l1, l3, plug E0 (.label (.labLit l2) (.val w0))⟩)
+      (hT1 : rc1.cfg = ⟨l1, l3, plug E1 (.label (.labLit l2) (.val w1))⟩)
+      (hOk0 : E0.ok = true) (hOk1 : E1.ok = true)
+      (hCtx : ctxLowEquivC ell E0 E1)
+      (hType : valType w0 = valType w1)
+      (h2high : ¬ confLe l2.C ell.C)
+      (hLow1 : labelLeDec l1 ell = true)
+      (hPut : ∀ R0 ∈ rc0.inters.map Prod.fst, ∀ R1 ∈ rc1.inters.map Prod.fst,
+        PutHistAgree cs codec P ell R0 R1)
+      (hVer : rc0.versions = rc1.versions)
+      (hKs0 : rc0.keystore = P) (hKs1 : rc1.keystore = P)
+      (hP0 : PathClean rc0.cfg.term) (hP1 : PathClean rc1.cfg.term) :
+      BoundaryAlign cs codec P ell rc0 rc1
+
+/-- A `label` step on a post-reset configuration, when the
+    compartment ordering holds. -/
+theorem realStepFn_label {Msg Signature PubKey PrivKey : Type}
+    {cs : Cryptosystem Msg Msg Signature PubKey PrivKey}
+    {codec : Codec Msg Signature} {ell : Label}
+    {rc : RealCfg Msg PubKey PrivKey} {l1 l3 l2 : Label} {E : ECtx} {w : Val}
+    (hCfg : rc.cfg = ⟨l1, l3, plug E (.label (.labLit l2) (.val w))⟩)
+    (hOk : E.ok = true)
+    (hOrd : labelLeDec l1 l2 = true ∧ labelLeDec l2 l3 = true) :
+    realStepFn cs codec ell rc =
+      Dist.pure { rc with cfg := ⟨l1, l3, plug E (.ret (.val (.labeled w l2)))⟩ } := by
+  have hFind : findRedex rc.cfg.term = some (E, .label (.labLit l2) (.val w)) := by
+    have hT : rc.cfg.term = plug E (.label (.labLit l2) (.val w)) := by rw [hCfg]
+    rw [hT]
+    exact findRedex_plug_redex (by simp [isRedex, isValue]) hOk
+  have hPure : pureStep ell rc.cfg (.label (.labLit l2) (.val w)) =
+      some (⟨l1, l3, .ret (.val (.labeled w l2))⟩, .skip) := by
+    have h1 : rc.cfg.lcur = l1 := by rw [hCfg]
+    have h2 : rc.cfg.lclr = l3 := by rw [hCfg]
+    simp only [pureStep, h1, h2, hOrd.1, hOrd.2, Bool.and_self, if_true]
+  simp only [realStepFn, hFind, hPure]
+
+/-- A real step preserves `PathClean`. -/
+theorem realStepFn_preserves_pathClean {Msg Signature PubKey PrivKey : Type}
+    {cs : Cryptosystem Msg Msg Signature PubKey PrivKey}
+    {codec : Codec Msg Signature} {ell : Label}
+    {rc rc' : RealCfg Msg PubKey PrivKey}
+    (hP : PathClean rc.cfg.term)
+    (hmem : rc' ∈ (realStepFn cs codec ell rc).map Prod.fst) :
+    PathClean rc'.cfg.term := by
+  obtain ⟨_, hStep, _⟩ := realStepFn_outcome cs codec ell rc hmem
+  rcases hStep with rfl | ⟨α, hFR⟩
+  · exact hP
+  · exact frStep_preserves_pathClean hFR hP
+
+/-- `PathClean` is preserved through a high excursion. -/
+theorem highFRExcursion_preserves_pathClean {ell : Label} {c c' : LIOCfg}
+    (h : HighFRExcursion ell c c') : PathClean c.term → PathClean c'.term := by
+  induction h with
+  | last _ _ hStep => exact fun hP => frStep_preserves_pathClean hStep hP
+  | cons _ hStep _ ih => exact fun hP => ih (frStep_preserves_pathClean hStep hP)
+
+/-- The outcome of an `FRStep` whose redex is a compartment is the
+    post-reset configuration. -/
+theorem frStep_reset_outcome {ell : Label} {c c' : LIOCfg} {α : Event}
+    {E : ECtx} {l1 l3 l2 : Label} {v : Term}
+    (hStep : FRStep ell c α c')
+    (hFind : findRedex c.term = some (E, .comp l1 l3 l2 (.done v))) :
+    c' = ⟨l1, l3, plug E (.label (.labLit l2) v)⟩ := by
+  obtain ⟨lcur', lclr', t'⟩ := c'
+  obtain ⟨E', r, r', hFind', hD, hTerm⟩ := hStep
+  simp only [hFind, Option.some.injEq, Prod.mk.injEq] at hFind'
+  obtain ⟨rfl, rfl⟩ := hFind'
+  obtain ⟨hL, hC, hR, _, _⟩ := directStep_reset_outcome hD
+  subst hL; subst hC; subst hR; subst hTerm
+  rfl
+
+/-- Applying the strategy to the interaction distributions of two
+    aligned configurations preserves alignment (the configuration,
+    versions, and keystore are untouched). -/
+theorem aligned_S {Msg Signature PubKey PrivKey : Type}
+    {cs : Cryptosystem Msg Msg Signature PubKey PrivKey}
+    {codec : Codec Msg Signature} {P : Keystore PubKey PrivKey} {ell : Label}
+    {S : Dist (List (RealInt Msg)) → Dist (List (RealInt Msg))}
+    (hPutS : StrategyPutPreserving cs codec P ell S)
+    {rc0 rc1 : RealCfg Msg PubKey PrivKey}
+    (hA : AlignedRealCfg cs codec P ell rc0 rc1) :
+    AlignedRealCfg cs codec P ell { rc0 with inters := S rc0.inters }
+      { rc1 with inters := S rc1.inters } := by
+  obtain ⟨hCfg, hPut, hVer, hKs0, hKs1⟩ := hA
+  refine ⟨hCfg, ?_, hVer, hKs0, hKs1⟩
+  exact hPutS rc0.inters rc1.inters hPut
+
+/-- A real step that raises `lcur` from low to high touches neither
+    the interactions nor the versions: only a pure step (`unlabel`
+    or `reset`) can raise `lcur`, and pure steps change only the
+    configuration. (Store/fetch steps keep `lcur`.) -/
+theorem realStepFn_high_unchanged {Msg Signature PubKey PrivKey : Type}
+    {cs : Cryptosystem Msg Msg Signature PubKey PrivKey}
+    {codec : Codec Msg Signature} {ell : Label}
+    {rc rc' : RealCfg Msg PubKey PrivKey}
+    (hLow : labelLe rc.cfg.lcur ell)
+    (hHigh : ¬ labelLe rc'.cfg.lcur ell)
+    (hmem : rc' ∈ (realStepFn cs codec ell rc).map Prod.fst) :
+    rc'.inters = rc.inters ∧ rc'.versions = rc.versions := by
+  cases hFind : findRedex rc.cfg.term with
+  | none =>
+    have hEq : realStepFn cs codec ell rc = Dist.pure rc := by
+      simp only [realStepFn, hFind]
+    rw [hEq, mem_dist_pure] at hmem
+    subst hmem
+    exact absurd hLow hHigh
+  | some ER =>
+    obtain ⟨E, r⟩ := ER
+    by_cases hStore : ∃ k v l1, r = .store (.val k) (.val (.labeled v l1))
+    · obtain ⟨k, v, l1, rfl⟩ := hStore
+      by_cases hc : (labelLeDec rc.cfg.lcur ell &&
+          labelLeDec rc.cfg.lcur l1) = true
+      · have hEq : realStepFn cs codec ell rc =
+            Dist.bind (serialize cs codec rc.keystore l1 v k (rc.versions k + 1))
+              fun c =>
+                Dist.pure
+                  { cfg := ⟨rc.cfg.lcur, rc.cfg.lclr,
+                      plug E (.ret (.val .unit))⟩,
+                    inters := distMap (fun R => R ++ [.putBits c l1 k]) rc.inters,
+                    versions := fun k' =>
+                      if k' = k then rc.versions k + 1 else rc.versions k',
+                    keystore := rc.keystore } := by
+          simp only [realStepFn, hFind, hc, if_true, if_false]
+        rw [hEq, mem_bind_map_fst] at hmem
+        obtain ⟨c, _hc, hmem⟩ := hmem
+        rw [mem_dist_pure] at hmem
+        subst hmem
+        exact absurd hLow hHigh
+      · have hEq : realStepFn cs codec ell rc = Dist.pure rc := by
+          simp only [realStepFn, hFind, hc, if_true, if_false]
+        rw [hEq, mem_dist_pure] at hmem
+        subst hmem
+        exact absurd hLow hHigh
+    · by_cases hFetch : ∃ k vd ld, r = .fetch (.val k) (.val (.labeled vd ld))
+      · obtain ⟨k, vd, ld, rfl⟩ := hFetch
+        by_cases hc : impDec ell.A ld.A = true
+        · have hEq : realStepFn cs codec ell rc =
+              Dist.bind rc.inters fun R =>
+                match realStoreOf R k with
+                | none =>
+                    Dist.pure { rc with cfg :=
+                      ⟨rc.cfg.lcur, rc.cfg.lclr, plug E (.ret (.val (.labeled vd ld)))⟩ }
+                | some (c, _l) =>
+                    match deserialize cs codec rc.keystore ld c k (rc.versions k) with
+                    | none =>
+                        Dist.pure { rc with cfg :=
+                          ⟨rc.cfg.lcur, rc.cfg.lclr, plug E (.ret (.val (.labeled vd ld)))⟩ }
+                    | some (v, l') =>
+                        if labelLeDec l' ld then
+                          Dist.pure { rc with cfg :=
+                            ⟨rc.cfg.lcur, rc.cfg.lclr, plug E (.ret (.val (.labeled v l')))⟩ }
+                        else
+                          Dist.pure { rc with cfg :=
+                            ⟨rc.cfg.lcur, rc.cfg.lclr, plug E (.ret (.val (.labeled vd ld)))⟩ } := by
+            simp only [realStepFn, hFind, hc, if_true, if_false]
+          rw [hEq, mem_bind_map_fst] at hmem
+          obtain ⟨R, _hR, hmem⟩ := hmem
+          -- The outcome's `lcur` is `rc.cfg.lcur` in every branch:
+          -- case on the store lookup and the deserialization.
+          cases hσ : realStoreOf R k with
+          | none =>
+            simp only [hσ, mem_dist_pure] at hmem
+            subst hmem
+            exact absurd hLow hHigh
+          | some p =>
+            obtain ⟨c, _l⟩ := p
+            cases hDes : deserialize cs codec rc.keystore ld c k (rc.versions k) with
+            | none =>
+              simp only [hσ, hDes, mem_dist_pure] at hmem
+              subst hmem
+              exact absurd hLow hHigh
+            | some pr =>
+              obtain ⟨v, l'⟩ := pr
+              by_cases hle : labelLeDec l' ld = true
+              · simp only [hσ, hDes, hle, if_true, mem_dist_pure] at hmem
+                subst hmem
+                exact absurd hLow hHigh
+              · simp only [hσ, hDes, hle, if_false, mem_dist_pure] at hmem
+                subst hmem
+                exact absurd hLow hHigh
+        · have hEq : realStepFn cs codec ell rc = Dist.pure rc := by
+            simp only [realStepFn, hFind, hc, if_true, if_false]
+          rw [hEq, mem_dist_pure] at hmem
+          subst hmem
+          exact absurd hLow hHigh
+      · -- Pure step: the outcome is `rc` or `{ rc with cfg := ... }`.
+        have hEq : realStepFn cs codec ell rc =
+            match pureStep ell rc.cfg r with
+            | some (c', .skip) =>
+                Dist.pure { rc with cfg := ⟨c'.lcur, c'.lclr, plug E c'.term⟩ }
+            | _ => Dist.pure rc := by
+          simp only [realStepFn, hFind]
+          split <;> simp_all <;> rfl
+        rw [hEq] at hmem
+        cases hPure : pureStep ell rc.cfg r with
+        | none =>
+          simp only [hPure] at hmem
+          rw [mem_dist_pure] at hmem
+          subst hmem
+          exact absurd hLow hHigh
+        | some pr =>
+          obtain ⟨c', ev⟩ := pr
+          cases ev with
+          | skip =>
+            simp only [hPure] at hmem
+            rw [mem_dist_pure] at hmem
+            subst hmem
+            exact ⟨rfl, rfl⟩
+          | _ =>
+            simp only [hPure] at hmem
+            rw [mem_dist_pure] at hmem
+            subst hmem
+            exact absurd hLow hHigh
+
+/-- A `label` step on a post-reset configuration, when the
+    compartment ordering fails: the step is stuck, so the real
+    step is the identity. -/
+theorem realStepFn_label_stuck {Msg Signature PubKey PrivKey : Type}
+    {cs : Cryptosystem Msg Msg Signature PubKey PrivKey}
+    {codec : Codec Msg Signature} {ell : Label}
+    {rc : RealCfg Msg PubKey PrivKey} {l1 l3 l2 : Label} {E : ECtx} {w : Val}
+    (hCfg : rc.cfg = ⟨l1, l3, plug E (.label (.labLit l2) (.val w))⟩)
+    (hOk : E.ok = true)
+    (hOrd : ¬ (labelLeDec l1 l2 = true ∧ labelLeDec l2 l3 = true)) :
+    realStepFn cs codec ell rc = Dist.pure rc := by
+  have hFind : findRedex rc.cfg.term = some (E, .label (.labLit l2) (.val w)) := by
+    have hT : rc.cfg.term = plug E (.label (.labLit l2) (.val w)) := by rw [hCfg]
+    rw [hT]
+    exact findRedex_plug_redex (by simp [isRedex, isValue]) hOk
+  have hCond : (labelLeDec l1 l2 && labelLeDec l2 l3) = false := by
+    by_cases h12 : labelLeDec l1 l2 = true
+    · by_cases h23 : labelLeDec l2 l3 = true
+      · exact absurd ⟨h12, h23⟩ hOrd
+      · simp [h12, h23]
+    · simp [h12]
+  have hPure : pureStep ell rc.cfg (.label (.labLit l2) (.val w)) = none := by
+    have h1 : rc.cfg.lcur = l1 := by rw [hCfg]
+    have h2 : rc.cfg.lclr = l3 := by rw [hCfg]
+    simp only [pureStep, h1, h2, hCond, if_false]
+  simp only [realStepFn, hFind, hPure]
+
+
+/-- `RedexAgree` as a disjunction: both redexes absent, or both
+    present with agreeing contexts and low-equivalent redexes. -/
+theorem redexAgree_cases {ell : Label} {t t' : Term}
+    (h : termLowEquivC ell t t') :
+    (findRedex t = none ∧ findRedex t' = none) ∨
+      ∃ E E' r r', findRedex t = some (E, r) ∧ findRedex t' = some (E', r') ∧
+        ctxLowEquivC ell E E' ∧ termLowEquivC ell r r' := by
+  have hAgree := findRedex_agree h
+  by_cases h0 : findRedex t = none
+  · left
+    refine ⟨h0, ?_⟩
+    rw [h0] at hAgree
+    by_cases h1 : findRedex t' = none
+    · exact h1
+    · obtain ⟨p1, h1'⟩ := Option.ne_none_iff_exists.mp h1
+      have h1'' : findRedex t' = some p1 := h1'.symm
+      rw [h1''] at hAgree
+      cases hAgree
+  · obtain ⟨p0, h0'⟩ := Option.ne_none_iff_exists.mp h0
+    obtain ⟨E, r⟩ := p0
+    have h0'' : findRedex t = some (E, r) := h0'.symm
+    right
+    rw [h0''] at hAgree
+    by_cases h1 : findRedex t' = none
+    · rw [h1] at hAgree
+      cases hAgree
+    · obtain ⟨p1, h1'⟩ := Option.ne_none_iff_exists.mp h1
+      obtain ⟨E', r'⟩ := p1
+      have h1'' : findRedex t' = some (E', r') := h1'.symm
+      rw [h1''] at hAgree
+      cases hAgree with
+      | some hE hr => exact ⟨E, E', r, r', h0'', h1'', hE, hr⟩
+
+/-- From an aligned low pair, the two redexes are both absent or
+    both present with agreeing contexts and low-equivalent redexes. -/
+theorem aligned_findRedex {Msg Signature PubKey PrivKey : Type}
+    {cs : Cryptosystem Msg Msg Signature PubKey PrivKey}
+    {codec : Codec Msg Signature} {P : Keystore PubKey PrivKey} {ell : Label}
+    {rc0 rc1 : RealCfg Msg PubKey PrivKey}
+    (hA : AlignedRealCfg cs codec P ell rc0 rc1)
+    (hLow : labelLe rc0.cfg.lcur ell) :
+    (findRedex rc0.cfg.term = none ∧ findRedex rc1.cfg.term = none) ∨
+      ∃ E0 E1 r0 r1, findRedex rc0.cfg.term = some (E0, r0) ∧
+        findRedex rc1.cfg.term = some (E1, r1) ∧
+        ctxLowEquivC ell E0 E1 ∧ termLowEquivC ell r0 r1 := by
+  obtain ⟨hCfg, _, _, _, _⟩ := hA
+  rcases cfgLowEquiv_cases hCfg with ⟨_, _, hT⟩ | ⟨h1, _, _, _⟩
+  · exact redexAgree_cases hT
+  · exact absurd hLow.1 h1
+
+
+/-- The first step of a high excursion is at a redex (not stuck). -/
+theorem highFRExcursion_findRedex_ne_none {ell : Label} {c c' : LIOCfg}
+    (h : HighFRExcursion ell c c') : findRedex c.term ≠ none := by
+  cases h with
+  | last _ _ hStep =>
+    obtain ⟨_, _, _, hF, _, _⟩ := hStep
+    rw [hF]
+    exact Option.some_ne_none _
+  | cons _ hStep _ =>
+    obtain ⟨_, _, _, hF, _, _⟩ := hStep
+    rw [hF]
+    exact Option.some_ne_none _
+
+/-- One low step from an aligned boundary preserves the boundary
+    invariant (aligned, or post-reset after a high excursion). -/
+theorem lowStep_aligned {Msg Signature PubKey PrivKey : Type}
+    {cs : Cryptosystem Msg Msg Signature PubKey PrivKey}
+    {codec : Codec Msg Signature} {P : Keystore PubKey PrivKey} {ell : Label}
+    {S : Dist (List (RealInt Msg)) → Dist (List (RealInt Msg))}
+    (hCorrect : CryptoCorrect cs)
+    (hKeys : ∀ (l : Label), ∀ cl ∈ l.C ++ l.I, ∃ pk sk, catKey P cl = some (pk, sk) ∧
+      KeyPair cs pk sk)
+    (hDesBind : DeserializeLabelBinding cs codec P)
+    (hStepKeys : StepKeysAgree ell)
+    (hPutS : StrategyPutPreserving cs codec P ell S)
+    (hBH : BothHighHyps ell)
+    (hRet : ExcursionsReturn cs codec ell S)
+    {rc0 rc1 : RealCfg Msg PubKey PrivKey}
+    (hA : AlignedRealCfg cs codec P ell rc0 rc1)
+    (hLow : labelLeDec rc0.cfg.lcur ell = true)
+    (hP0 : PathClean rc0.cfg.term) (hP1 : PathClean rc1.cfg.term)
+    {rc0' rc1' : RealCfg Msg PubKey PrivKey}
+    (hm0 : rc0' ∈ (lowStepFn cs codec ell S 1024 rc0).map Prod.fst)
+    (hm1 : rc1' ∈ (lowStepFn cs codec ell S 1024 rc1).map Prod.fst) :
+    BoundaryAlign cs codec P ell rc0' rc1' := by
+  have hAS : AlignedRealCfg cs codec P ell { rc0 with inters := S rc0.inters }
+      { rc1 with inters := S rc1.inters } := aligned_S hPutS hA
+  -- Destructure the low steps (keeping `hm0`, `hm1` for `hRet`).
+  have hm0d : ∃ a ∈ (realStepFn cs codec ell
+        { rc0 with inters := S rc0.inters }).map Prod.fst,
+      rc0' ∈ (runUntilLow cs codec ell 1024 a).map Prod.fst := by
+    simp only [lowStepFn, mem_bind_map_fst] at hm0
+    exact hm0
+  have hm1d : ∃ a ∈ (realStepFn cs codec ell
+        { rc1 with inters := S rc1.inters }).map Prod.fst,
+      rc1' ∈ (runUntilLow cs codec ell 1024 a).map Prod.fst := by
+    simp only [lowStepFn, mem_bind_map_fst] at hm1
+    exact hm1
+  obtain ⟨m0, hm0r, hm0u⟩ := hm0d
+  obtain ⟨m1, hm1r, hm1u⟩ := hm1d
+  have hLowS : labelLe rc0.cfg.lcur ell := (labelLeDec_iff _ _).mp hLow
+  have hLowS1 : labelLe rc1.cfg.lcur ell := by
+    rcases cfgLowEquiv_cases hA.1 with ⟨hLcur, _, _⟩ | ⟨h1, _, _, _⟩
+    · rw [← hLcur]; exact hLowS
+    · exact absurd hLowS.1 h1
+  have hAm : AlignedRealCfg cs codec P ell m0 m1 :=
+    realStep_align_low codec ell P hCorrect hKeys hDesBind hStepKeys hAS hLow hm0r hm1r
+  have hPm0 : PathClean m0.cfg.term := realStepFn_preserves_pathClean
+    (rc := { rc0 with inters := S rc0.inters }) hP0 hm0r
+  have hPm1 : PathClean m1.cfg.term := realStepFn_preserves_pathClean
+    (rc := { rc1 with inters := S rc1.inters }) hP1 hm1r
+  by_cases hLowM : labelLeDec m0.cfg.lcur ell = true
+  · -- The first real step stays low: `runUntilLow` is the identity.
+    have hLowM1 : labelLeDec m1.cfg.lcur ell = true := by
+      rcases cfgLowEquiv_cases hAm.1 with ⟨hLcur, _, _⟩ | ⟨h1, _, _, _⟩
+      · rw [← hLcur]; exact hLowM
+      · exact absurd ((labelLeDec_iff _ _).mp hLowM).1 h1
+    have hEq0 : rc0' = m0 :=
+      runUntilLow_low cs codec ell 1024 m0 ((labelLeDec_iff _ _).mp hLowM) hm0u
+    have hEq1 : rc1' = m1 :=
+      runUntilLow_low cs codec ell 1024 m1 ((labelLeDec_iff _ _).mp hLowM1) hm1u
+    subst hEq0; subst hEq1
+    exact .aligned hAm hLowM hPm0 hPm1
+  · -- The first real step raised `lcur`: run the excursion.
+    have hHighM0 : ¬ labelLe m0.cfg.lcur ell :=
+      fun h => hLowM ((labelLeDec_iff _ _).mpr h)
+    have hHighM1 : ¬ labelLe m1.cfg.lcur ell := by
+      rcases cfgLowEquiv_cases hAm.1 with ⟨hLcur, _, _⟩ | ⟨_, h2, _, _⟩
+      · rw [← hLcur]; exact hHighM0
+      · exact fun h => h2 h.1
+    have hLow0' : labelLeDec rc0'.cfg.lcur ell = true := hRet rc0 hLow rc0' hm0
+    have hLow1' : labelLeDec rc1'.cfg.lcur ell = true :=
+      hRet rc1 ((labelLeDec_iff _ _).mpr hLowS1) rc1' hm1
+    obtain ⟨hExc0, hInt0u, hVer0u, hKs0u⟩ :=
+      runUntilLow_high_excursion cs codec ell 1024 m0 hHighM0 hPm0 hm0u
+        ((labelLeDec_iff _ _).mp hLow0')
+    obtain ⟨hExc1, hInt1u, hVer1u, hKs1u⟩ :=
+      runUntilLow_high_excursion cs codec ell 1024 m1 hHighM1 hPm1 hm1u
+        ((labelLeDec_iff _ _).mp hLow1')
+    -- The first steps are `FRStep`s (they raised `lcur`).
+    obtain ⟨hKsF0, hStep0, _⟩ := realStepFn_outcome cs codec ell
+      { rc0 with inters := S rc0.inters } hm0r
+    obtain ⟨hKsF1, hStep1, _⟩ := realStepFn_outcome cs codec ell
+      { rc1 with inters := S rc1.inters } hm1r
+    obtain ⟨hInt0f, hVer0f⟩ := realStepFn_high_unchanged
+      (rc := { rc0 with inters := S rc0.inters }) hLowS hHighM0 hm0r
+    obtain ⟨hInt1f, hVer1f⟩ := realStepFn_high_unchanged
+      (rc := { rc1 with inters := S rc1.inters }) hLowS1 hHighM1 hm1r
+    rcases hStep0 with hEq0 | ⟨α0, hFR0⟩
+    · subst hEq0; exact absurd hLowS hHighM0
+    rcases hStep1 with hEq1 | ⟨α1, hFR1⟩
+    · subst hEq1; exact absurd hLowS1 hHighM1
+    -- Excursion-start data.
+    rcases aligned_findRedex hAS hLowS with hNone | ⟨E0, E1, r0, r1, hF0, hF1, hCtx, hRedex⟩
+    · obtain ⟨hN0, _⟩ := hNone
+      have hEq : realStepFn cs codec ell { rc0 with inters := S rc0.inters } =
+          Dist.pure { rc0 with inters := S rc0.inters } := by
+        simp only [realStepFn, hN0]
+      rw [hEq, mem_dist_pure] at hm0r
+      subst hm0r
+      exact absurd hLowS hHighM0
+    · have hStuck0 : findRedex m0.cfg.term ≠ none :=
+        highFRExcursion_findRedex_ne_none hExc0
+      have hStuck1 : findRedex m1.cfg.term ≠ none :=
+        highFRExcursion_findRedex_ne_none hExc1
+      obtain ⟨E0s, E1s, r0s, r1s, hFs0, hFs1, hCtxS, hLP, hPs0, hPs1⟩ :=
+        excursion_start_data hF0 hF1 hCtx hRedex hP0 hP1 hLowS hFR0 hFR1 hHighM0 hHighM1
+          hStuck0 hStuck1
+      obtain ⟨E1r, E2r, l1, l3, l2, v1, v2, hFRr0, hFRr1, hCtxR, hCfgR⟩ :=
+        bothHigh_clause_final hFs0 hFs1 hCtxS hExc0 hExc1 hLP hPs0 hPs1
+      obtain ⟨αr0, cMid0, hStepR0, hFindR0⟩ := hFRr0
+      obtain ⟨αr1, cMid1, hStepR1, hFindR1⟩ := hFRr1
+      obtain ⟨⟨w1, hw1⟩, ⟨w2, hw2⟩, hType, h2high⟩ :=
+        hBH hFindR0 hFindR1 hCtxR
+      subst hw1; subst hw2
+      -- The outcomes are the post-reset configurations.
+      have hOut0 : rc0'.cfg = ⟨l1, l3, plug E1r (.label (.labLit l2) (.val w1))⟩ :=
+        frStep_reset_outcome hStepR0 hFindR0
+      have hOut1 : rc1'.cfg = ⟨l1, l3, plug E2r (.label (.labLit l2) (.val w2))⟩ :=
+        frStep_reset_outcome hStepR1 hFindR1
+      have hLow1 : labelLeDec l1 ell = true := by
+        have hle0 : labelLe rc0'.cfg.lcur ell := (labelLeDec_iff _ _).mp hLow0'
+        have hcur : rc0'.cfg.lcur = l1 := by rw [hOut0]
+        rw [hcur] at hle0
+        exact (labelLeDec_iff _ _).mpr hle0
+      refine .postReset hOut0 hOut1 (findRedex_ok hFindR0) (findRedex_ok hFindR1)
+        hCtxR (hType w1 w2 rfl rfl) h2high hLow1 ?_ ?_ ?_ ?_ ?_ ?_
+      · intro R0 hR0 R1 hR1
+        have hPutS' : ∀ R0' ∈ (S rc0.inters).map Prod.fst,
+            ∀ R1' ∈ (S rc1.inters).map Prod.fst,
+            PutHistAgree cs codec P ell R0' R1' :=
+          hPutS rc0.inters rc1.inters hA.2.1
+        rw [hInt0u, hInt0f] at hR0
+        rw [hInt1u, hInt1f] at hR1
+        exact hPutS' R0 hR0 R1 hR1
+      · rw [hVer0u, hVer0f, hVer1u, hVer1f]; exact hA.2.2.1
+      · rw [hKs0u, hKsF0]; exact hAS.2.2.2.1
+      · rw [hKs1u, hKsF1]; exact hAS.2.2.2.2
+      · exact highFRExcursion_preserves_pathClean hExc0 hPs0
+      · exact highFRExcursion_preserves_pathClean hExc1 hPs1
+
+/-- One low step from a post-reset boundary preserves the boundary
+    invariant: the pending `label` step either fires (landing in
+    aligned form) or is stuck on the compartment ordering (staying
+    post-reset). -/
+theorem lowStep_postReset {Msg Signature PubKey PrivKey : Type}
+    {cs : Cryptosystem Msg Msg Signature PubKey PrivKey}
+    {codec : Codec Msg Signature} {P : Keystore PubKey PrivKey} {ell : Label}
+    {S : Dist (List (RealInt Msg)) → Dist (List (RealInt Msg))}
+    (hPutS : StrategyPutPreserving cs codec P ell S)
+    {l1 l3 l2 : Label} {E0 E1 : ECtx} {w0 w1 : Val}
+    {rc0 rc1 : RealCfg Msg PubKey PrivKey}
+    (hT0 : rc0.cfg = ⟨l1, l3, plug E0 (.label (.labLit l2) (.val w0))⟩)
+    (hT1 : rc1.cfg = ⟨l1, l3, plug E1 (.label (.labLit l2) (.val w1))⟩)
+    (hOk0 : E0.ok = true) (hOk1 : E1.ok = true)
+    (hCtx : ctxLowEquivC ell E0 E1)
+    (hType : valType w0 = valType w1)
+    (h2high : ¬ confLe l2.C ell.C)
+    (hLow1 : labelLeDec l1 ell = true)
+    (hPut : ∀ R0 ∈ rc0.inters.map Prod.fst, ∀ R1 ∈ rc1.inters.map Prod.fst,
+      PutHistAgree cs codec P ell R0 R1)
+    (hVer : rc0.versions = rc1.versions)
+    (hKs0 : rc0.keystore = P) (hKs1 : rc1.keystore = P)
+    (hP0 : PathClean rc0.cfg.term) (hP1 : PathClean rc1.cfg.term)
+    {rc0' rc1' : RealCfg Msg PubKey PrivKey}
+    (hm0 : rc0' ∈ (lowStepFn cs codec ell S 1024 rc0).map Prod.fst)
+    (hm1 : rc1' ∈ (lowStepFn cs codec ell S 1024 rc1).map Prod.fst) :
+    BoundaryAlign cs codec P ell rc0' rc1' := by
+  have hPutS' : ∀ R0' ∈ (S rc0.inters).map Prod.fst,
+      ∀ R1' ∈ (S rc1.inters).map Prod.fst,
+      PutHistAgree cs codec P ell R0' R1' :=
+    hPutS rc0.inters rc1.inters hPut
+  have hm0d : ∃ a ∈ (realStepFn cs codec ell
+        { rc0 with inters := S rc0.inters }).map Prod.fst,
+      rc0' ∈ (runUntilLow cs codec ell 1024 a).map Prod.fst := by
+    simp only [lowStepFn, mem_bind_map_fst] at hm0
+    exact hm0
+  have hm1d : ∃ a ∈ (realStepFn cs codec ell
+        { rc1 with inters := S rc1.inters }).map Prod.fst,
+      rc1' ∈ (runUntilLow cs codec ell 1024 a).map Prod.fst := by
+    simp only [lowStepFn, mem_bind_map_fst] at hm1
+    exact hm1
+  obtain ⟨m0, hm0r, hm0u⟩ := hm0d
+  obtain ⟨m1, hm1r, hm1u⟩ := hm1d
+  -- PathClean of the intermediate configs (while `hm0r`/`hm1r` are
+  -- still memberships).
+  have hPm0 : PathClean m0.cfg.term := realStepFn_preserves_pathClean
+    (rc := { rc0 with inters := S rc0.inters }) hP0 hm0r
+  have hPm1 : PathClean m1.cfg.term := realStepFn_preserves_pathClean
+    (rc := { rc1 with inters := S rc1.inters }) hP1 hm1r
+  by_cases hOrd : labelLeDec l1 l2 = true ∧ labelLeDec l2 l3 = true
+  · -- The `label` step fires: land in aligned form.
+    have hStep0 : realStepFn cs codec ell { rc0 with inters := S rc0.inters } =
+        Dist.pure { { rc0 with inters := S rc0.inters } with cfg :=
+          ⟨l1, l3, plug E0 (.ret (.val (.labeled w0 l2)))⟩ } :=
+      realStepFn_label hT0 hOk0 hOrd
+    have hStep1 : realStepFn cs codec ell { rc1 with inters := S rc1.inters } =
+        Dist.pure { { rc1 with inters := S rc1.inters } with cfg :=
+          ⟨l1, l3, plug E1 (.ret (.val (.labeled w1 l2)))⟩ } :=
+      realStepFn_label hT1 hOk1 hOrd
+    rw [hStep0, mem_dist_pure] at hm0r
+    rw [hStep1, mem_dist_pure] at hm1r
+    rw [hm0r] at hPm0
+    rw [hm1r] at hPm1
+    have hlow0 : labelLe m0.cfg.lcur ell := by
+      rw [hm0r]; exact (labelLeDec_iff _ _).mp hLow1
+    have hlow1 : labelLe m1.cfg.lcur ell := by
+      rw [hm1r]; exact (labelLeDec_iff _ _).mp hLow1
+    have hEq0 : rc0' = { { rc0 with inters := S rc0.inters } with cfg :=
+        ⟨l1, l3, plug E0 (.ret (.val (.labeled w0 l2)))⟩ } :=
+      (runUntilLow_low cs codec ell 1024 m0 hlow0 hm0u).trans hm0r
+    have hEq1 : rc1' = { { rc1 with inters := S rc1.inters } with cfg :=
+        ⟨l1, l3, plug E1 (.ret (.val (.labeled w1 l2)))⟩ } :=
+      (runUntilLow_low cs codec ell 1024 m1 hlow1 hm1u).trans hm1r
+    subst hEq0; subst hEq1
+    refine .aligned ⟨?_, ?_, ?_, ?_, ?_⟩ hLow1 hPm0 hPm1
+    · exact resetSaved_agree_of_sameEntry hCtx h2high hType
+    · intro R0 hR0 R1 hR1
+      exact hPutS' R0 hR0 R1 hR1
+    · exact hVer
+    · exact hKs0
+    · exact hKs1
+  · -- The `label` step is stuck on the ordering: stay post-reset.
+    have hStep0 : realStepFn cs codec ell { rc0 with inters := S rc0.inters } =
+        Dist.pure { rc0 with inters := S rc0.inters } :=
+      realStepFn_label_stuck hT0 hOk0 hOrd
+    have hStep1 : realStepFn cs codec ell { rc1 with inters := S rc1.inters } =
+        Dist.pure { rc1 with inters := S rc1.inters } :=
+      realStepFn_label_stuck hT1 hOk1 hOrd
+    rw [hStep0, mem_dist_pure] at hm0r
+    rw [hStep1, mem_dist_pure] at hm1r
+    rw [hm0r] at hPm0
+    rw [hm1r] at hPm1
+    have hlow0 : labelLe m0.cfg.lcur ell := by
+      rw [hm0r, hT0]; exact (labelLeDec_iff _ _).mp hLow1
+    have hlow1 : labelLe m1.cfg.lcur ell := by
+      rw [hm1r, hT1]; exact (labelLeDec_iff _ _).mp hLow1
+    have hEq0 : rc0' = { rc0 with inters := S rc0.inters } :=
+      (runUntilLow_low cs codec ell 1024 m0 hlow0 hm0u).trans hm0r
+    have hEq1 : rc1' = { rc1 with inters := S rc1.inters } :=
+      (runUntilLow_low cs codec ell 1024 m1 hlow1 hm1u).trans hm1r
+    subst hEq0; subst hEq1
+    refine .postReset hT0 hT1 hOk0 hOk1 hCtx hType h2high hLow1 ?_ hVer hKs0 hKs1 hPm0 hPm1
+    intro R0 hR0 R1 hR1
+    exact hPutS' R0 hR0 R1 hR1
+
+/-- One low step preserves the boundary invariant, in either form. -/
+theorem lowStep_preserves_boundaryAlign {Msg Signature PubKey PrivKey : Type}
+    {cs : Cryptosystem Msg Msg Signature PubKey PrivKey}
+    {codec : Codec Msg Signature} {P : Keystore PubKey PrivKey} {ell : Label}
+    {S : Dist (List (RealInt Msg)) → Dist (List (RealInt Msg))}
+    (hCorrect : CryptoCorrect cs)
+    (hKeys : ∀ (l : Label), ∀ cl ∈ l.C ++ l.I, ∃ pk sk, catKey P cl = some (pk, sk) ∧
+      KeyPair cs pk sk)
+    (hDesBind : DeserializeLabelBinding cs codec P)
+    (hStepKeys : StepKeysAgree ell)
+    (hPutS : StrategyPutPreserving cs codec P ell S)
+    (hBH : BothHighHyps ell)
+    (hRet : ExcursionsReturn cs codec ell S)
+    {rc0 rc1 : RealCfg Msg PubKey PrivKey}
+    (hB : BoundaryAlign cs codec P ell rc0 rc1)
+    {rc0' rc1' : RealCfg Msg PubKey PrivKey}
+    (hm0 : rc0' ∈ (lowStepFn cs codec ell S 1024 rc0).map Prod.fst)
+    (hm1 : rc1' ∈ (lowStepFn cs codec ell S 1024 rc1).map Prod.fst) :
+    BoundaryAlign cs codec P ell rc0' rc1' := by
+  cases hB with
+  | aligned hA hLow hP0 hP1 =>
+    exact lowStep_aligned hCorrect hKeys hDesBind hStepKeys hPutS hBH hRet hA hLow hP0 hP1
+      hm0 hm1
+  | postReset hT0 hT1 hOk0 hOk1 hCtx hType h2high hLow1 hPut hVer hKs0 hKs1 hP0 hP1 =>
+    exact lowStep_postReset hPutS hT0 hT1 hOk0 hOk1 hCtx hType h2high hLow1 hPut hVer
+      hKs0 hKs1 hP0 hP1 hm0 hm1
+
+/-- `stepPGo` distributes over `Dist.bind` at the level of supports:
+    a configuration reachable from a bound distribution is reachable
+    from one of the bound branches. -/
+theorem stepPGo_mem_bind {Msg Signature PubKey PrivKey : Type}
+    {cs : Cryptosystem Msg Msg Signature PubKey PrivKey}
+    {codec : Codec Msg Signature} {ell : Label}
+    {S : Dist (List (RealInt Msg)) → Dist (List (RealInt Msg))}
+    (j : Nat) (d : Dist (RealCfg Msg PubKey PrivKey))
+    (f : RealCfg Msg PubKey PrivKey → Dist (RealCfg Msg PubKey PrivKey))
+    {rc' : RealCfg Msg PubKey PrivKey} :
+    rc' ∈ (stepPGo cs codec ell S 1024 j (Dist.bind d f)).map Prod.fst ↔
+      ∃ a ∈ d.map Prod.fst, rc' ∈ (stepPGo cs codec ell S 1024 j (f a)).map Prod.fst := by
+  induction j generalizing d f with
+  | zero =>
+    simp only [stepPGo]
+    exact mem_bind_map_fst
+  | succ j ih =>
+    simp only [stepPGo, Dist.bind_assoc]
+    exact ih d (fun a => Dist.bind (f a) (lowStepFn cs codec ell S 1024))
+
+/-- A configuration reachable by `stepPGo` from a distribution is
+    reachable from a single configuration in that distribution's
+    support. -/
+theorem stepPGo_mem {Msg Signature PubKey PrivKey : Type}
+    {cs : Cryptosystem Msg Msg Signature PubKey PrivKey}
+    {codec : Codec Msg Signature} {ell : Label}
+    {S : Dist (List (RealInt Msg)) → Dist (List (RealInt Msg))}
+    (j : Nat) (d : Dist (RealCfg Msg PubKey PrivKey))
+    {rc' : RealCfg Msg PubKey PrivKey}
+    (hmem : rc' ∈ (stepPGo cs codec ell S 1024 j d).map Prod.fst) :
+    ∃ a ∈ d.map Prod.fst, rc' ∈ (stepPGo cs codec ell S 1024 j (Dist.pure a)).map Prod.fst := by
+  induction j generalizing d with
+  | zero =>
+    refine ⟨rc', hmem, ?_⟩
+    simp only [stepPGo, mem_dist_pure]
+  | succ j _ih =>
+    -- `stepPGo (j+1) d = stepPGo j (bind d lowStepFn)`.
+    rw [show stepPGo cs codec ell S 1024 (j + 1) d =
+        stepPGo cs codec ell S 1024 j
+          (Dist.bind d (lowStepFn cs codec ell S 1024)) from rfl] at hmem
+    rw [stepPGo_mem_bind] at hmem
+    obtain ⟨a, ha, hmem'⟩ := hmem
+    refine ⟨a, ha, ?_⟩
+    -- `stepPGo (j+1) (pure a) = stepPGo j (lowStepFn a)`.
+    show rc' ∈ (stepPGo cs codec ell S 1024 j
+      (Dist.bind (Dist.pure a) (lowStepFn cs codec ell S 1024))).map Prod.fst
+    have hbind : Dist.bind (Dist.pure a) (lowStepFn cs codec ell S 1024) =
+        lowStepFn cs codec ell S 1024 a := Dist.bind_pure_left a _
+    rw [hbind]
+    exact hmem'
+
+/-- The boundary invariant is preserved by any number `j` of low
+    steps: any two configurations reachable from a boundary-aligned
+    pair are boundary-aligned. -/
+theorem stepPGo_boundaryAlign {Msg Signature PubKey PrivKey : Type}
+    {cs : Cryptosystem Msg Msg Signature PubKey PrivKey}
+    {codec : Codec Msg Signature} {P : Keystore PubKey PrivKey} {ell : Label}
+    {S : Dist (List (RealInt Msg)) → Dist (List (RealInt Msg))}
+    (hCorrect : CryptoCorrect cs)
+    (hKeys : ∀ (l : Label), ∀ cl ∈ l.C ++ l.I, ∃ pk sk, catKey P cl = some (pk, sk) ∧
+      KeyPair cs pk sk)
+    (hDesBind : DeserializeLabelBinding cs codec P)
+    (hStepKeys : StepKeysAgree ell)
+    (hPutS : StrategyPutPreserving cs codec P ell S)
+    (hBH : BothHighHyps ell)
+    (hRet : ExcursionsReturn cs codec ell S)
+    {rc0 rc1 : RealCfg Msg PubKey PrivKey}
+    (hB : BoundaryAlign cs codec P ell rc0 rc1)
+    (j : Nat) :
+    ∀ rc0' ∈ (stepPGo cs codec ell S 1024 j (Dist.pure rc0)).map Prod.fst,
+    ∀ rc1' ∈ (stepPGo cs codec ell S 1024 j (Dist.pure rc1)).map Prod.fst,
+    BoundaryAlign cs codec P ell rc0' rc1' := by
+  induction j generalizing rc0 rc1 with
+  | zero =>
+    intro rc0' hm0 rc1' hm1
+    simp only [stepPGo, mem_dist_pure] at hm0 hm1
+    subst hm0; subst hm1
+    exact hB
+  | succ j ih =>
+    intro rc0' hm0 rc1' hm1
+    have hEq0 : stepPGo cs codec ell S 1024 (j + 1) (Dist.pure rc0) =
+        stepPGo cs codec ell S 1024 j (lowStepFn cs codec ell S 1024 rc0) := by
+      have hbind : Dist.bind (Dist.pure rc0) (lowStepFn cs codec ell S 1024) =
+          lowStepFn cs codec ell S 1024 rc0 := Dist.bind_pure_left rc0 _
+      show stepPGo cs codec ell S 1024 j
+          (Dist.bind (Dist.pure rc0) (lowStepFn cs codec ell S 1024)) = _
+      rw [hbind]
+    have hEq1 : stepPGo cs codec ell S 1024 (j + 1) (Dist.pure rc1) =
+        stepPGo cs codec ell S 1024 j (lowStepFn cs codec ell S 1024 rc1) := by
+      have hbind : Dist.bind (Dist.pure rc1) (lowStepFn cs codec ell S 1024) =
+          lowStepFn cs codec ell S 1024 rc1 := Dist.bind_pure_left rc1 _
+      show stepPGo cs codec ell S 1024 j
+          (Dist.bind (Dist.pure rc1) (lowStepFn cs codec ell S 1024)) = _
+      rw [hbind]
+    rw [hEq0] at hm0
+    rw [hEq1] at hm1
+    obtain ⟨a0, ha0, hm0'⟩ := stepPGo_mem j (lowStepFn cs codec ell S 1024 rc0) hm0
+    obtain ⟨a1, ha1, hm1'⟩ := stepPGo_mem j (lowStepFn cs codec ell S 1024 rc1) hm1
+    have hBa : BoundaryAlign cs codec P ell a0 a1 :=
+      lowStep_preserves_boundaryAlign hCorrect hKeys hDesBind hStepKeys hPutS hBH hRet hB
+        ha0 ha1
+    exact ih hBa rc0' hm0' rc1' hm1'
+
+/-- The two `stepP` initial configurations are boundary-aligned
+    (form (a)) when the inputs are low-equivalent, the starting label
+    is low, and the program body has no compartments. -/
+theorem initial_boundaryAlign {Msg Signature PubKey PrivKey : Type}
+    {cs : Cryptosystem Msg Msg Signature PubKey PrivKey}
+    {codec : Codec Msg Signature} {P : Keystore PubKey PrivKey} {ell : Label}
+    {lcur0 : Label} {t : Term} {v0 v1 : Val × Label}
+    (hLow0 : labelLeDec lcur0 ell = true)
+    (hComp : compTriples t = [])
+    (hLowEq : lowEquivC ell v0 v1) :
+    BoundaryAlign cs codec P ell
+      { cfg := ⟨lcur0, clearanceLabel P, Term.app t (.val (.labeled v0.1 v0.2))⟩,
+        inters := Dist.pure [], versions := fun _ => 0, keystore := P }
+      { cfg := ⟨lcur0, clearanceLabel P, Term.app t (.val (.labeled v1.1 v1.2))⟩,
+        inters := Dist.pure [], versions := fun _ => 0, keystore := P } := by
+  obtain ⟨hLab, hType, hEq⟩ := hLowEq
+  have hVal : valLowEquivC ell (.labeled v0.1 v0.2) (.labeled v1.1 v1.2) := by
+    rw [← hLab]
+    exact valLowEquivC.labeled
+      (fun hLow => by rw [hEq hLow]; exact valLowEquivC_refl ell v1.1) hType
+  have hTerm : termLowEquivC ell
+      (Term.app t (.val (.labeled v0.1 v0.2)))
+      (Term.app t (.val (.labeled v1.1 v1.2))) :=
+    termLowEquivC.app (termLowEquivC_refl ell t) (termLowEquivC.val hVal)
+  have hComp0 : compTriples (Term.app t (.val (.labeled v0.1 v0.2))) = [] := by
+    simp only [compTriples, List.append_nil]
+    exact hComp
+  have hComp1 : compTriples (Term.app t (.val (.labeled v1.1 v1.2))) = [] := by
+    simp only [compTriples, List.append_nil]
+    exact hComp
+  have hP0 : PathClean (Term.app t (.val (.labeled v0.1 v0.2))) := by
+    intro E r hFind
+    obtain ⟨hE, hC⟩ := findRedex_noComp hComp0 hFind
+    exact ⟨hE, Or.inl hC⟩
+  have hP1 : PathClean (Term.app t (.val (.labeled v1.1 v1.2))) := by
+    intro E r hFind
+    obtain ⟨hE, hC⟩ := findRedex_noComp hComp1 hFind
+    exact ⟨hE, Or.inl hC⟩
+  refine .aligned ⟨?_, ?_, rfl, rfl, rfl⟩ hLow0 hP0 hP1
+  · exact cfgLowEquiv.low hTerm
+  · intro R0 hR0 R1 hR1
+    simp only [mem_dist_pure] at hR0 hR1
+    subst hR0; subst hR1
+    refine ⟨rfl, ?_⟩
+    intro k
+    refine ⟨Iff.rfl, ?_⟩
+    intro c0 c1 l0 l1 h0 _
+    simp [realStoreOf] at h0
+
+/-- The full `runAlignment` induction (§27), in conditional form:
+    two runs from low-equivalent starts, under the same strategy,
+    produce aligned traces. The hypotheses are §19's three
+    (`lowEquivC`, `StepKeysAgree`, `StrategySkeletonPreserving`) plus
+    the explicit extras the pieces need: crypto/codec correctness,
+    ground-string step keys, put-preserving strategy, the both-high
+    hypotheses (`BothHighHyps`), excursions always returning
+    (`ExcursionsReturn`), a low starting label, and a
+    compartment-free program body. `StrategySkeletonPreserving` is
+    §19's stated hypothesis; the proof itself uses the stronger
+    `StrategyPutPreserving`. -/
+theorem runAlignment_cond {Msg Signature PubKey PrivKey : Type}
+    {cs : Cryptosystem Msg Msg Signature PubKey PrivKey}
+    {codec : Codec Msg Signature} {ell : Label}
+    {P : Keystore PubKey PrivKey} {lcur0 : Label}
+    {t : Term} {v0 v1 : Val × Label}
+    {S : Dist (List (RealInt Msg)) → Dist (List (RealInt Msg))} {j : Nat}
+    (hCorrect : CryptoCorrect cs)
+    (hKeys : ∀ (l : Label), ∀ cl ∈ l.C ++ l.I, ∃ pk sk, catKey P cl = some (pk, sk) ∧
+      KeyPair cs pk sk)
+    (hDesBind : DeserializeLabelBinding cs codec P)
+    (hStepKeys : StepKeysAgree ell)
+    (hPutS : StrategyPutPreserving cs codec P ell S)
+    (hBH : BothHighHyps ell)
+    (hRet : ExcursionsReturn cs codec ell S)
+    (hLow0 : labelLe lcur0 ell)
+    (hComp : compTriples t = [])
+    (hLowEq : lowEquivC ell v0 v1) :
+    runAlignment cs codec ell P lcur0 t v0 v1 S j := by
+  intro _hLowEq _hStepKeys _hSkel d0 hd0 d1 hd1
+  -- Unfold `stepP` to `stepPGo` over the initial configurations.
+  have hInit : BoundaryAlign cs codec P ell
+      { cfg := ⟨lcur0, clearanceLabel P, Term.app t (.val (.labeled v0.1 v0.2))⟩,
+        inters := Dist.pure [], versions := fun _ => 0, keystore := P }
+      { cfg := ⟨lcur0, clearanceLabel P, Term.app t (.val (.labeled v1.1 v1.2))⟩,
+        inters := Dist.pure [], versions := fun _ => 0, keystore := P } :=
+    initial_boundaryAlign ((labelLeDec_iff _ _).mpr hLow0) hComp hLowEq
+  -- Relate the `stepP` outputs to `stepPGo` outputs.
+  obtain ⟨rc0, hrc0, hd0'⟩ : ∃ rc0 ∈
+      (stepPGo cs codec ell S 1024 j (Dist.pure
+        { cfg := ⟨lcur0, clearanceLabel P, Term.app t (.val (.labeled v0.1 v0.2))⟩,
+          inters := Dist.pure [], versions := fun _ => 0, keystore := P })).map Prod.fst,
+      d0 = rc0.inters := by
+    simp only [stepP, mem_distMap] at hd0
+    obtain ⟨rc0, hrc0, hd0⟩ := hd0
+    exact ⟨rc0, hrc0, hd0⟩
+  obtain ⟨rc1, hrc1, hd1'⟩ : ∃ rc1 ∈
+      (stepPGo cs codec ell S 1024 j (Dist.pure
+        { cfg := ⟨lcur0, clearanceLabel P, Term.app t (.val (.labeled v1.1 v1.2))⟩,
+          inters := Dist.pure [], versions := fun _ => 0, keystore := P })).map Prod.fst,
+      d1 = rc1.inters := by
+    simp only [stepP, mem_distMap] at hd1
+    obtain ⟨rc1, hrc1, hd1⟩ := hd1
+    exact ⟨rc1, hrc1, hd1⟩
+  have hB : BoundaryAlign cs codec P ell rc0 rc1 :=
+    stepPGo_boundaryAlign hCorrect hKeys hDesBind hStepKeys hPutS hBH hRet hInit j
+      rc0 hrc0 rc1 hrc1
+  -- `TracesAligned` from the boundary's `PutHistAgree`.
+  intro R0 hR0 R1 hR1
+  rw [hd0'] at hR0
+  rw [hd1'] at hR1
+  rcases hB with ⟨hA, _, _, _⟩ | ⟨_, _, _, _, _, _, _, _, hPut, _, _, _, _, _⟩
+  · exact traceSkel_of_PutHistAgree (hA.2.1 R0 hR0 R1 hR1)
+  · exact traceSkel_of_PutHistAgree (hPut R0 hR0 R1 hR1)
+/-! #### §28 — The gap bound `hybridGap_le_cpa` (Step 1, last piece)
+
+    (2026-12-01. This section proves the adjacent-hybrid gap bound in
+    its closest provable form, and documents precisely why the full
+    distributional identification — the wrapper's CPA advantage equals
+    the boundary gap — is NOT provable in this framework.
+
+    What is proved here:
+
+    * Theorem A (`cpaExperiment_prob_eq_spliceGuessDist_prob`): the
+      wrapper's CPA experiment has (up to `≈`) the same guess
+      probability as a bridge experiment, `spliceGuessDist`, which
+      samples exactly like the wrapper but splices the challenge
+      ciphertext into the hybrid trace inline instead of returning
+      it through the wrapper's continuation. Exact plumbing — no
+      alignment hypothesis, no total-weight hypothesis. The only
+      difference between the two experiments is the dummy fallback
+      (the wrapper still samples a challenge encryption and ignores
+      it; the bridge guesses `false` outright), and both sides of
+      that difference have probability `0`
+      (`Dist.prob_bind_pure_false`).
+
+    * The in-range gap bound (`hybridGap_le_cpa_in_range`): for
+      `1 ≤ i`, if the put index of position `i` is constantly `p`
+      and of position `i + 1` constantly `p` or `p + 1`
+      (`PutIndexConst`), the runs are skeleton-aligned
+      (`RunsAligned`), and the re-keying hypothesis below holds,
+      then `hybridGap i ≤ cpaAdvantage (cpaWrapper … i)`. Via
+      `hybridGap_le_boundaryGap` (§19.3) plus Theorem A plus the
+      re-keying hypothesis.
+
+    * The alignment hypotheses are discharged from `runAlignment_cond`
+      (§27): `runsAligned_of_runAlignment` turns the §27 hypotheses
+      into `RunsAligned`, and `putIndexConst_of_runsAligned` turns
+      `RunsAligned` plus an existence hypothesis (some sampled trace
+      has an `i`-th secret position) into `PutIndexConst` — per
+      position, via `putIndex_const_of_aligned`.
+
+    What is NOT proved, and why — the precise obstruction:
+
+    The re-keying hypothesis `EncKeyIndep` (the splice experiment's
+    guess distribution agrees with the boundary guess distribution)
+    is a HYPOTHESIS, not a theorem, and it is NOT provable in this
+    framework, for a precise reason — the shared-key correlation.
+    The layer key for put `p`'s label is shared across ALL puts
+    with that label (the same `catKeys P l.C` entry): the wrapper's
+    spliced trace encrypts put `p` under a FRESH challenge key while
+    every other put with that label stays under the keystore's layer
+    key, whereas the boundary trace encrypts them all under the same
+    key. An unbounded distinguisher can detect this: it knows the
+    layer public key (the adversary received the keystore's public
+    keys) and the layer input (it chose the program), so for ElGamal
+    it recovers `r = dlog (g ^ r)` from the ciphertext's first
+    component and checks whether the second component is consistent
+    with the known layer key. In the ppt setting the identification
+    would hold up to a DDH-type advantage — but this framework
+    quantifies over ALL adversaries and has no ppt model (§22), so
+    the identification is false as stated for unbounded `A2`.
+    `EncKeyIndep` is satisfiable — for the toy cryptosystem
+    (identity encryption) the layer key is irrelevant, so the
+    re-keyed and original traces coincide — but it is a strong
+    assumption: it is a key-privacy (IK-CPA) condition, NOT implied
+    by CPA security (a CPA-secure scheme can reveal its public key
+    in every ciphertext). So the honest bound needs CPA + key
+    privacy, or a different wrapper.
+
+    The fix, for a follow-up: redefine `cpaWrapper` to EMBED the
+    challenge key (the paper's design) instead of splicing a fresh
+    encryption into a keystore-key trace — generate the simulated
+    keystore with the challenge public key as the target category's
+    layer key, so the other puts with that label are under the
+    challenge key too and the correlation structure is preserved
+    exactly. That is a refactor of §15.3 (the wrapper, plus
+    re-proving `cpaWrapper_msgs_equalLength` for the new wrapper).
+    ATTEMPTED in §29 (2026-12-01) and found OBSTRUCTED: embedding
+    the challenge key makes the target entry a non-genuine pair,
+    and for a key-sensitive cryptosystem the store-layer round
+    trip under the embedded keystore fails (both layers), so the
+    wrapper's runs diverge from genuine-keystore runs. The
+    in-range bound below therefore keeps `EncKeyIndep` as a
+    hypothesis, carried explicitly; the open path to removing it
+    is the re-encryption design (Design B', §29), not embedding.
+
+    Cases still excluded (as in §19.3):
+
+    * `i = 0`: `hybridGuessDist` at `0` is defined to be the `v0`
+      experiment while the boundary-0 guess distribution samples the
+      second run too — they agree only up to marginalisation (the
+      §18 weight issue).
+    * The last gap `i = q − 1` (where `i + 1` is out of range):
+      `PutIndexConst` for `i + 1` cannot hold, and identifying
+      `H_{i+1}` with the boundary splice at `p + 1` needs the
+      probabilistic part of Lemma B.6 (`probB6_negligible`, §22) —
+      the readable parts of the two runs' traces agreeing in
+      distribution under validity. That is the main reduction, still
+      open.
+    * The stated `hybridGap_le_cpa` def (§17.4) is therefore NOT
+      proved: it quantifies over all `i < hybridCount` (including
+      `0` and `q − 1`) with no `EncKeyIndep` hypothesis. What is
+      proved is the in-range form under the explicit hypotheses
+      above.
+
+    Note on `CodecLength`: it is NOT needed for the gap bound
+    itself — only to apply `CPA_secure` to the wrapper later, in
+    `ctaBound_lio` assembly. The inequality `hybridGap ≤ cpaAdvantage`
+    is about the wrapper's advantage as a number, whatever it is. -/
+
+
+/-- The guess `false` has probability `0`. -/
+theorem Dist.prob_pure_false :
+    Dist.prob (Dist.pure false) (fun b => b) = Frac.zero := rfl
+
+/-- Binding any distribution and then guessing `false` outright has
+    probability `0`: every outcome is `false`, so the event
+    `(fun b => b)` is empty, regardless of the total weight. This is
+    what makes the wrapper's dummy fallback (which still samples a
+    challenge encryption and ignores it) agree in probability with
+    the bridge experiment's outright `false`. -/
+theorem Dist.prob_bind_pure_false {α : Type} (d : Dist α) :
+    Dist.prob (Dist.bind d (fun _ => Dist.pure false)) (fun b => b) = Frac.zero := by
+  induction d with
+  | nil => rfl
+  | cons p rest ih =>
+    obtain ⟨_, w⟩ := p
+    show Dist.prob ((false, Frac.mul w Frac.one) ::
+        Dist.bind rest (fun _ => Dist.pure false)) (fun b => b) = Frac.zero
+    exact ih
+
+/-- `Dist.bind_pure_left` in `Dist.bind` form, for `simp`/`rw` on
+    goals written with `Dist.bind` (the lemma itself is stated with
+    `>>=`, i.e. `Bind.bind`, which does not match `Dist.bind`
+    syntactically). -/
+theorem Dist.bind_pure_left_dist {α β : Type} (a : α) (f : α → Dist β) :
+    Dist.bind (Dist.pure a) f = f a := Dist.bind_pure_left a f
+
+/-- `Dist.bind_assoc` in `>>=` form, for `simp` on do-notation goals
+    (where the binds are `Bind.bind`, not `Dist.bind`). -/
+theorem Dist.bind_assoc_bind {α β γ : Type} (d : Dist α) (f : α → Dist β)
+    (g : β → Dist γ) :
+    (d >>= f) >>= g = d >>= (fun a => (f a) >>= g) := Dist.bind_assoc d f g
+
+/-- The bridge experiment: sample exactly like the wrapper's CPA
+    experiment (fresh key, simulated keystore, adversary's choice,
+    the two runs), then splice the challenge ciphertext into the
+    hybrid trace inline — the challenge encryption of the `b`-th
+    candidate layer input at the `i`-th secret position — and run
+    the adversary's continuation on the spliced trace. On
+    misalignment (the two runs' `i`-th positions disagree) it
+    guesses `false` outright. This is `cpaExperiment` with the
+    wrapper's continuation inlined, so Theorem A below is congruence
+    over the sampling; the content (re-keying) is isolated in
+    `EncKeyIndep`. -/
+def spliceGuessDist {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature)
+    (A : CTAAdversary (lioModel cs codec)) (P0 : Keystore PubKey PrivKey)
+    (ps : List String) (j n i : Nat) (b : Bool) : Dist Bool :=
+  do
+    let (pk, _sk) ← cs.gen n
+    let P' ← genKeystoreOf cs ps n
+    let P := P0 ++ P'
+    let (t, v0, v1, S, A2) ← A ((lioModel cs codec).pub P)
+    let ell := (lioModel cs codec).authorityOf P0
+    let D0 ← (lioModel cs codec).step P ((lioModel cs codec).startLabel P) ell
+      ((lioModel cs codec).applyTerm t v0) S j
+    let D1 ← (lioModel cs codec).step P ((lioModel cs codec).startLabel P) ell
+      ((lioModel cs codec).applyTerm t v1) S j
+    let R0 ← D0
+    let R1 ← D1
+    match nthHybridPosition cs P ell R0 i, nthHybridPosition cs P ell R1 i with
+    | some (p, layer, l0, _, c0), some (p', layer', l1, _, c1) =>
+        if p == p' && layer == layer' then
+          let m := if b then layerInput cs P l1 c1 layer
+                   else layerInput cs P l0 c0 layer
+          let c ← cs.enc pk m
+          Dist.bind (spliceTraces cs P ell R0 R1 p layer c) A2
+        else Dist.pure false
+    | _, _ => Dist.pure false
+
+/-- The innermost step of Theorem A: the wrapper's match (returning
+    the two candidate messages and the splicing continuation, then
+    encrypting the `b`-th one under the challenge key) has the same
+    guess probability as the bridge's match (encrypting the `b`-th
+    candidate layer input and splicing inline). In the aligned case
+    the two sides are the same distribution; in the misaligned case
+    both sides guess `false` with probability `0` — the wrapper side
+    because it binds an encryption and ignores it
+    (`Dist.prob_bind_pure_false`), the bridge side by definition. -/
+theorem wrapperMatch_prob_eq_spliceMatch_prob {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature)
+    (P : Keystore PubKey PrivKey) (ell : Label)
+    (R0 R1 : List (RealInt Msg)) (i : Nat)
+    (pk : PubKey) (b : Bool)
+    (A2 : List (RealInt Msg) → Dist Bool) :
+    Dist.prob
+      (Dist.bind
+        (match nthHybridPosition cs P ell R0 i,
+              nthHybridPosition cs P ell R1 i with
+        | some (p, layer, l0, _, c0), some (p', layer', l1, _, c1) =>
+            if p == p' && layer == layer' then
+              Dist.pure (layerInput cs P l0 c0 layer,
+                layerInput cs P l1 c1 layer,
+                fun c => Dist.bind (spliceTraces cs P ell R0 R1 p layer c) A2)
+            else Dist.pure (codec.encode (Val.unit, Val.unit, 0),
+                codec.encode (Val.unit, Val.unit, 0), fun _ => Dist.pure false)
+        | _, _ => Dist.pure (codec.encode (Val.unit, Val.unit, 0),
+                codec.encode (Val.unit, Val.unit, 0), fun _ => Dist.pure false))
+        (fun (m0, m1, A2') =>
+          Dist.bind (cs.enc pk (if b then m1 else m0)) (fun c => A2' c)))
+      (fun b => b)
+    ≈
+    Dist.prob
+      (match nthHybridPosition cs P ell R0 i,
+            nthHybridPosition cs P ell R1 i with
+      | some (p, layer, l0, _, c0), some (p', layer', l1, _, c1) =>
+          if p == p' && layer == layer' then
+            Dist.bind (cs.enc pk (if b then layerInput cs P l1 c1 layer
+                                  else layerInput cs P l0 c0 layer)) (fun c =>
+              Dist.bind (spliceTraces cs P ell R0 R1 p layer c) A2)
+          else Dist.pure false
+      | _, _ => Dist.pure false)
+      (fun b => b) := by
+  cases h0 : nthHybridPosition cs P ell R0 i with
+  | none =>
+    dsimp only
+    rw [Dist.bind_pure_left_dist]
+    dsimp only
+    rw [Dist.prob_bind_pure_false]
+    exact Frac.equiv_refl _
+  | some pos0 =>
+    cases h1 : nthHybridPosition cs P ell R1 i with
+    | none =>
+      dsimp only
+      rw [Dist.bind_pure_left_dist]
+      dsimp only
+      rw [Dist.prob_bind_pure_false]
+      exact Frac.equiv_refl _
+    | some pos1 =>
+      obtain ⟨p, layer, l0, k0, c0⟩ := pos0
+      obtain ⟨p', layer', l1, k1, c1⟩ := pos1
+      -- Reduce the match first: until it reduces, the `if`'s
+      -- condition uses the match's bound variables, so casing on it
+      -- would not substitute.
+      dsimp only
+      cases _hcond : p == p' && layer == layer' with
+      | true =>
+        simp only [↓reduceIte, Dist.bind_pure_left_dist]
+        exact Frac.equiv_refl _
+      | false =>
+        simp only [↓reduceIte, Dist.bind_pure_left_dist]
+        rw [Dist.prob_bind_pure_false]
+        exact Frac.equiv_refl _
+
+/-- Theorem A (exact plumbing): the wrapper's CPA experiment and
+    the bridge experiment have the same guess probability, up to
+    `≈`. No alignment hypothesis, no total-weight hypothesis: the
+    two experiments sample identically, and the only difference is
+    the dummy fallback, handled by
+    `wrapperMatch_prob_eq_spliceMatch_prob`. -/
+theorem cpaExperiment_prob_eq_spliceGuessDist_prob {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature)
+    (A : CTAAdversary (lioModel cs codec)) (P0 : Keystore PubKey PrivKey)
+    (ps : List String) (j n i : Nat) (b : Bool) :
+    Dist.prob (cpaExperiment cs (cpaWrapper cs codec A P0 ps j n i) n b) (fun b => b) ≈
+      Dist.prob (spliceGuessDist cs codec A P0 ps j n i b) (fun b => b) := by
+  unfold cpaExperiment cpaWrapper spliceGuessDist
+  dsimp only
+  simp only [Dist.bind_assoc, Dist.bind_assoc_bind]
+  apply Dist.prob_bind_congr
+  intro (pk, _sk) _
+  apply Dist.prob_bind_congr
+  intro P' _
+  apply Dist.prob_bind_congr
+  intro choice _
+  obtain ⟨t, v0, v1, S, A2⟩ := choice
+  apply Dist.prob_bind_congr
+  intro D0 _
+  apply Dist.prob_bind_congr
+  intro D1 _
+  apply Dist.prob_bind_congr
+  intro R0 _
+  apply Dist.prob_bind_congr
+  intro R1 _
+  exact wrapperMatch_prob_eq_spliceMatch_prob cs codec (P0 ++ P')
+    ((lioModel cs codec).authorityOf P0) R0 R1 i pk b A2
+
+/-- The two runs' traces are skeleton-aligned for every sampled
+    keystore and choice: the experiment-level form of `TracesAligned`,
+    as `runAlignment_cond` (§27) delivers it. Carried as a named
+    hypothesis so the gap bound's alignment requirement is explicit
+    and dischargeable (`runsAligned_of_runAlignment`). -/
+def RunsAligned {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature)
+    (A : CTAAdversary (lioModel cs codec)) (P0 : Keystore PubKey PrivKey)
+    (ps : List String) (j n : Nat) : Prop :=
+  ∀ (P' : Keystore PubKey PrivKey),
+    P' ∈ ((lioModel cs codec).genKeystore ps n).map Prod.fst →
+    ∀ (t : Term) (v0 v1 : Val × Label)
+      (S : Dist (List (RealInt Msg)) → Dist (List (RealInt Msg)))
+      (A2 : List (RealInt Msg) → Dist Bool),
+    (t, v0, v1, S, A2) ∈ (A ((lioModel cs codec).pub (P0 ++ P'))).map Prod.fst →
+    ∀ (D0 D1 : Dist (List (RealInt Msg))),
+    D0 ∈ ((lioModel cs codec).step (P0 ++ P')
+      ((lioModel cs codec).startLabel (P0 ++ P'))
+      ((lioModel cs codec).authorityOf P0)
+      ((lioModel cs codec).applyTerm t v0) S j).map Prod.fst →
+    D1 ∈ ((lioModel cs codec).step (P0 ++ P')
+      ((lioModel cs codec).startLabel (P0 ++ P'))
+      ((lioModel cs codec).authorityOf P0)
+      ((lioModel cs codec).applyTerm t v1) S j).map Prod.fst →
+    TracesAligned ((lioModel cs codec).authorityOf P0) D0 D1
+
+/-- The re-keying hypothesis (Step 1's cryptographic content): the
+    bridge experiment's guess distribution — where put `p`'s layer
+    encryption is under a fresh challenge key — agrees (up to `≈`)
+    with the boundary guess distribution at put `p` (`b = false`)
+    resp. `p + 1` (`b = true`), where every put is under the
+    keystore's layer key. Carried as a named hypothesis, in the
+    spirit of `CodecLength` and `BothHighHyps`: it is the one place
+    where the gap bound needs cryptography beyond the wrapper's own
+    CPA advantage, and it is NOT provable in this framework — see
+    the §28 header (shared-key correlation; an unbounded
+    distinguisher detects the re-keying; in the ppt setting it would
+    follow from CPA/DDH as a separate reduction, so the honest bound
+    would then need two CPA terms per gap; and it is a key-privacy
+    condition, not implied by CPA security). It is satisfiable: for
+    the toy cryptosystem (identity encryption) the layer key is
+    irrelevant, so the re-keyed and original traces coincide. -/
+def EncKeyIndep {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature) : Prop :=
+  ∀ (A : CTAAdversary (lioModel cs codec)) (P0 : Keystore PubKey PrivKey)
+    (ps : List String) (j n i p : Nat) (b : Bool),
+    (1 ≤ i) →
+    PutIndexConst cs codec A P0 ps j n i p →
+    RunsAligned cs codec A P0 ps j n →
+    Dist.prob (spliceGuessDist cs codec A P0 ps j n i b) (fun b => b) ≈
+      Dist.prob (boundaryGuessDist cs codec A P0 ps j n (p + if b then 1 else 0))
+        (fun b => b)
+
+/-- `absDiff` is congruent in both arguments under `≈`. -/
+theorem Frac.absDiff_congr {a a' b b' : Frac} (ha : a ≈ a') (hb : b ≈ b') :
+    Frac.absDiff a b ≈ Frac.absDiff a' b' := by
+  exact Frac.equiv_trans
+    (Frac.equiv_of_eq (Frac.absDiff_comm a b))
+    (Frac.equiv_trans (Frac.absDiff_congr_right ha)
+      (Frac.equiv_trans (Frac.equiv_of_eq (Frac.absDiff_comm b a'))
+        (Frac.absDiff_congr_right hb)))
+
+/-- The wrapper's `b`-th CPA experiment agrees (up to `≈`) with the
+    boundary guess distribution at put `p` (`b = false`) resp.
+    `p + 1` (`b = true`): Theorem A plus `EncKeyIndep`. -/
+theorem cpaExperiment_prob_equiv_boundaryGuessDist_prob {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature)
+    (A : CTAAdversary (lioModel cs codec)) (P0 : Keystore PubKey PrivKey)
+    (ps : List String) (j n i p : Nat) (b : Bool)
+    (hi : 1 ≤ i)
+    (hconst : PutIndexConst cs codec A P0 ps j n i p)
+    (hAlign : RunsAligned cs codec A P0 ps j n)
+    (hKeyIndep : EncKeyIndep cs codec) :
+    Dist.prob (cpaExperiment cs (cpaWrapper cs codec A P0 ps j n i) n b) (fun b => b) ≈
+      Dist.prob (boundaryGuessDist cs codec A P0 ps j n (p + if b then 1 else 0))
+        (fun b => b) :=
+  Frac.equiv_trans
+    (cpaExperiment_prob_eq_spliceGuessDist_prob cs codec A P0 ps j n i b)
+    (hKeyIndep A P0 ps j n i p b hi hconst hAlign)
+
+/-- The in-range gap bound: for `1 ≤ i`, with the put index of
+    position `i` constantly `p` and of `i + 1` constantly `p` or
+    `p + 1`, the runs skeleton-aligned, and the re-keying hypothesis,
+    the `i`-th adjacent-hybrid gap is at most the CPA advantage of
+    the wrapper targeting position `i`. This is the closest provable
+    form of the stated `hybridGap_le_cpa` def (§17.4): that def
+    quantifies over all `i < hybridCount` (including `0` and the
+    last gap `q − 1`) with no re-keying hypothesis, and is NOT
+    proved — the `i = 0` case needs a marginalisation argument and
+    the last gap needs `probB6_negligible` (see the §28 header). -/
+theorem hybridGap_le_cpa_in_range {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature)
+    (A : CTAAdversary (lioModel cs codec)) (P0 : Keystore PubKey PrivKey)
+    (ps : List String) (j n i p : Nat)
+    (hi : 1 ≤ i)
+    (hconst_i : PutIndexConst cs codec A P0 ps j n i p)
+    (hconst_succ : PutIndexConst cs codec A P0 ps j n (i + 1) p ∨
+      PutIndexConst cs codec A P0 ps j n (i + 1) (p + 1))
+    (hAlign : RunsAligned cs codec A P0 ps j n)
+    (hKeyIndep : EncKeyIndep cs codec) :
+    hybridGap cs codec A P0 ps j n i ≤
+      cpaAdvantage cs (cpaWrapper cs codec A P0 ps j n i) n := by
+  have h1 : hybridGap cs codec A P0 ps j n i ≤
+      boundaryGap cs codec A P0 ps j n p :=
+    hybridGap_le_boundaryGap cs codec A P0 ps j n i p hi hconst_i hconst_succ
+  have h2 : boundaryGap cs codec A P0 ps j n p ≈
+      cpaAdvantage cs (cpaWrapper cs codec A P0 ps j n i) n := by
+    show Frac.absDiff
+        (Dist.prob (boundaryGuessDist cs codec A P0 ps j n p) (fun b => b))
+        (Dist.prob (boundaryGuessDist cs codec A P0 ps j n (p + 1)) (fun b => b))
+      ≈ Frac.absDiff
+        (Dist.prob (cpaExperiment cs (cpaWrapper cs codec A P0 ps j n i) n false)
+          (fun b => b))
+        (Dist.prob (cpaExperiment cs (cpaWrapper cs codec A P0 ps j n i) n true)
+          (fun b => b))
+    have hf : Dist.prob (cpaExperiment cs (cpaWrapper cs codec A P0 ps j n i) n false)
+        (fun b => b) ≈
+        Dist.prob (boundaryGuessDist cs codec A P0 ps j n p) (fun b => b) :=
+      cpaExperiment_prob_equiv_boundaryGuessDist_prob cs codec A P0 ps j n i p
+        false hi hconst_i hAlign hKeyIndep
+    have ht : Dist.prob (cpaExperiment cs (cpaWrapper cs codec A P0 ps j n i) n true)
+        (fun b => b) ≈
+        Dist.prob (boundaryGuessDist cs codec A P0 ps j n (p + 1)) (fun b => b) :=
+      cpaExperiment_prob_equiv_boundaryGuessDist_prob cs codec A P0 ps j n i p
+        true hi hconst_i hAlign hKeyIndep
+    exact Frac.absDiff_congr (Frac.equiv_symm hf) (Frac.equiv_symm ht)
+  exact Frac.le_trans h1 (Frac.le_of_equiv h2)
+
+/-- Discharge of `RunsAligned` from `runAlignment_cond` (§27): the
+    §27 hypotheses, quantified over every sampled keystore and
+    choice (validity gives `lowEquivC` directly, since
+    `CTAChoice.valid` unfolds to `lowEquivC`), give skeleton
+    alignment of the two runs. -/
+theorem runsAligned_of_runAlignment {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature)
+    (A : CTAAdversary (lioModel cs codec)) (P0 : Keystore PubKey PrivKey)
+    (ps : List String) (j n : Nat)
+    (hCorrect : CryptoCorrect cs)
+    (hKeys : ∀ (P' : Keystore PubKey PrivKey),
+      P' ∈ ((lioModel cs codec).genKeystore ps n).map Prod.fst →
+      ∀ (l : Label), ∀ cl ∈ l.C ++ l.I, ∃ pk sk,
+        catKey (P0 ++ P') cl = some (pk, sk) ∧ KeyPair cs pk sk)
+    (hDesBind : ∀ (P' : Keystore PubKey PrivKey),
+      P' ∈ ((lioModel cs codec).genKeystore ps n).map Prod.fst →
+      DeserializeLabelBinding cs codec (P0 ++ P'))
+    (hStepKeys : StepKeysAgree ((lioModel cs codec).authorityOf P0))
+    (hPutS : ∀ (P' : Keystore PubKey PrivKey),
+      P' ∈ ((lioModel cs codec).genKeystore ps n).map Prod.fst →
+      ∀ (t : Term) (v0 v1 : Val × Label)
+        (S : Dist (List (RealInt Msg)) → Dist (List (RealInt Msg)))
+        (A2 : List (RealInt Msg) → Dist Bool),
+      (t, v0, v1, S, A2) ∈ (A ((lioModel cs codec).pub (P0 ++ P'))).map Prod.fst →
+      StrategyPutPreserving cs codec (P0 ++ P') ((lioModel cs codec).authorityOf P0) S)
+    (hBH : BothHighHyps ((lioModel cs codec).authorityOf P0))
+    (hRet : ∀ (P' : Keystore PubKey PrivKey),
+      P' ∈ ((lioModel cs codec).genKeystore ps n).map Prod.fst →
+      ∀ (t : Term) (v0 v1 : Val × Label)
+        (S : Dist (List (RealInt Msg)) → Dist (List (RealInt Msg)))
+        (A2 : List (RealInt Msg) → Dist Bool),
+      (t, v0, v1, S, A2) ∈ (A ((lioModel cs codec).pub (P0 ++ P'))).map Prod.fst →
+      ExcursionsReturn cs codec ((lioModel cs codec).authorityOf P0) S)
+    (hLow0 : ∀ (P' : Keystore PubKey PrivKey),
+      P' ∈ ((lioModel cs codec).genKeystore ps n).map Prod.fst →
+      labelLe ((lioModel cs codec).startLabel (P0 ++ P'))
+        ((lioModel cs codec).authorityOf P0))
+    (hComp : ∀ (pubs : List PubKey) (c : CTAChoice (lioModel cs codec)),
+      c ∈ (A pubs).map Prod.fst → compTriples c.1 = [])
+    (hValid : ∀ (pubs : List PubKey) (c : CTAChoice (lioModel cs codec)),
+      c ∈ (A pubs).map Prod.fst →
+        CTAChoice.valid (lioModel cs codec) ((lioModel cs codec).authorityOf P0) c)
+    (hSkel : ∀ (pubs : List PubKey) (c : CTAChoice (lioModel cs codec)),
+      c ∈ (A pubs).map Prod.fst →
+        StrategySkeletonPreserving ((lioModel cs codec).authorityOf P0) c.2.2.2.1) :
+    RunsAligned cs codec A P0 ps j n := by
+  intro P' hP' t v0 v1 S A2 hChoice D0 D1 hD0 hD1
+  -- Pin all of `runAlignment_cond`'s implicits (in particular `j`,
+  -- which no hypothesis determines) with an explicit ascription.
+  have hRA : runAlignment cs codec ((lioModel cs codec).authorityOf P0) (P0 ++ P')
+      ((lioModel cs codec).startLabel (P0 ++ P')) t v0 v1 S j :=
+    runAlignment_cond hCorrect (hKeys P' hP') (hDesBind P' hP') hStepKeys
+      (hPutS P' hP' t v0 v1 S A2 hChoice) hBH (hRet P' hP' t v0 v1 S A2 hChoice)
+      (hLow0 P' hP') (hComp _ _ hChoice) (hValid _ _ hChoice)
+  exact hRA (hValid _ _ hChoice) hStepKeys (hSkel _ _ hChoice) D0 hD0 D1 hD1
+
+/-- Discharge of `PutIndexConst` from `RunsAligned`: if the runs are
+    skeleton-aligned, the put index of position `i` is constant
+    across the traces of one run (`putIndex_const_of_aligned`), so
+    it suffices that some sampled trace has an `i`-th secret position
+    at put `p` (`hExist`) — the same `p` for every sampled keystore,
+    choice and step distribution. The nonemptiness of the `v1` step
+    distribution (`hD1`) is carried explicitly: `TracesAligned`
+    compares a `v0` trace against a `v1` trace, so a `v1` witness is
+    needed. Note the uniformity gap this does NOT close: `hExist`
+    must give the SAME `p` for all choices — different programs can
+    have different secret-put skeletons, so a global `PutIndexConst`
+    still needs the adversary's choices to share the put-index shape
+    at position `i`. -/
+theorem putIndexConst_of_runsAligned {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature)
+    (A : CTAAdversary (lioModel cs codec)) (P0 : Keystore PubKey PrivKey)
+    (ps : List String) (j n i p : Nat)
+    (hAlign : RunsAligned cs codec A P0 ps j n)
+    (hExist : ∀ (P' : Keystore PubKey PrivKey),
+      P' ∈ ((lioModel cs codec).genKeystore ps n).map Prod.fst →
+      ∀ (t : Term) (v0 v1 : Val × Label)
+        (S : Dist (List (RealInt Msg)) → Dist (List (RealInt Msg)))
+        (A2 : List (RealInt Msg) → Dist Bool),
+      (t, v0, v1, S, A2) ∈ (A ((lioModel cs codec).pub (P0 ++ P'))).map Prod.fst →
+      ∀ (D0 : Dist (List (RealInt Msg))),
+      D0 ∈ ((lioModel cs codec).step (P0 ++ P')
+        ((lioModel cs codec).startLabel (P0 ++ P'))
+        ((lioModel cs codec).authorityOf P0)
+        ((lioModel cs codec).applyTerm t v0) S j).map Prod.fst →
+      ∃ R0 ∈ D0.map Prod.fst,
+        putIndexOf cs (P0 ++ P') ((lioModel cs codec).authorityOf P0) R0 i = some p)
+    (hD1 : ∀ (P' : Keystore PubKey PrivKey),
+      P' ∈ ((lioModel cs codec).genKeystore ps n).map Prod.fst →
+      ∀ (t : Term) (v0 v1 : Val × Label)
+        (S : Dist (List (RealInt Msg)) → Dist (List (RealInt Msg)))
+        (A2 : List (RealInt Msg) → Dist Bool),
+      (t, v0, v1, S, A2) ∈ (A ((lioModel cs codec).pub (P0 ++ P'))).map Prod.fst →
+      ∃ D1 ∈ ((lioModel cs codec).step (P0 ++ P')
+        ((lioModel cs codec).startLabel (P0 ++ P'))
+        ((lioModel cs codec).authorityOf P0)
+        ((lioModel cs codec).applyTerm t v1) S j).map Prod.fst,
+      ∃ R1, R1 ∈ D1.map Prod.fst) :
+    PutIndexConst cs codec A P0 ps j n i p := by
+  intro P' hP' t v0 v1 S A2 hChoice D0 hD0 R0 hR0
+  obtain ⟨R0star, hR0star, hputstar⟩ := hExist P' hP' t v0 v1 S A2 hChoice D0 hD0
+  obtain ⟨D1, hD1, R1, hR1⟩ := hD1 P' hP' t v0 v1 S A2 hChoice
+  have hAlign' := hAlign P' hP' t v0 v1 S A2 hChoice D0 D1 hD0 hD1
+  have hconst := putIndex_const_of_aligned cs (P0 ++ P')
+    ((lioModel cs codec).authorityOf P0) D0 D1 i hAlign' ⟨R1, hR1⟩
+  rw [hconst R0 hR0 R0star hR0star]
+  exact hputstar
+/-! #### §29 — The keystore-embedding obstruction (the §28 fix, attempted)
+
+    (2026-12-01. This section attempts the fix proposed at the end of
+    the §28 header — redefine `cpaWrapper` to EMBED the challenge key
+    (the paper's design) instead of splicing — and finds that it is
+    obstructed in this framework, for a different and more basic
+    reason than the splicing obstruction of §28.
+
+    The embedding design (Design A): the wrapper generates the
+    simulated keystore with the challenge public key `pk` as the
+    target principal `q`'s public key, i.e. the entry for `q` is
+    `(pk, some sk_q)` where `sk_q` is the simulated private key the
+    wrapper generated. The program's runs under the wrapper then
+    encrypt ALL same-label puts under the challenge key, matching
+    the boundary trace's single-key distribution — so the
+    distributional identification would go through without
+    `EncKeyIndep`, and the in-range gap bound would lose its
+    strongest hypothesis.
+
+    Why it does not work — the round-trip break. The keystore entry
+    is shared by the confidentiality and the integrity layers:
+    `catKey P cl` resolves a clause to `(pk, sk)` and both
+    `encForLabel`/`decForLabel` (over `l.C`) and
+    `signForLabel`/`verifyForLabel` (over `l.I`) use the same entry.
+    Embedding `(pk, some sk_q)` with `pk ≠ pk_q` therefore makes
+    the entry a NON-genuine key pair: `KeyPair cs pk sk_q` is false
+    (the pair was never produced by `gen`). But `CryptoCorrect` —
+    decryption inverting encryption, verification accepting genuine
+    signatures — is only guaranteed for genuine pairs. For a
+    key-sensitive cryptosystem the round trip under the embedded
+    keystore FAILS, while the same round trip under the genuine
+    keystore succeeds. The fetch in `realStepFn` calls `deserialize`,
+    so a failed round trip means the program's behaviour under the
+    wrapper diverges from genuine-keystore runs whenever it fetches
+    a value stored under the target label — the wrapper's experiment
+    is no longer the experiment the gap bound needs.
+
+    What is proved here (all for one explicit correct cryptosystem,
+    `keySensitiveCrypto`, over the toy codec):
+
+    * `keySensitiveCrypto_correct`: the cryptosystem is correct
+      (`CryptoCorrect`): `gen n` produces the pair `(n, n)`, so
+      `KeyPair pk sk ↔ pk = sk`; encryption shifts the payload
+      version up by the public key and decryption shifts it down by
+      the private key (so a genuine pair round-trips, a mismatched
+      pair does not); signing tags the message with the private key
+      and verification checks the tag against the public key.
+
+    * Confidentiality break (`embedBreaksConf`): for the label
+      `embLabelC` with `C = [[q]]`, `I = []`, the round trip under
+      the embedded keystore `[("q", (3, some 5))]` FAILS — every
+      ciphertext outcome of `serialize` deserializes to `none`
+      (the version is shifted up by `3` at encryption and down by
+      `5` at decryption, so the decoded version `0` is below the
+      expected version `1` and the replay check rejects it) —
+      while under the genuine keystore `[("q", (5, some 5))]` the
+      same round trip succeeds (`genuineRoundTripConf`).
+
+    * Integrity break (`embedBreaksInt`): for the label `embLabelI`
+      with `C = []`, `I = [[q]]`, the round trip under the embedded
+      keystore FAILS — the signature is tagged `5` (the private
+      key) but verified against public key `3`, so verification
+      fails — while under the genuine keystore it succeeds
+      (`genuineRoundTripInt`).
+
+    * `embedObstruction`: the packaged statement — a correct
+      cryptosystem for which the embedded keystore breaks the
+      round trip in both layers while the genuine keystore
+      round-trips. Hence the distributional identification of the
+      wrapper's advantage with `boundaryGap` does NOT follow from
+      embedding alone, and the in-range gap bound
+      (`hybridGap_le_cpa_in_range`) keeps `EncKeyIndep` as a
+      hypothesis. The old theorem is NOT superseded: it remains the
+      best available gap bound, and the embedding fix proposed in
+      §28 is closed as obstructed.
+
+    Scope notes. The obstruction is about the GENERAL statement:
+    the identification must hold for every correct cryptosystem
+    (the gap bound quantifies over all `cs` with `CryptoCorrect`),
+    and here is one correct cryptosystem where embedding breaks
+    it. It does NOT say embedding fails for every cryptosystem:
+    for the toy cryptosystem (identity encryption, constant
+    signatures) the layer key is irrelevant and embedding works —
+    which is exactly why `EncKeyIndep` is satisfiable. It also
+    does not rule out the re-encryption design (Design B'): run
+    the program under the fully-known simulated keystore and
+    re-encrypt every layer under the target key to be under `pk`
+    in the continuation, so the program itself never runs under a
+    mismatched keystore. That design keeps the round trip intact
+    (the program only ever sees genuine keystores) and remains the
+    open path to removing `EncKeyIndep`. Nor does it rule out
+    embedding when the challenge key happens to coincide with the
+    simulated key — a coincidence, not a design.
+
+    A note on what the version shift models: a real key-sensitive
+    scheme (e.g. ElGamal) decrypts under a wrong key to garbage,
+    which fails `decode`/the key check; the version shift is the
+    minimal such model in this framework — it changes exactly the
+    quantity `deserialize` checks (`n ≤ n'`), and the shift is
+    invisible to genuine pairs. The signature tag is likewise the
+    minimal key-sensitive signature: `verify` accepts exactly the
+    signatures `sign` produced for the matching key. -/
+
+/-- Shift the version inside a `ToyMsg` payload up by `d`. -/
+def toyMsgShiftUp (d : Nat) : ToyMsg → ToyMsg
+  | .plain (v, k, n) => .plain (v, k, n + d)
+  | .bundled (v, k, n) ss => .bundled (v, k, n + d) ss
+
+/-- Shift the version inside a `ToyMsg` payload down by `d`
+    (truncating at `0`). -/
+def toyMsgShiftDown (d : Nat) : ToyMsg → ToyMsg
+  | .plain (v, k, n) => .plain (v, k, n - d)
+  | .bundled (v, k, n) ss => .bundled (v, k, n - d) ss
+
+/-- Shifting down by `d` inverts shifting up by `d`. -/
+theorem toyMsgShiftDown_shiftUp (d : Nat) (m : ToyMsg) :
+    toyMsgShiftDown d (toyMsgShiftUp d m) = m := by
+  cases m with
+  | plain x =>
+      obtain ⟨v, k, n⟩ := x
+      simp only [toyMsgShiftUp, toyMsgShiftDown, Nat.add_sub_cancel]
+  | bundled x ss =>
+      obtain ⟨v, k, n⟩ := x
+      simp only [toyMsgShiftUp, toyMsgShiftDown, Nat.add_sub_cancel]
+
+/-- A key-sensitive cryptosystem over `ToyMsg`: `gen n` produces the
+    pair `(n, n)`; encryption shifts the payload version up by the
+    public key, decryption shifts it down by the private key; signing
+    tags the message with the private key, verification checks the tag
+    against the public key. -/
+def keySensitiveCrypto : Cryptosystem ToyMsg ToyMsg String Nat Nat where
+  gen := fun n => Dist.pure (n, n)
+  enc := fun pk m => Dist.pure (toyMsgShiftUp pk m)
+  dec := fun sk c => toyMsgShiftDown sk c
+  sign := fun sk _m => Dist.pure (toString sk)
+  verify := fun pk _m s => decide (s = toString pk)
+  len := fun _ => 0
+
+theorem keySensitiveCrypto_gen (n : Nat) :
+    keySensitiveCrypto.gen n = Dist.pure (n, n) := rfl
+
+theorem keySensitiveCrypto_enc (pk : Nat) (m : ToyMsg) :
+    keySensitiveCrypto.enc pk m = Dist.pure (toyMsgShiftUp pk m) := rfl
+
+theorem keySensitiveCrypto_dec (sk : Nat) (c : ToyMsg) :
+    keySensitiveCrypto.dec sk c = toyMsgShiftDown sk c := rfl
+
+theorem keySensitiveCrypto_sign (sk : Nat) (m : ToyMsg) :
+    keySensitiveCrypto.sign sk m = Dist.pure (toString sk) := rfl
+
+theorem keySensitiveCrypto_verify (pk : Nat) (m : ToyMsg) (s : String) :
+    keySensitiveCrypto.verify pk m s = decide (s = toString pk) := rfl
+
+/-- The genuine key pairs of `keySensitiveCrypto` are exactly the
+    diagonal pairs. -/
+theorem keyPair_keySensitiveCrypto {pk sk : Nat} :
+    KeyPair keySensitiveCrypto pk sk ↔ pk = sk := by
+  constructor
+  · intro hkp
+    obtain ⟨n, hn⟩ := hkp
+    rw [keySensitiveCrypto_gen] at hn
+    simp only [Dist.pure, List.map_cons, List.map_nil, List.mem_singleton,
+      Prod.mk.injEq] at hn
+    obtain ⟨h1, h2⟩ := hn
+    exact h1.trans h2.symm
+  · intro h
+    subst h
+    refine ⟨pk, ?_⟩
+    rw [keySensitiveCrypto_gen]
+    simp [Dist.pure]
+
+/-- `keySensitiveCrypto` is correct: genuine pairs round-trip, and
+    genuine signatures verify. -/
+theorem keySensitiveCrypto_correct : CryptoCorrect keySensitiveCrypto := by
+  constructor
+  · intro pk sk hkp m c hc
+    rw [keyPair_keySensitiveCrypto] at hkp
+    subst hkp
+    rw [keySensitiveCrypto_enc] at hc
+    simp only [Dist.pure, List.map_cons, List.map_nil, List.mem_singleton] at hc
+    subst hc
+    rw [keySensitiveCrypto_dec]
+    exact toyMsgShiftDown_shiftUp _ m
+  · intro pk sk hkp m s hs
+    rw [keyPair_keySensitiveCrypto] at hkp
+    subst hkp
+    rw [keySensitiveCrypto_sign] at hs
+    simp only [Dist.pure, List.map_cons, List.map_nil, List.mem_singleton] at hs
+    subst hs
+    rw [keySensitiveCrypto_verify]
+    simp
+
+/-- The genuine keystore: `q` holds the genuine pair `(5, 5)`. -/
+def embPgen : Keystore Nat Nat := [("q", (5, some 5))]
+
+/-- The embedded keystore: `q`'s public key is replaced by the
+    challenge key `3` while the private key stays `5` — a non-genuine
+    pair, exactly as Design A embeds. -/
+def embPemb : Keystore Nat Nat := [("q", (3, some 5))]
+
+/-- The confidentiality label: one clause `[q]`, no integrity. -/
+def embLabelC : Label := ⟨[["q"]], [], []⟩
+
+/-- The integrity label: no confidentiality, one clause `[q]`. -/
+def embLabelI : Label := ⟨[], [["q"]], []⟩
+
+/-- The stored value and key for the round-trip counterexamples. -/
+def embVal : Val := .str "secret"
+def embKey : Val := .str "key"
+
+/-- Serializing under the embedded keystore (confidentiality label):
+    the unique ciphertext has version `1 + 3 = 4`. -/
+theorem serialize_emb_conf :
+    (serialize keySensitiveCrypto toyCodec embPemb embLabelC embVal embKey 1).map Prod.fst =
+      [ToyMsg.bundled (embVal, embKey, 4) []] := by
+  rfl
+
+/-- Deserializing that ciphertext under the embedded keystore fails:
+    decryption shifts the version down by `5` (`4 - 5 = 0`), and the
+    replay check `1 ≤ 0` rejects it. -/
+theorem deserialize_emb_conf :
+    deserialize keySensitiveCrypto toyCodec embPemb embLabelC
+        (ToyMsg.bundled (embVal, embKey, 4) []) embKey 1 = none := by
+  rfl
+
+/-- Serializing under the genuine keystore (confidentiality label):
+    the unique ciphertext has version `1 + 5 = 6`. -/
+theorem serialize_gen_conf :
+    (serialize keySensitiveCrypto toyCodec embPgen embLabelC embVal embKey 1).map Prod.fst =
+      [ToyMsg.bundled (embVal, embKey, 6) []] := by
+  rfl
+
+/-- Deserializing that ciphertext under the genuine keystore succeeds:
+    decryption shifts the version down by `5` (`6 - 5 = 1`), the
+    checks pass, and the integrity component is empty. -/
+theorem deserialize_gen_conf :
+    deserialize keySensitiveCrypto toyCodec embPgen embLabelC
+        (ToyMsg.bundled (embVal, embKey, 6) []) embKey 1 =
+      some (embVal, embLabelC) := by
+  rfl
+
+/-- Confidentiality break: under the embedded keystore, the
+    store-layer round trip FAILS for the confidentiality label. -/
+theorem embedBreaksConf :
+    ∀ c ∈ (serialize keySensitiveCrypto toyCodec embPemb embLabelC embVal embKey 1).map Prod.fst,
+      deserialize keySensitiveCrypto toyCodec embPemb embLabelC c embKey 1 = none := by
+  intro c hc
+  rw [serialize_emb_conf] at hc
+  simp only [List.mem_singleton] at hc
+  subst hc
+  exact deserialize_emb_conf
+
+/-- Under the genuine keystore, the same round trip succeeds. -/
+theorem genuineRoundTripConf :
+    ∀ c ∈ (serialize keySensitiveCrypto toyCodec embPgen embLabelC embVal embKey 1).map Prod.fst,
+      deserialize keySensitiveCrypto toyCodec embPgen embLabelC c embKey 1 =
+        some (embVal, embLabelC) := by
+  intro c hc
+  rw [serialize_gen_conf] at hc
+  simp only [List.mem_singleton] at hc
+  subst hc
+  exact deserialize_gen_conf
+
+/-- Serializing under the embedded keystore (integrity label): the
+    unique ciphertext carries the signature `"5"` (tagged with the
+    private key) and version `1` (no confidentiality layer). -/
+theorem serialize_emb_int :
+    (serialize keySensitiveCrypto toyCodec embPemb embLabelI embVal embKey 1).map Prod.fst =
+      [ToyMsg.bundled (embVal, embKey, 1) ["5"]] := by
+  rfl
+
+/-- Deserializing that ciphertext under the embedded keystore fails:
+    the signature `"5"` is verified against public key `3`. -/
+theorem deserialize_emb_int :
+    deserialize keySensitiveCrypto toyCodec embPemb embLabelI
+        (ToyMsg.bundled (embVal, embKey, 1) ["5"]) embKey 1 = none := by
+  rfl
+
+/-- Serializing under the genuine keystore (integrity label): the same
+    ciphertext, since signing uses the private key `5` in both. -/
+theorem serialize_gen_int :
+    (serialize keySensitiveCrypto toyCodec embPgen embLabelI embVal embKey 1).map Prod.fst =
+      [ToyMsg.bundled (embVal, embKey, 1) ["5"]] := by
+  rfl
+
+/-- Deserializing under the genuine keystore succeeds: the signature
+    `"5"` verifies against public key `5`. -/
+theorem deserialize_gen_int :
+    deserialize keySensitiveCrypto toyCodec embPgen embLabelI
+        (ToyMsg.bundled (embVal, embKey, 1) ["5"]) embKey 1 =
+      some (embVal, embLabelI) := by
+  rfl
+
+/-- Integrity break: under the embedded keystore, the store-layer
+    round trip FAILS for the integrity label. -/
+theorem embedBreaksInt :
+    ∀ c ∈ (serialize keySensitiveCrypto toyCodec embPemb embLabelI embVal embKey 1).map Prod.fst,
+      deserialize keySensitiveCrypto toyCodec embPemb embLabelI c embKey 1 = none := by
+  intro c hc
+  rw [serialize_emb_int] at hc
+  simp only [List.mem_singleton] at hc
+  subst hc
+  exact deserialize_emb_int
+
+/-- Under the genuine keystore, the same round trip succeeds. -/
+theorem genuineRoundTripInt :
+    ∀ c ∈ (serialize keySensitiveCrypto toyCodec embPgen embLabelI embVal embKey 1).map Prod.fst,
+      deserialize keySensitiveCrypto toyCodec embPgen embLabelI c embKey 1 =
+        some (embVal, embLabelI) := by
+  intro c hc
+  rw [serialize_gen_int] at hc
+  simp only [List.mem_singleton] at hc
+  subst hc
+  exact deserialize_gen_int
+
+/-- The keystore-embedding obstruction (Design A): a correct
+    cryptosystem for which the embedded keystore breaks the
+    store-layer round trip in both layers while the genuine keystore
+    round-trips. Hence the distributional identification of the
+    wrapper's advantage with `boundaryGap` does NOT follow from
+    embedding alone, and `hybridGap_le_cpa_in_range` keeps
+    `EncKeyIndep` as a hypothesis. -/
+theorem embedObstruction :
+    CryptoCorrect keySensitiveCrypto ∧
+    (∀ c ∈ (serialize keySensitiveCrypto toyCodec embPgen embLabelC embVal embKey 1).map Prod.fst,
+      deserialize keySensitiveCrypto toyCodec embPgen embLabelC c embKey 1 =
+        some (embVal, embLabelC)) ∧
+    (∀ c ∈ (serialize keySensitiveCrypto toyCodec embPemb embLabelC embVal embKey 1).map Prod.fst,
+      deserialize keySensitiveCrypto toyCodec embPemb embLabelC c embKey 1 = none) ∧
+    (∀ c ∈ (serialize keySensitiveCrypto toyCodec embPgen embLabelI embVal embKey 1).map Prod.fst,
+      deserialize keySensitiveCrypto toyCodec embPgen embLabelI c embKey 1 =
+        some (embVal, embLabelI)) ∧
+    (∀ c ∈ (serialize keySensitiveCrypto toyCodec embPemb embLabelI embVal embKey 1).map Prod.fst,
+      deserialize keySensitiveCrypto toyCodec embPemb embLabelI c embKey 1 = none) :=
+  ⟨keySensitiveCrypto_correct, genuineRoundTripConf, embedBreaksConf,
+   genuineRoundTripInt, embedBreaksInt⟩
+/-! #### §30 — Design B': re-encryption in the continuation
+
+    (2026-12-01. This section builds the re-encryption design
+    (Design B'), the open path named at the end of §28 and in the
+    §29 scope note, and determines precisely what it does and does
+    not achieve.
+
+    THE DESIGN. The wrapper runs the program under the fully-known
+    simulated keystore (genuine key pairs only — the program never
+    sees a mismatched keystore, so the store-layer round trip is
+    intact, unlike Design A / §29). In the continuation, after the
+    CPA experiment delivers the challenge ciphertext `c` (an
+    encryption of the `b`-th candidate layer input under the fresh
+    challenge key `pk`), the wrapper RE-ENCRYPTS the hybrid trace:
+    every encryption layer whose key is the target layer's key is
+    re-encrypted under `pk` — the other puts' corresponding layers
+    (decrypt with the known simulated private keys, re-encrypt
+    under `pk`, re-apply the outer layers), and put `p`'s own layer
+    is the challenge ciphertext itself, re-encrypted under the
+    outer layers (as in `spliceTraces`). So the wrapper's output
+    trace has ALL layers under the target key under ONE key (`pk`),
+    matching the boundary trace's single-key structure — the
+    correlation that broke the splice design (§28) is gone: no put
+    is under a different key from the others.
+
+    How the target key is identified. The target layer is layer
+    `layer` of put `p`, i.e. the `layer`-th confidentiality clause
+    of put `p`'s label that resolves in the keystore. A layer is
+    identified by its RESOLVING PRINCIPAL: `catKeyPr` is `catKey`
+    with the principal kept, so `catKeysPr P l.C` is the
+    (principal, key-pair) list parallel to `catKeys P l.C`, and the
+    target principal `q*` is the principal of the target layer.
+    Re-encryption replaces the public key of every layer whose
+    resolving principal is `q*`. This needs only `DecidableEq
+    String` (principals are names), never an equality on the key
+    types themselves. One limitation, stated explicitly: if two
+    distinct principals hold the SAME key pair in the keystore, a
+    layer resolving to the other principal is not re-keyed (the
+    principal, not the pair, is the identifier). For generated
+    keystores this is the generic case; the degenerate shared-pair
+    case would leave a residual mix, and the hypothesis below
+    would have to cover it.
+
+    WHAT IS PROVED HERE.
+
+    * Re-encryption primitives (`rekeyMsg`, `rekeyTrace`):
+      decrypt with the known keystore keys, re-encrypt under the
+      new key list.
+    * `rekeyMsg_distrib` — the key distributional lemma:
+      re-encrypting a genuine layered ciphertext gives (as a
+      `Dist` equality) a FRESH layered encryption under the new
+      key list. Re-encryption is distributionally transparent:
+      the only change is the key.
+    * `rekeyMsg_correct` — re-encryption preserves the plaintext:
+      decrypting the re-encrypted ciphertext under the new key
+      list (with the genuine challenge pair `(pk, sk)`) recovers
+      the original message.
+    * `cpaWrapperB` — the Design B' wrapper, and
+      `spliceGuessDistB` — its bridge experiment.
+    * Theorem A' (`cpaExperiment_prob_eq_spliceGuessDistB_prob`):
+      the wrapper-B' experiment and the bridge experiment have the
+      same guess probability (exact plumbing, as in §28 Theorem A).
+    * The in-range gap bound for the new wrapper
+      (`hybridGap_le_cpa_in_range_B`): for `1 ≤ i`, under
+      `PutIndexConst`, `RunsAligned`, and the new re-keying
+      hypothesis `EncKeyReind`, the gap is at most the CPA
+      advantage of `cpaWrapperB`. `EncKeyIndep` is NOT assumed.
+
+    WHAT IS NOT PROVED — THE PRECISE OBSTRUCTION. The new
+    hypothesis `EncKeyReind` (the re-encrypted experiment's guess
+    distribution agrees with the boundary guess distribution) is
+    still a HYPOTHESIS, not a theorem, and it is NOT provable in
+    this framework, for a reason that is now sharp enough to state
+    exactly. The re-encryption removes the CORRELATION (the mixed
+    key structure), but it cannot remove the KEY IDENTITY: the
+    boundary trace's layers are under the keystore key `pk*`,
+    which the distinguisher KNOWS (it received `pub P`, and the
+    target principal is in the keystore), while the wrapper's
+    layers are under the fresh challenge key `pk`, which it does
+    not know. The distinguisher knows the plaintexts (it chose
+    the program), so it can test a ciphertext against the KNOWN
+    key: it computes `encLayers` under the keystore's public keys
+    for the known bundle and checks whether the observed
+    ciphertext is among the outcomes (`Dist` is a finite list —
+    support membership is computable, no discrete logarithm and
+    no private key needed). In the boundary experiment the check
+    passes with probability 1; in the wrapper experiment it
+    passes only if `pk = pk*`. So an unbounded distinguisher
+    detects the re-keying, and the exact identification is FALSE
+    in general — for the same fundamental reason as §28, relocated
+    from "one put under a fresh key" to "all puts under a fresh
+    key". The re-encryption design therefore does NOT remove the
+    re-keying hypothesis; it restates it in its pure form — a
+    key-privacy (IK-CPA) condition on a uniformly re-keyed trace,
+    rather than a mixed-correlation condition on a spliced trace.
+    That is a genuine clarification (the assumption is now a
+    standard key-privacy property, and the round trip is intact),
+    but the hypothesis is inherent to the unbounded-adversary
+    framework: discharging it needs the ppt model, where the
+    support-membership test is infeasible (the DDH-type
+    distinction becomes negligible). The old bound
+    (`hybridGap_le_cpa_in_range`, §28) is NOT superseded: it
+    remains the best available gap bound for the splice wrapper,
+    and the B' bound below is its counterpart for the
+    re-encryption wrapper, under the corresponding hypothesis.
+
+    WHAT REMAINS (for the assembly, Step 5 — out of scope here):
+    the equal-length property of `cpaWrapperB`'s messages
+    (`cpaWrapperB_msgs_equalLength`, mirroring
+    `cpaWrapper_msgs_equalLength` §19.2 — the same proof, since
+    B' returns the same two layer inputs), and swapping
+    `ctaBound_lio` to the B' wrapper. -/
+
+/-! ##### §30.1 — Principal-tagged category keys -/
+
+/-- The category key for one clause, with the resolving principal
+    kept: the first principal in the clause that holds a private
+    key in the keystore. Parallel to `catKey` (§12.5); the
+    principal is needed because re-encryption (§30.2) identifies
+    a layer by its resolving principal, not by its key pair
+    (key types carry no `DecidableEq`). -/
+def catKeyPr {PubKey PrivKey : Type} (P : Keystore PubKey PrivKey)
+    (cl : Clause) : Option (String × (PubKey × PrivKey)) :=
+  match cl with
+  | [] => none
+  | p :: rest =>
+      match P.lookup p with
+      | some (pk, some sk) => some (p, (pk, sk))
+      | _ => catKeyPr P rest
+
+/-- The principal-tagged category keys for a list of clauses, in
+    order, skipping clauses with no resolvable key. Parallel to
+    `catKeys` (§12.5). -/
+def catKeysPr {PubKey PrivKey : Type} (P : Keystore PubKey PrivKey)
+    (cls : List Clause) : List (String × (PubKey × PrivKey)) :=
+  cls.filterMap (catKeyPr P)
+
+/-- Forgetting the principal recovers `catKey`. -/
+theorem catKeyPr_eq_catKey {PubKey PrivKey : Type} {P : Keystore PubKey PrivKey}
+    {cl : Clause} :
+    (catKeyPr P cl).map Prod.snd = catKey P cl := by
+  induction cl with
+  | nil => rfl
+  | cons p rest ih =>
+      simp only [catKeyPr, catKey]
+      cases h : P.lookup p with
+      | none => exact ih
+      | some pair =>
+          obtain ⟨pk, skOpt⟩ := pair
+          cases skOpt with
+          | none => exact ih
+          | some sk => rfl
+
+/-- `filterMap` respects pointwise equality of the functions on
+    the list's elements. (Lean core has no `List.filterMap_congr`.) -/
+theorem filterMap_congr_mem {α β : Type} {f g : α → Option β} {l : List α}
+    (h : ∀ x ∈ l, f x = g x) : l.filterMap f = l.filterMap g := by
+  induction l with
+  | nil => rfl
+  | cons a rest ih =>
+      have ha : f a = g a := h a (List.mem_cons_self _ _)
+      have hrest : ∀ x ∈ rest, f x = g x :=
+        fun x hx => h x (List.mem_cons_of_mem _ hx)
+      simp only [List.filterMap_cons, ha]
+      cases _hg : g a with
+      | none => exact ih hrest
+      | some b => rw [ih hrest]
+
+/-- Forgetting the principals recovers `catKeys`: the tagged list
+    is positionally aligned with the untagged one. -/
+theorem catKeysPr_map_snd {PubKey PrivKey : Type} {P : Keystore PubKey PrivKey}
+    {cls : List Clause} :
+    (catKeysPr P cls).map Prod.snd = catKeys P cls := by
+  simp only [catKeysPr, catKeys, List.map_filterMap]
+  exact filterMap_congr_mem (fun cl _ => catKeyPr_eq_catKey)
+
+/-! ##### §30.2 — Key-list re-keying and message re-encryption -/
+
+/-- Replace the public key of every layer whose resolving principal
+    is `q` with `pk` (private keys untouched — `encLayers` ignores
+    them). The input is the principal-tagged key list
+    (`catKeysPr P l.C`); the output is an ordinary key list, so
+    `encLayers`/`decLayers` apply directly. -/
+def rekeyKeysPr {PubKey PrivKey : Type} (q : String) (pk : PubKey)
+    (ks : List (String × (PubKey × PrivKey))) : List (PubKey × PrivKey) :=
+  ks.map fun (pr, (pk_i, sk_i)) => if pr = q then (pk, sk_i) else (pk_i, sk_i)
+
+/-- The key list for DECRYPTING a re-keyed ciphertext: as
+    `rekeyKeysPr`, but the replaced pair is the genuine challenge
+    pair `(pk, sk)`, so `decLayers` inverts the re-encryption
+    (`rekeyMsg_correct`). -/
+def rekeyKeysPrDec {PubKey PrivKey : Type} (q : String) (pk : PubKey) (sk : PrivKey)
+    (ks : List (String × (PubKey × PrivKey))) : List (PubKey × PrivKey) :=
+  ks.map fun (pr, (pk_i, sk_i)) => if pr = q then (pk, sk) else (pk_i, sk_i)
+
+/-- The two re-keyed lists agree on public keys, so encryption
+    under one is encryption under the other
+    (`encLayers_eq_of_map_fst_eq`). -/
+theorem rekeyKeysPr_map_fst_eq {PubKey PrivKey : Type}
+    (q : String) (pk : PubKey) (sk : PrivKey)
+    (ks : List (String × (PubKey × PrivKey))) :
+    (rekeyKeysPr q pk ks).map Prod.fst =
+      (rekeyKeysPrDec q pk sk ks).map Prod.fst := by
+  induction ks with
+  | nil => rfl
+  | cons head rest ih =>
+      obtain ⟨pr, pk_i, sk_i⟩ := head
+      show ((if pr = q then (pk, sk_i) else (pk_i, sk_i)) ::
+          rekeyKeysPr q pk rest).map Prod.fst =
+        ((if pr = q then (pk, sk) else (pk_i, sk_i)) ::
+          rekeyKeysPrDec q pk sk rest).map Prod.fst
+      simp only [List.map_cons, ih]
+      split <;> rfl
+
+/-- Layered encryption depends only on the public-key components
+    of the key list (the private keys are ignored by `encLayers`). -/
+theorem encLayers_eq_of_map_fst_eq {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (ks ks' : List (PubKey × PrivKey)) (m : Msg)
+    (h : ks.map Prod.fst = ks'.map Prod.fst) :
+    encLayers cs ks m = encLayers cs ks' m := by
+  induction ks generalizing ks' m with
+  | nil =>
+      cases ks' with
+      | nil => rfl
+      | cons _ _ => simp at h
+  | cons head rest ih =>
+      obtain ⟨pk, sk⟩ := head
+      cases ks' with
+      | nil => simp at h
+      | cons head' rest' =>
+          obtain ⟨pk', sk'⟩ := head'
+          simp only [List.map_cons, List.cons.injEq] at h
+          obtain ⟨hpk, hrest⟩ := h
+          subst hpk
+          show Dist.bind (cs.enc pk m) (encLayers cs rest) =
+            Dist.bind (cs.enc pk m) (encLayers cs rest')
+          rw [show encLayers cs rest = encLayers cs rest' from
+            funext fun m' => ih rest' m' hrest]
+
+/-- Every pair in the decryption re-keyed list is genuine: either
+    an original pair (genuine by `hPairs`) or the challenge pair
+    (genuine by `hkp`). -/
+theorem keyPair_of_mem_rekeyKeysPrDec {Msg Signature PubKey PrivKey : Type}
+    {cs : Cryptosystem Msg Msg Signature PubKey PrivKey}
+    (ks : List (String × (PubKey × PrivKey))) (q : String) (pk : PubKey)
+    (sk : PrivKey) (hkp : KeyPair cs pk sk)
+    (hPairs : ∀ pk' sk', (pk', sk') ∈ ks.map Prod.snd → KeyPair cs pk' sk')
+    {pk' : PubKey} {sk' : PrivKey}
+    (hmem : (pk', sk') ∈ rekeyKeysPrDec q pk sk ks) :
+    KeyPair cs pk' sk' := by
+  simp only [rekeyKeysPrDec, List.mem_map] at hmem
+  obtain ⟨⟨pr, pk_i, sk_i⟩, hmem, heq⟩ := hmem
+  by_cases hq : pr = q
+  · rw [if_pos hq] at heq
+    rw [Prod.mk.injEq] at heq
+    obtain ⟨rfl, rfl⟩ := heq
+    exact hkp
+  · rw [if_neg hq] at heq
+    rw [Prod.mk.injEq] at heq
+    obtain ⟨rfl, rfl⟩ := heq
+    apply hPairs
+    exact List.mem_map_of_mem Prod.snd hmem
+
+/-- Re-encrypt one layered ciphertext under the re-keyed key list:
+    decrypt with the original (keystore) keys, re-encrypt with the
+    target principal's public key replaced by `pk`. The `ks`
+    argument is the principal-tagged key list for the put's label
+    (`catKeysPr P l.C`); its untagged form is the key list the
+    ciphertext was encrypted under. -/
+def rekeyMsg {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (ks : List (String × (PubKey × PrivKey))) (q : String) (pk : PubKey)
+    (c : Msg) : Dist Msg :=
+  encLayers cs (rekeyKeysPr q pk ks) (decLayers cs (ks.map Prod.snd) c)
+
+/-- The key distributional lemma: re-encrypting a genuine layered
+    ciphertext is (as a distribution) a FRESH layered encryption
+    under the re-keyed key list. Re-encryption is distributionally
+    transparent: the only change is the key. The hypothesis
+    `hPairs` is the genuineness of the original key list; the
+    ciphertext must be an outcome of encrypting `m` under it. -/
+theorem rekeyMsg_distrib {Msg Signature PubKey PrivKey : Type}
+    {cs : Cryptosystem Msg Msg Signature PubKey PrivKey}
+    (hCorrect : CryptoCorrect cs)
+    (ks : List (String × (PubKey × PrivKey))) (q : String) (pk : PubKey)
+    (m : Msg)
+    (hPairs : ∀ pk' sk', (pk', sk') ∈ ks.map Prod.snd → KeyPair cs pk' sk')
+    (c : Msg) (hc : c ∈ (encLayers cs (ks.map Prod.snd) m).map Prod.fst) :
+    rekeyMsg cs ks q pk c =
+      encLayers cs (rekeyKeysPr q pk ks) m := by
+  show encLayers cs (rekeyKeysPr q pk ks)
+      (decLayers cs (ks.map Prod.snd) c) =
+    encLayers cs (rekeyKeysPr q pk ks) m
+  rw [decLayers_encLayers hCorrect (ks.map Prod.snd) m hPairs c hc]
+
+/-- Re-encryption preserves the plaintext: every outcome of
+    re-encrypting a genuine layered ciphertext decrypts (under the
+    re-keyed list with the genuine challenge pair) back to the
+    original message. The challenge pair must be genuine
+    (`hkp`); the original pairs must be genuine (`hPairs`). -/
+theorem rekeyMsg_correct {Msg Signature PubKey PrivKey : Type}
+    {cs : Cryptosystem Msg Msg Signature PubKey PrivKey}
+    (hCorrect : CryptoCorrect cs)
+    (ks : List (String × (PubKey × PrivKey))) (q : String) (pk : PubKey)
+    (sk : PrivKey) (hkp : KeyPair cs pk sk)
+    (m : Msg)
+    (hPairs : ∀ pk' sk', (pk', sk') ∈ ks.map Prod.snd → KeyPair cs pk' sk')
+    (c : Msg) (hc : c ∈ (encLayers cs (ks.map Prod.snd) m).map Prod.fst) :
+    ∀ c' ∈ (rekeyMsg cs ks q pk c).map Prod.fst,
+      decLayers cs (rekeyKeysPrDec q pk sk ks) c' = m := by
+  intro c' hc'
+  have hdist := rekeyMsg_distrib hCorrect ks q pk m hPairs c hc
+  rw [hdist] at hc'
+  have henc : encLayers cs (rekeyKeysPr q pk ks) m =
+      encLayers cs (rekeyKeysPrDec q pk sk ks) m :=
+    encLayers_eq_of_map_fst_eq cs _ _ m (rekeyKeysPr_map_fst_eq q pk sk ks)
+  rw [henc] at hc'
+  have hPairsDec : ∀ pk'' sk'', (pk'', sk'') ∈ rekeyKeysPrDec q pk sk ks →
+      KeyPair cs pk'' sk'' :=
+    fun pk'' sk'' hmem => keyPair_of_mem_rekeyKeysPrDec ks q pk sk hkp hPairs hmem
+  exact decLayers_encLayers hCorrect (rekeyKeysPrDec q pk sk ks) m hPairsDec c' hc'
+
+/-! ##### §30.3 — Trace-level re-encryption -/
+
+/-- Re-encrypt a whole trace under the re-keyed key list: every
+    `putBits` entry's ciphertext is re-encrypted (decrypt with the
+    keystore keys, re-encrypt with the target principal's key
+    replaced by `pk`); `skip`s are untouched. Labels, keys and the
+    trace skeleton are unchanged — the re-encryption touches only
+    ciphertexts. -/
+def rekeyTrace {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (P : Keystore PubKey PrivKey) (q : String) (pk : PubKey)
+    (R : List (RealInt Msg)) : Dist (List (RealInt Msg)) :=
+  match R with
+  | [] => Dist.pure []
+  | .skip :: rest =>
+      Dist.bind (rekeyTrace cs P q pk rest) fun rest' =>
+        Dist.pure (.skip :: rest')
+  | .putBits c l k :: rest =>
+      Dist.bind (rekeyMsg cs (catKeysPr P l.C) q pk c) fun c' =>
+        Dist.bind (rekeyTrace cs P q pk rest) fun rest' =>
+          Dist.pure (.putBits c' l k :: rest')
+/-! ##### §30.4 — The B' splice -/
+
+/-- `spliceTracesGo` (§15.3) with the outer-layer key list
+    abstracted: `kl l` is the key list whose `List.drop layer`
+    encrypts the challenge ciphertext at put `p`. With
+    `kl = fun l => catKeys P l.C` this is `spliceTracesGo`; with
+    the re-keyed list it is the B' splice below. -/
+def spliceTracesGoK {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (kl : Label → List (PubKey × PrivKey)) (ell : Label)
+    (r0 : List (RealInt Msg)) (r1secrets : List (Label × Val × Msg))
+    (idx p layer : Nat) (c : Msg) (acc : List (RealInt Msg)) :
+    Dist (List (RealInt Msg)) :=
+  match r0 with
+  | [] => Dist.pure acc.reverse
+  | .skip :: rest =>
+      spliceTracesGoK cs kl ell rest r1secrets idx p layer c (.skip :: acc)
+  | .putBits c0 l0 k0 :: rest =>
+      if impDec ell.C l0.C then
+        spliceTracesGoK cs kl ell rest r1secrets idx p layer c
+          (.putBits c0 l0 k0 :: acc)
+      else if idx < p then
+        match r1secrets with
+        | [] => spliceTracesGoK cs kl ell rest [] (idx + 1) p layer c
+            (.putBits c0 l0 k0 :: acc)
+        | (l1, k1, c1) :: r1rest =>
+            spliceTracesGoK cs kl ell rest r1rest (idx + 1) p layer c
+              (.putBits c1 l1 k1 :: acc)
+      else if idx = p then
+        Dist.bind (encLayers cs (List.drop layer (kl l0)) c) fun c' =>
+          spliceTracesGoK cs kl ell rest r1secrets (idx + 1) p layer c
+            (.putBits c' l0 k0 :: acc)
+      else
+        spliceTracesGoK cs kl ell rest r1secrets (idx + 1) p layer c
+          (.putBits c0 l0 k0 :: acc)
+
+/-- The B' splice: `spliceTraces` (§15.3) with the outer layers of
+    put `p` encrypted under the re-keyed key list (the target
+    principal `q`'s public key replaced by `pk`). The traces `R0`,
+    `R1` are the RE-ENCRYPTED traces (from `rekeyTrace`), so their
+    puts are already under the re-keyed keys; only put `p`'s
+    challenge ciphertext needs the outer layers applied, under the
+    same re-keyed list. -/
+def spliceTracesB {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (P : Keystore PubKey PrivKey) (q : String) (pk : PubKey) (ell : Label)
+    (R0 R1 : List (RealInt Msg)) (p layer : Nat) (c : Msg) :
+    Dist (List (RealInt Msg)) :=
+  spliceTracesGoK cs (fun l => rekeyKeysPr q pk (catKeysPr P l.C)) ell
+    R0 (secretPuts ell R1) 0 p layer c []
+
+/-! ##### §30.5 — The Design B' wrapper -/
+
+/-- The Design B' CPA wrapper `B'(A, P0, ps, j, n, i)`: as
+    `cpaWrapper` (§15.3), but the continuation re-encrypts the
+    hybrid trace under the challenge key instead of splicing the
+    challenge ciphertext into a keystore-key trace. The wrapper
+    runs the program twice under the simulated keystore, decrypts
+    the `i`-th secret encryption's two candidate plaintexts from
+    the two traces (possible because every key of the simulated
+    keystore is known), and returns them with the continuation
+    that re-encrypts both traces under the challenge key `pk`
+    (the target layer's principal `q*` resolved from put `p`'s
+    label in `R0`), splices the challenge ciphertext into the
+    re-encrypted traces under the re-keyed outer layers
+    (`spliceTracesB`), and runs `A`'s guess on it. The challenge
+    public key `pk` is now USED (unlike in `cpaWrapper`, where it
+    is ignored): it is the re-encryption key. If the two runs
+    misalign at position `i`, or the target principal cannot be
+    resolved, the wrapper returns the same trivial adversary as
+    `cpaWrapper` (equal messages, always guesses `false`). -/
+def cpaWrapperB {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature)
+    (A : CTAAdversary (lioModel cs codec)) (P0 : Keystore PubKey PrivKey)
+    (ps : List String) (j n i : Nat) :
+    CPAAdversary Msg Msg PubKey :=
+  fun pk => do
+    let P' ← genKeystoreOf cs ps n
+    let P := P0 ++ P'
+    let M := lioModel cs codec
+    let (t, v0, v1, S, A2) ← A (M.pub P)
+    let ell := M.authorityOf P0
+    let D0 ← M.step P (M.startLabel P) ell (M.applyTerm t v0) S j
+    let D1 ← M.step P (M.startLabel P) ell (M.applyTerm t v1) S j
+    let R0 ← D0
+    let R1 ← D1
+    let dummy : Msg × Msg × (Msg → Dist Bool) :=
+      (codec.encode (Val.unit, Val.unit, 0), codec.encode (Val.unit, Val.unit, 0),
+        fun _ => Dist.pure false)
+    match nthHybridPosition cs P ell R0 i, nthHybridPosition cs P ell R1 i with
+    | some (p, layer, l0, _, c0), some (p', layer', l1, _, c1) =>
+        if p == p' && layer == layer' then
+          match (catKeysPr P l0.C).get? (layer - 1) with
+          | none => pure dummy
+          | some (q, _) =>
+              pure (layerInput cs P l0 c0 layer, layerInput cs P l1 c1 layer,
+                fun (c : Msg) => Dist.bind (rekeyTrace cs P q pk R0) fun R0' =>
+                  Dist.bind (rekeyTrace cs P q pk R1) fun R1' =>
+                    Dist.bind (spliceTracesB cs P q pk ell R0' R1' p layer c) A2)
+        else pure dummy
+    | _, _ => pure dummy
+
+/-! ##### §30.6 — The B' bridge experiment and Theorem A' -/
+
+/-- The bridge experiment for Design B': as `spliceGuessDist`
+    (§28), but the hybrid trace is produced by re-encrypting both
+    runs under the challenge key and splicing the challenge
+    ciphertext into the re-encrypted traces (`spliceTracesB`),
+    instead of splicing it into the keystore-key traces. The
+    `b = false` case encrypts the `R0` candidate layer input; the
+    `b = true` case the `R1` candidate. -/
+def spliceGuessDistB {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature)
+    (A : CTAAdversary (lioModel cs codec)) (P0 : Keystore PubKey PrivKey)
+    (ps : List String) (j n i : Nat) (b : Bool) : Dist Bool :=
+  do
+    let (pk, _sk) ← cs.gen n
+    let P' ← genKeystoreOf cs ps n
+    let P := P0 ++ P'
+    let (t, v0, v1, S, A2) ← A ((lioModel cs codec).pub P)
+    let ell := (lioModel cs codec).authorityOf P0
+    let D0 ← (lioModel cs codec).step P ((lioModel cs codec).startLabel P) ell
+      ((lioModel cs codec).applyTerm t v0) S j
+    let D1 ← (lioModel cs codec).step P ((lioModel cs codec).startLabel P) ell
+      ((lioModel cs codec).applyTerm t v1) S j
+    let R0 ← D0
+    let R1 ← D1
+    match nthHybridPosition cs P ell R0 i, nthHybridPosition cs P ell R1 i with
+    | some (p, layer, l0, _, c0), some (p', layer', l1, _, c1) =>
+        if p == p' && layer == layer' then
+          match (catKeysPr P l0.C).get? (layer - 1) with
+          | none => Dist.pure false
+          | some (q, _) =>
+              let m := if b then layerInput cs P l1 c1 layer
+                       else layerInput cs P l0 c0 layer
+              let c ← cs.enc pk m
+              Dist.bind (rekeyTrace cs P q pk R0) fun R0' =>
+                Dist.bind (rekeyTrace cs P q pk R1) fun R1' =>
+                  Dist.bind (spliceTracesB cs P q pk ell R0' R1' p layer c) A2
+        else Dist.pure false
+    | _, _ => Dist.pure false
+
+/-- The match-level plumbing for Theorem A': the wrapper-B'
+    continuation applied to the encrypted candidate equals the
+    bridge's inline re-encryption and splice, and the dummy
+    fallback (misalignment, or an unresolvable target principal)
+    has guess probability `0` on both sides. Mirrors
+    `wrapperMatch_prob_eq_spliceMatch_prob` (§28), with the extra
+    `get?` case for the target principal. -/
+theorem wrapperBMatch_prob_eq_spliceBMatch_prob {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature)
+    (P : Keystore PubKey PrivKey) (ell : Label)
+    (R0 R1 : List (RealInt Msg)) (i : Nat)
+    (pk : PubKey) (b : Bool)
+    (A2 : List (RealInt Msg) → Dist Bool) :
+    Dist.prob
+      (Dist.bind
+        (match nthHybridPosition cs P ell R0 i,
+              nthHybridPosition cs P ell R1 i with
+        | some (p, layer, l0, _, c0), some (p', layer', l1, _, c1) =>
+            if p == p' && layer == layer' then
+              match (catKeysPr P l0.C).get? (layer - 1) with
+              | none => Dist.pure (codec.encode (Val.unit, Val.unit, 0),
+                  codec.encode (Val.unit, Val.unit, 0), fun (_ : Msg) => Dist.pure false)
+              | some (q, _) =>
+                  Dist.pure (layerInput cs P l0 c0 layer,
+                    layerInput cs P l1 c1 layer,
+                    fun (c : Msg) => Dist.bind (rekeyTrace cs P q pk R0) fun R0' =>
+                      Dist.bind (rekeyTrace cs P q pk R1) fun R1' =>
+                        Dist.bind (spliceTracesB cs P q pk ell R0' R1' p layer c) A2)
+            else Dist.pure (codec.encode (Val.unit, Val.unit, 0),
+                codec.encode (Val.unit, Val.unit, 0), fun (_ : Msg) => Dist.pure false)
+        | _, _ => Dist.pure (codec.encode (Val.unit, Val.unit, 0),
+                codec.encode (Val.unit, Val.unit, 0), fun (_ : Msg) => Dist.pure false))
+        (fun (m0, m1, A2') =>
+          Dist.bind (cs.enc pk (if b then m1 else m0)) (fun c => A2' c)))
+      (fun b => b)
+    ≈
+    Dist.prob
+      (match nthHybridPosition cs P ell R0 i,
+            nthHybridPosition cs P ell R1 i with
+      | some (p, layer, l0, _, c0), some (p', layer', l1, _, c1) =>
+          if p == p' && layer == layer' then
+            match (catKeysPr P l0.C).get? (layer - 1) with
+            | none => Dist.pure false
+            | some (q, _) =>
+                Dist.bind (cs.enc pk (if b then layerInput cs P l1 c1 layer
+                                      else layerInput cs P l0 c0 layer)) (fun (c : Msg) =>
+                  Dist.bind (rekeyTrace cs P q pk R0) fun R0' =>
+                    Dist.bind (rekeyTrace cs P q pk R1) fun R1' =>
+                      Dist.bind (spliceTracesB cs P q pk ell R0' R1' p layer c) A2)
+          else Dist.pure false
+      | _, _ => Dist.pure false)
+      (fun b => b) := by
+  cases h0 : nthHybridPosition cs P ell R0 i with
+  | none =>
+    dsimp only
+    rw [Dist.bind_pure_left_dist]
+    dsimp only
+    rw [Dist.prob_bind_pure_false]
+    exact Frac.equiv_refl _
+  | some pos0 =>
+    cases h1 : nthHybridPosition cs P ell R1 i with
+    | none =>
+      dsimp only
+      rw [Dist.bind_pure_left_dist]
+      dsimp only
+      rw [Dist.prob_bind_pure_false]
+      exact Frac.equiv_refl _
+    | some pos1 =>
+      obtain ⟨p, layer, l0, k0, c0⟩ := pos0
+      obtain ⟨p', layer', l1, k1, c1⟩ := pos1
+      -- Reduce the match first: until it reduces, the `if`'s
+      -- condition uses the match's bound variables, so casing on it
+      -- would not substitute.
+      dsimp only
+      cases _hcond : p == p' && layer == layer' with
+      | true =>
+          cases _hq : (catKeysPr P l0.C).get? (layer - 1) with
+          | none =>
+              simp only [↓reduceIte, Dist.bind_pure_left_dist]
+              rw [Dist.prob_bind_pure_false]
+              exact Frac.equiv_refl _
+          | some qq =>
+              obtain ⟨q, _⟩ := qq
+              dsimp only
+              simp only [↓reduceIte, Dist.bind_pure_left_dist]
+              exact Frac.equiv_refl _
+      | false =>
+          simp only [↓reduceIte, Dist.bind_pure_left_dist]
+          rw [Dist.prob_bind_pure_false]
+          exact Frac.equiv_refl _
+
+/-- Theorem A' (exact plumbing): the wrapper-B' CPA experiment and
+    the bridge experiment have the same guess probability, up to
+    `≈`. No alignment hypothesis, no total-weight hypothesis: the
+    two experiments sample identically, and the only differences
+    are the dummy fallback (misalignment, or an unresolvable target
+    principal), handled by
+    `wrapperBMatch_prob_eq_spliceBMatch_prob`. -/
+theorem cpaExperiment_prob_eq_spliceGuessDistB_prob {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature)
+    (A : CTAAdversary (lioModel cs codec)) (P0 : Keystore PubKey PrivKey)
+    (ps : List String) (j n i : Nat) (b : Bool) :
+    Dist.prob (cpaExperiment cs (cpaWrapperB cs codec A P0 ps j n i) n b) (fun b => b) ≈
+      Dist.prob (spliceGuessDistB cs codec A P0 ps j n i b) (fun b => b) := by
+  unfold cpaExperiment cpaWrapperB spliceGuessDistB
+  dsimp only
+  simp only [Dist.bind_assoc, Dist.bind_assoc_bind]
+  apply Dist.prob_bind_congr
+  intro (pk, _sk) _
+  apply Dist.prob_bind_congr
+  intro P' _
+  apply Dist.prob_bind_congr
+  intro choice _
+  obtain ⟨t, v0, v1, S, A2⟩ := choice
+  apply Dist.prob_bind_congr
+  intro D0 _
+  apply Dist.prob_bind_congr
+  intro D1 _
+  apply Dist.prob_bind_congr
+  intro R0 _
+  apply Dist.prob_bind_congr
+  intro R1 _
+  exact wrapperBMatch_prob_eq_spliceBMatch_prob cs codec (P0 ++ P')
+    ((lioModel cs codec).authorityOf P0) R0 R1 i pk b A2
+
+/-! ##### §30.7 — The re-keying hypothesis and the B' gap bound -/
+
+/-- The re-keying hypothesis for Design B' (Step 1's cryptographic
+    content, pure key-privacy form): the bridge experiment's guess
+    distribution — where every layer under the target key is
+    re-encrypted under the fresh challenge key — agrees (up to `≈`)
+    with the boundary guess distribution at put `p` (`b = false`)
+    resp. `p + 1` (`b = true`), where every layer is under the
+    keystore's layer key. Carried as a named hypothesis, in the
+    spirit of `CodecLength` and `BothHighHyps`: it is the one place
+    where the gap bound needs cryptography beyond the wrapper's own
+    CPA advantage, and it is NOT provable in this framework — see
+    the §30 header (the re-encryption removes the mixed-key
+    correlation but not the key identity; an unbounded
+    distinguisher detects the re-keying by a support-membership
+    test against the known keystore key; in the ppt setting it
+    would follow from key privacy as a separate reduction, so the
+    honest bound would then need two CPA terms per gap; and it is
+    a key-privacy (IK-CPA) condition, not implied by CPA
+    security). It is satisfiable: for the toy cryptosystem
+    (identity encryption) the layer key is irrelevant, so the
+    re-keyed and original traces coincide. It is the pure-form
+    counterpart of `EncKeyIndep` (§28), NOT a strict weakening of
+    it: `EncKeyIndep` is the same key-privacy content stated for
+    the mixed (spliced) trace, `EncKeyReind` for the uniformly
+    re-keyed trace — Design B' restates the assumption, it does
+    not remove it. -/
+def EncKeyReind {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature) : Prop :=
+  ∀ (A : CTAAdversary (lioModel cs codec)) (P0 : Keystore PubKey PrivKey)
+    (ps : List String) (j n i p : Nat) (b : Bool),
+    (1 ≤ i) →
+    PutIndexConst cs codec A P0 ps j n i p →
+    RunsAligned cs codec A P0 ps j n →
+    Dist.prob (spliceGuessDistB cs codec A P0 ps j n i b) (fun b => b) ≈
+      Dist.prob (boundaryGuessDist cs codec A P0 ps j n (p + if b then 1 else 0))
+        (fun b => b)
+
+/-- The wrapper-B' `b`-th CPA experiment agrees (up to `≈`) with
+    the boundary guess distribution at put `p` (`b = false`)
+    resp. `p + 1` (`b = true`): Theorem A' plus `EncKeyReind`. -/
+theorem cpaExperimentB_prob_equiv_boundaryGuessDist_prob {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature)
+    (A : CTAAdversary (lioModel cs codec)) (P0 : Keystore PubKey PrivKey)
+    (ps : List String) (j n i p : Nat) (b : Bool)
+    (hi : 1 ≤ i)
+    (hconst : PutIndexConst cs codec A P0 ps j n i p)
+    (hAlign : RunsAligned cs codec A P0 ps j n)
+    (hKeyReind : EncKeyReind cs codec) :
+    Dist.prob (cpaExperiment cs (cpaWrapperB cs codec A P0 ps j n i) n b) (fun b => b) ≈
+      Dist.prob (boundaryGuessDist cs codec A P0 ps j n (p + if b then 1 else 0))
+        (fun b => b) :=
+  Frac.equiv_trans
+    (cpaExperiment_prob_eq_spliceGuessDistB_prob cs codec A P0 ps j n i b)
+    (hKeyReind A P0 ps j n i p b hi hconst hAlign)
+
+/-- The in-range gap bound for Design B': for `1 ≤ i`, with the
+    put index of position `i` constantly `p` and of `i + 1`
+    constantly `p` or `p + 1`, the runs skeleton-aligned, and the
+    re-keying hypothesis, the `i`-th adjacent-hybrid gap is at
+    most the CPA advantage of the re-encryption wrapper targeting
+    position `i`. This is the B' counterpart of
+    `hybridGap_le_cpa_in_range` (§28): `EncKeyIndep` is NOT
+    assumed — the bound uses `EncKeyReind` instead. The stated
+    `hybridGap_le_cpa` def (§17.4) is still NOT proved (the `i =
+    0` case needs a marginalisation argument and the last gap
+    needs `probB6_negligible`, as in §28). -/
+theorem hybridGap_le_cpa_in_range_B {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature)
+    (A : CTAAdversary (lioModel cs codec)) (P0 : Keystore PubKey PrivKey)
+    (ps : List String) (j n i p : Nat)
+    (hi : 1 ≤ i)
+    (hconst_i : PutIndexConst cs codec A P0 ps j n i p)
+    (hconst_succ : PutIndexConst cs codec A P0 ps j n (i + 1) p ∨
+      PutIndexConst cs codec A P0 ps j n (i + 1) (p + 1))
+    (hAlign : RunsAligned cs codec A P0 ps j n)
+    (hKeyReind : EncKeyReind cs codec) :
+    hybridGap cs codec A P0 ps j n i ≤
+      cpaAdvantage cs (cpaWrapperB cs codec A P0 ps j n i) n := by
+  have h1 : hybridGap cs codec A P0 ps j n i ≤
+      boundaryGap cs codec A P0 ps j n p :=
+    hybridGap_le_boundaryGap cs codec A P0 ps j n i p hi hconst_i hconst_succ
+  have h2 : boundaryGap cs codec A P0 ps j n p ≈
+      cpaAdvantage cs (cpaWrapperB cs codec A P0 ps j n i) n := by
+    show Frac.absDiff
+        (Dist.prob (boundaryGuessDist cs codec A P0 ps j n p) (fun b => b))
+        (Dist.prob (boundaryGuessDist cs codec A P0 ps j n (p + 1)) (fun b => b))
+      ≈ Frac.absDiff
+        (Dist.prob (cpaExperiment cs (cpaWrapperB cs codec A P0 ps j n i) n false)
+          (fun b => b))
+        (Dist.prob (cpaExperiment cs (cpaWrapperB cs codec A P0 ps j n i) n true)
+          (fun b => b))
+    have hf : Dist.prob (cpaExperiment cs (cpaWrapperB cs codec A P0 ps j n i) n false)
+        (fun b => b) ≈
+        Dist.prob (boundaryGuessDist cs codec A P0 ps j n p) (fun b => b) :=
+      cpaExperimentB_prob_equiv_boundaryGuessDist_prob cs codec A P0 ps j n i p
+        false hi hconst_i hAlign hKeyReind
+    have ht : Dist.prob (cpaExperiment cs (cpaWrapperB cs codec A P0 ps j n i) n true)
+        (fun b => b) ≈
+        Dist.prob (boundaryGuessDist cs codec A P0 ps j n (p + 1)) (fun b => b) :=
+      cpaExperimentB_prob_equiv_boundaryGuessDist_prob cs codec A P0 ps j n i p
+        true hi hconst_i hAlign hKeyReind
+    exact Frac.absDiff_congr (Frac.equiv_symm hf) (Frac.equiv_symm ht)
+  exact Frac.le_trans h1 (Frac.le_of_equiv h2)
+/- ## §31 — Step 3: the simulation argument
+
+    The paper's Step 3 (§5.2, Lemma B.5 + the leveraged-forgery
+    argument of Thm 5.4) relates the forgery probability in the EUF
+    wrapper's simulation to the forgery probability in the real game:
+    a forgery in the real game must be found by the wrapper with (at
+    least) the same probability. This section proves the two pieces
+    of that argument that hold as stated, and proves that the third —
+    the wrapper as defined — does NOT hold, with the precise
+    obstruction.
+
+    §31.1 — Extraction completeness. `HasForgery` is the trace-level
+    forgery predicate (the mirror image of `extractForgery`'s scan):
+    a trace contains a forgery when some `putBits` opens to a message
+    `m` with a `p`-category signature `σ` that verifies under `pk`
+    and was never queried. `extractForgeryGo_complete` proves the
+    scan finds it (the converse of `extractForgeryGo_sound`), and
+    `extractForgeryGo_returns_forgery` proves the scan returns
+    nothing but forgeries, so the two are an iff
+    (`extractForgeryGo_iff`); the same holds for the multi-trace
+    scan and for `extractForgery` itself
+    (`extractForgery_isSome_iff`), and in Bool form
+    (`hasForgeryBool_eq_true_iff`), which is what probability
+    statements need.
+
+    §31.2 — The wrapper's simulation WAS vacuous, as defined
+    (superseded by §32 — see the §31.2 header for the record and
+    the removal). The simulated keystore maps `p` to `(pk, none)` — no private key —
+    and `catKeyP` only resolves principals that HAVE a private key,
+    so `p` never appears in `catKeysP` (`catKeysP_no_p_of_no_priv`).
+    Hence `firstPSig` is always `none` under a keyless-`p` keystore,
+    `extractForgeryGo`/`extractForgeryGoList`/`extractForgery` always
+    return `none`, the wrapper always falls through to its
+    deliberately-losing dummy answer (`eufWrapper_always_loses`),
+    and its EUF advantage is exactly `0`
+    (`eufWrapper_advantage_zero`). The §16 header's claim that
+    "honest signing for `p` can only go through the oracle" is
+    false as implemented: with `p` absent from `catKeysP`, the
+    oracle is never invoked at all — the simulation never signs
+    anything through the oracle, honestly or otherwise. This is a
+    proved obstruction in the style of §29's `embedObstruction`, not
+    a gap to be forced: the simulation relation
+    `SimCoversForgers` (§31.3) is FALSE for the current wrapper,
+    since its right-hand side is `0` while the left-hand side is
+    positive in general. (That the left-hand side is positive in
+    general is shown at the trace level by the toy witness
+    `toy_extractForgeryGo_succeeds`: extraction CAN succeed on a
+    genuine trace. The full run-level positive instance — a
+    forging strategy whose genuine-run forgery probability is `> 0`
+    — is not computed here; see §31.3.)
+
+    §31.3 — The conditional simulation relation. With a GENUINE
+    keystore (one where `p` has a private key) and the oracle equal
+    to the keystore's own signing for `p`, the instrumented run
+    projects to the real run (`genuineSim_traces_agree`, a restating
+    of `stepPI_agree`), and extraction succeeds on an instrumented
+    outcome exactly when the outcome's trace support contains a
+    forgery against that outcome's query log
+    (`genuineSim_extraction_exact`, via the §31.1 iff lifted to
+    probabilities with `Dist.prob_congr`). That is the simulation
+    relation in its genuine form: the wrapper's extraction, run on
+    the genuine keystore, finds a forgery with exactly the
+    probability that the real run produces a trace containing a
+    forgery (judged against the query log the run itself produced,
+    which records exactly what the program asked the oracle — i.e.
+    `p`'s key — to sign). `SimCoversForgers` states the same
+    inequality for the wrapper's SIMULATED keystore; it is a
+    `Prop`-valued `def`, NOT proved, and FALSE as stated for the
+    current wrapper (right-hand side `0`, by
+    `simExtractSuccessProb_zero`). Two gaps stand between it and a
+    proof, and both are named precisely here:
+
+    (a) ROUTING VACUITY (FIXED in §32): the instrumented layer
+    routed signing through the oracle only for categories that
+    resolved to `p` via `catKeyP`, which required a private key.
+    The fix resolves oracle routing by "the first principal that
+    has a key OR is `p`": the new `catKeyPO` returning
+    `(Principal × PubKey × Option PrivKey)` entries, with `none`
+    meaning oracle-routed (only ever for `p`), and
+    `signLayersOracle`/`signForLabelOracle`/`serializeOracle`/
+    `oracleQueried`/`firstPSig` updated to the new list type. One
+    point the sketch here missed: the fix also needs the
+    oracle-aware `deserializeOracle` (§16.2, §32.1), because
+    `serializeOracle` emits a longer signature list than plain
+    `deserialize`'s positional check expects. The fix is contained
+    to §16 (and the §31.2 vacuity theorems, which are removed —
+    their statements are false under the fixed routing);
+    `eufWrapper`/`ctaBound_lio` need no changes. After the fix,
+    the wrapper's extraction-success probability equals the
+    support-forgery probability on the SIMULATED run by the same
+    §31.1 argument (`simExtractSuccessProb_eq_supportForgeryProb`,
+    §32.2).
+
+    (b) CONFIDENTIALITY-LAYER TRACKING (needs the CPA/re-keying
+    argument or the ppt model): even with the routing fixed, the
+    wrapper's ciphertexts have fewer layers than the real run's
+    (`p`'s confidentiality categories are skipped in `catKeys`
+    since `p` has no key), so the strategy `S` sees different
+    ciphertexts and can behave differently. Closing that gap needs
+    the re-keying argument (cf. §30's `EncKeyReind`) or the ppt
+    model, exactly as for the hybrid-gap identification. The
+    signing/extraction vacuity of §31.2 is the fixable gap; the
+    layer-tracking gap is the remaining named hypothesis.
+
+    The §16 header's open point on extraction completeness is
+    closed by §31.1. The §16.6 header's Step 3 open point is now
+    split: completeness is proved, the genuine-oracle simulation
+    relation is proved, the routing gap is closed (§32), and the
+    simulated-keystore relation is proved conditional on the
+    layer-tracking hypothesis (`simCoversForgers_of_layerTracking`,
+    §32.2). -/
+
+/-! ### §31.0 — Do-block membership bridges and a zip lemma
+
+    `simp only [def]` on a do-block leaves the binds in `Bind.bind`
+    / `Pure.pure` form, which the `Dist.bind` / `Dist.pure` lemmas
+    do not match syntactically (verified in `scratch-step3/`):
+    these bridges are the same lemmas in `>>=` / `pure` form, proved
+    by definitional equality. -/
+
+/-- `mem_bind_fst` in `>>=` form, for `rw` on do-notation goals. -/
+theorem mem_bind_fst_bind {α β : Type} (d : Dist α) (f : α → Dist β) (b : β) :
+    b ∈ ((d >>= f).map Prod.fst) ↔
+      ∃ a ∈ d.map Prod.fst, b ∈ (f a).map Prod.fst :=
+  mem_bind_fst d f b
+
+/-- `mem_pure_fst` in `pure` form, for `rw` on do-notation goals. -/
+theorem mem_pure_fst_pure {α : Type} (a b : α) :
+    b ∈ ((pure a : Dist α).map Prod.fst) ↔ b = a :=
+  mem_pure_fst a b
+
+/-- First component of a zipped pair is in the first list (no
+    `List.mem_zip` in this toolchain's core). -/
+theorem fst_mem_of_mem_zip {α β : Type} {l₁ : List α} {l₂ : List β}
+    {a : α} {b : β} (h : (a, b) ∈ l₁.zip l₂) : a ∈ l₁ := by
+  induction l₁ generalizing l₂ with
+  | nil => simp at h
+  | cons x xs ih =>
+      cases l₂ with
+      | nil => simp at h
+      | cons y ys =>
+          simp only [List.zip_cons_cons, List.mem_cons] at h
+          rcases h with ⟨rfl, rfl⟩ | h
+          · exact List.mem_cons_self _ _
+          · exact List.mem_cons_of_mem _ (ih h)
+
+/-! ### §31.1 — Extraction completeness
+
+    `HasForgery` is the trace-level forgery predicate: the mirror
+    image of `extractForgeryGo`'s scan, defined by the same
+    recursion so the completeness proof is a direct induction. -/
+
+/-- A trace contains a forgery (against query log `queried`) when
+    some `putBits` opens to a message `m` with a `p`-category
+    signature `σ` that verifies under `pk` and was never queried. -/
+def HasForgery {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature) (P : Keystore PubKey PrivKey)
+    (p : Principal) (pk : PubKey) (queried : List Msg) :
+    List (RealInt Msg) → Prop
+  | [] => False
+  | .skip :: rest => HasForgery cs codec P p pk queried rest
+  | .putBits c l _k :: rest =>
+      (∃ m sigs σ, openPut cs codec P l c = some (m, sigs) ∧
+        firstPSig P p l sigs = some σ ∧ cs.verify pk m σ = true ∧ m ∉ queried)
+      ∨ HasForgery cs codec P p pk queried rest
+
+/-- Completeness of the single-trace scan: a forgery present in the
+    trace is always found (the converse of
+    `extractForgeryGo_sound`). -/
+theorem extractForgeryGo_complete {Msg Signature PubKey PrivKey : Type} [DecidableEq Msg]
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature) (P : Keystore PubKey PrivKey)
+    (p : Principal) (pk : PubKey) (queried : List Msg)
+    (tr : List (RealInt Msg))
+    (h : HasForgery cs codec P p pk queried tr) :
+    ∃ m σ, extractForgeryGo cs codec P p pk queried tr = some (m, σ) := by
+  induction tr with
+  | nil => exact absurd h (by simp [HasForgery])
+  | cons x rest ih =>
+      cases x with
+      | skip =>
+          have h' : HasForgery cs codec P p pk queried rest := h
+          exact ih h'
+      | putBits c l k =>
+          simp only [HasForgery] at h
+          rcases h with hhead | htail
+          · obtain ⟨m, sigs, σ, hopen, hsig, hver, hnotq⟩ := hhead
+            exact ⟨m, σ, by simp [extractForgeryGo, hopen, hsig, hver, hnotq]⟩
+          · -- The tail may hold the forgery, but the head may too: the
+            -- scan only reduces to the tail scan once the head's
+            -- forgery test is resolved, so case-split like the
+            -- soundness proof; in the head-forgery sub-case return
+            -- the head's pair.
+            cases hop : openPut cs codec P l c with
+            | none =>
+                obtain ⟨m, σ, hscan⟩ := ih htail
+                exact ⟨m, σ, by simpa [extractForgeryGo, hop] using hscan⟩
+            | some ms =>
+                obtain ⟨m', sigs⟩ := ms
+                cases hfp : firstPSig P p l sigs with
+                | none =>
+                    obtain ⟨m, σ, hscan⟩ := ih htail
+                    exact ⟨m, σ, by simpa [extractForgeryGo, hop, hfp] using hscan⟩
+                | some σ' =>
+                    by_cases hver : cs.verify pk m' σ' = true
+                    · by_cases hmem : m' ∈ queried
+                      · obtain ⟨m, σ, hscan⟩ := ih htail
+                        exact ⟨m, σ, by
+                          simpa [extractForgeryGo, hop, hfp, hver, hmem] using hscan⟩
+                      · exact ⟨m', σ', by
+                          simp [extractForgeryGo, hop, hfp, hver, hmem]⟩
+                    · obtain ⟨m, σ, hscan⟩ := ih htail
+                      exact ⟨m, σ, by simpa [extractForgeryGo, hop, hfp, hver] using hscan⟩
+
+/-- The single-trace scan returns nothing but forgeries (the
+    mirror image of `extractForgeryGo_sound`, as a `HasForgery`). -/
+theorem extractForgeryGo_returns_forgery {Msg Signature PubKey PrivKey : Type}
+    [DecidableEq Msg]
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature) (P : Keystore PubKey PrivKey)
+    (p : Principal) (pk : PubKey) (queried : List Msg)
+    (tr : List (RealInt Msg)) (m : Msg) (σ : Signature)
+    (h : extractForgeryGo cs codec P p pk queried tr = some (m, σ)) :
+    HasForgery cs codec P p pk queried tr := by
+  induction tr with
+  | nil => simp [extractForgeryGo] at h
+  | cons x rest ih =>
+      cases x with
+      | skip =>
+          have h' : extractForgeryGo cs codec P p pk queried rest = some (m, σ) := by
+            simpa [extractForgeryGo] using h
+          exact ih h'
+      | putBits c l k =>
+          cases hop : openPut cs codec P l c with
+          | none =>
+              have h' : extractForgeryGo cs codec P p pk queried rest = some (m, σ) := by
+                simpa [extractForgeryGo, hop] using h
+              exact Or.inr (ih h')
+          | some ms =>
+              obtain ⟨m', sigs⟩ := ms
+              cases hfp : firstPSig P p l sigs with
+              | none =>
+                  have h' : extractForgeryGo cs codec P p pk queried rest = some (m, σ) := by
+                    simpa [extractForgeryGo, hop, hfp] using h
+                  exact Or.inr (ih h')
+              | some σ' =>
+                  by_cases hver : cs.verify pk m' σ' = true
+                  · by_cases hmem : m' ∈ queried
+                    · have h' : extractForgeryGo cs codec P p pk queried rest = some (m, σ) := by
+                        simpa [extractForgeryGo, hop, hfp, hver, hmem] using h
+                      exact Or.inr (ih h')
+                    · have h2 : some (m', σ') = some (m, σ) := by
+                        simpa [extractForgeryGo, hop, hfp, hver, hmem] using h
+                      have heq : (m', σ') = (m, σ) := Option.some.inj h2
+                      obtain ⟨rfl, rfl⟩ := heq
+                      exact Or.inl ⟨m, sigs, σ, hop, hfp, hver, hmem⟩
+                  · have h' : extractForgeryGo cs codec P p pk queried rest = some (m, σ) := by
+                      simpa [extractForgeryGo, hop, hfp, hver] using h
+                    exact Or.inr (ih h')
+
+/-- The single-trace scan finds a forgery iff the trace contains
+    one. -/
+theorem extractForgeryGo_iff {Msg Signature PubKey PrivKey : Type} [DecidableEq Msg]
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature) (P : Keystore PubKey PrivKey)
+    (p : Principal) (pk : PubKey) (queried : List Msg)
+    (tr : List (RealInt Msg)) :
+    (∃ m σ, extractForgeryGo cs codec P p pk queried tr = some (m, σ)) ↔
+      HasForgery cs codec P p pk queried tr :=
+  ⟨fun ⟨m, σ, h⟩ => extractForgeryGo_returns_forgery cs codec P p pk queried tr m σ h,
+   fun h => extractForgeryGo_complete cs codec P p pk queried tr h⟩
+
+/-- Completeness of the multi-trace scan. -/
+theorem extractForgeryGoList_complete {Msg Signature PubKey PrivKey : Type}
+    [DecidableEq Msg]
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature) (P : Keystore PubKey PrivKey)
+    (p : Principal) (pk : PubKey) (queried : List Msg)
+    (trs : List (List (RealInt Msg)))
+    (h : ∃ tr ∈ trs, HasForgery cs codec P p pk queried tr) :
+    ∃ m σ, extractForgeryGoList cs codec P p pk queried trs = some (m, σ) := by
+  induction trs with
+  | nil => obtain ⟨tr, hmem, _⟩ := h; simp at hmem
+  | cons tr rest ih =>
+      cases hg : extractForgeryGo cs codec P p pk queried tr with
+      | none =>
+          have hhead : ¬ HasForgery cs codec P p pk queried tr := by
+            intro hf
+            obtain ⟨m, σ, hscan⟩ :=
+              extractForgeryGo_complete cs codec P p pk queried tr hf
+            rw [hg] at hscan
+            simp at hscan
+          have h' : ∃ tr' ∈ rest, HasForgery cs codec P p pk queried tr' := by
+            obtain ⟨tr', hmem, hf⟩ := h
+            rcases List.mem_cons.mp hmem with rfl | hmem
+            · exact absurd hf hhead
+            · exact ⟨tr', hmem, hf⟩
+          obtain ⟨m, σ, hscan⟩ := ih h'
+          exact ⟨m, σ, by simpa [extractForgeryGoList, hg]⟩
+      | some ms =>
+          obtain ⟨m, σ⟩ := ms
+          exact ⟨m, σ, by simp [extractForgeryGoList, hg]⟩
+
+/-- The multi-trace scan returns nothing but forgeries. -/
+theorem extractForgeryGoList_returns_forgery {Msg Signature PubKey PrivKey : Type}
+    [DecidableEq Msg]
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature) (P : Keystore PubKey PrivKey)
+    (p : Principal) (pk : PubKey) (queried : List Msg)
+    (trs : List (List (RealInt Msg))) (m : Msg) (σ : Signature)
+    (h : extractForgeryGoList cs codec P p pk queried trs = some (m, σ)) :
+    ∃ tr ∈ trs, HasForgery cs codec P p pk queried tr := by
+  induction trs with
+  | nil => simp [extractForgeryGoList] at h
+  | cons tr rest ih =>
+      cases hg : extractForgeryGo cs codec P p pk queried tr with
+      | none =>
+          have h' : extractForgeryGoList cs codec P p pk queried rest = some (m, σ) := by
+            simpa [extractForgeryGoList, hg] using h
+          obtain ⟨tr', hmem, hf⟩ := ih h'
+          exact ⟨tr', List.mem_cons_of_mem _ hmem, hf⟩
+      | some ms =>
+          obtain ⟨m', σ'⟩ := ms
+          have h2 : some (m', σ') = some (m, σ) := by
+            simpa [extractForgeryGoList, hg] using h
+          have heq : (m', σ') = (m, σ) := Option.some.inj h2
+          obtain ⟨rfl, rfl⟩ := heq
+          exact ⟨tr, List.mem_cons_self _ _,
+            extractForgeryGo_returns_forgery cs codec P p pk queried tr m σ hg⟩
+
+/-- The multi-trace scan finds a forgery iff some trace contains
+    one. -/
+theorem extractForgeryGoList_iff {Msg Signature PubKey PrivKey : Type} [DecidableEq Msg]
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature) (P : Keystore PubKey PrivKey)
+    (p : Principal) (pk : PubKey) (queried : List Msg)
+    (trs : List (List (RealInt Msg))) :
+    (∃ m σ, extractForgeryGoList cs codec P p pk queried trs = some (m, σ)) ↔
+      ∃ tr ∈ trs, HasForgery cs codec P p pk queried tr :=
+  ⟨fun ⟨m, σ, h⟩ => extractForgeryGoList_returns_forgery cs codec P p pk queried trs m σ h,
+   fun h => extractForgeryGoList_complete cs codec P p pk queried trs h⟩
+
+/-- `extractForgery` succeeds iff some trace in the interaction
+    distribution's support contains a forgery. -/
+theorem extractForgery_isSome_iff {Msg Signature PubKey PrivKey : Type} [DecidableEq Msg]
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature) (P : Keystore PubKey PrivKey)
+    (p : Principal) (pk : PubKey)
+    (inters : Dist (List (RealInt Msg))) (queried : List Msg) :
+    (extractForgery cs codec P p pk inters queried).isSome = true ↔
+      ∃ tr ∈ inters.map Prod.fst, HasForgery cs codec P p pk queried tr := by
+  constructor
+  · intro h
+    cases hg : extractForgeryGoList cs codec P p pk queried (inters.map Prod.fst) with
+    | none => simp [extractForgery, hg] at h
+    | some ms =>
+        obtain ⟨m, σ⟩ := ms
+        exact extractForgeryGoList_returns_forgery cs codec P p pk queried
+          (inters.map Prod.fst) m σ hg
+  · rintro ⟨tr, hmem, hf⟩
+    obtain ⟨m, σ, hscan⟩ :=
+      extractForgeryGoList_complete cs codec P p pk queried (inters.map Prod.fst)
+        ⟨tr, hmem, hf⟩
+    simp [extractForgery, hscan]
+
+/-- The Bool version of `HasForgery`, for probability statements:
+    the same recursion, with the head-forgery test as a Bool. -/
+def hasForgeryBool {Msg Signature PubKey PrivKey : Type} [DecidableEq Msg]
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature) (P : Keystore PubKey PrivKey)
+    (p : Principal) (pk : PubKey) (queried : List Msg) :
+    List (RealInt Msg) → Bool
+  | [] => false
+  | .skip :: rest => hasForgeryBool cs codec P p pk queried rest
+  | .putBits c l _k :: rest =>
+      (match openPut cs codec P l c with
+       | none => false
+       | some (m, sigs) =>
+           match firstPSig P p l sigs with
+           | none => false
+           | some σ => (cs.verify pk m σ) && (!decide (m ∈ queried)))
+      || hasForgeryBool cs codec P p pk queried rest
+
+/-- The Bool test agrees with the predicate. -/
+theorem hasForgeryBool_eq_true_iff {Msg Signature PubKey PrivKey : Type} [DecidableEq Msg]
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature) (P : Keystore PubKey PrivKey)
+    (p : Principal) (pk : PubKey) (queried : List Msg)
+    (tr : List (RealInt Msg)) :
+    hasForgeryBool cs codec P p pk queried tr = true ↔
+      HasForgery cs codec P p pk queried tr := by
+  induction tr with
+  | nil => simp [hasForgeryBool, HasForgery]
+  | cons x rest ih =>
+      cases x with
+      | skip => simpa [hasForgeryBool, HasForgery] using ih
+      | putBits c l k =>
+          simp only [hasForgeryBool, HasForgery]
+          constructor
+          · intro h
+            rw [Bool.or_eq_true] at h
+            rcases h with hhead | htail
+            · cases hop : openPut cs codec P l c with
+              | none => simp only [hop] at hhead
+              | some ms =>
+                  obtain ⟨m, sigs⟩ := ms
+                  cases hfp : firstPSig P p l sigs with
+                  | none => simp only [hop, hfp] at hhead
+                  | some σ =>
+                      simp only [hop, hfp] at hhead
+                      rw [Bool.and_eq_true] at hhead
+                      obtain ⟨hver, hnotq⟩ := hhead
+                      have hdec : decide (m ∈ queried) = false := by
+                        cases hdm : decide (m ∈ queried) with
+                        | true => simp [hdm] at hnotq
+                        | false => rfl
+                      exact Or.inl ⟨m, sigs, σ, rfl, hfp, hver,
+                        of_decide_eq_false hdec⟩
+            · exact Or.inr (ih.mp htail)
+          · rintro (⟨m, sigs, σ, hopen, hsig, hver, hnotq⟩ | htail)
+            · rw [Bool.or_eq_true]
+              exact Or.inl (by simp [hopen, hsig, hver, hnotq])
+            · rw [Bool.or_eq_true]
+              exact Or.inr (ih.mpr htail)
+
+/-! ### §31.2 — The wrapper's simulation WAS vacuous: `p` never signed
+
+    HISTORICAL RECORD (superseded by §32). Before the §32 routing
+    fix, the simulated keystore mapped `p` to `(pk, none)`, and
+    `catKeyP` resolved a clause only to a principal that HAS a
+    private key, so `p` never appeared in `catKeysP` — and
+    everything downstream (the oracle hook, the query log, the
+    extraction scan) keyed off `catKeysP` / `firstPSig`. The
+    wrapper's extraction was dead as defined, and its EUF advantage
+    was exactly `0` (`eufWrapper_advantage_zero`, proved in
+    018c7b5). Those theorems are REMOVED here, not kept: under the
+    fixed routing (`catKeyPO`, §32) their statements are FALSE —
+    `firstPSig` now finds the oracle signature, `extractForgery`
+    can succeed, and the wrapper no longer always loses. What
+    remains in this subsection are the lemmas that are still true:
+    `catKeysP_no_p_of_no_priv` (about the old `catKeyP` itself),
+    `extractForgeryGoList_none_of_all_none` (general),
+    `embedChallengeKey_no_priv`,
+    `Dist.prob_eq_zero_of_forall_false` (general), and the toy
+    witnesses, which still compute. -/
+
+/-- Under a keystore where `p` has no private key, `p` never
+    resolves in any integrity clause: `catKeyP` only returns
+    entries with `some sk` (`catKeyP_lookup`). -/
+theorem catKeysP_no_p_of_no_priv {PubKey PrivKey : Type}
+    {P : Keystore PubKey PrivKey} {p : Principal} {cls : List Clause}
+    (hP : ∀ pk sk, P.lookup p ≠ some (pk, some sk))
+    {q : Principal} {pk : PubKey} {sk : PrivKey}
+    (hmem : (q, pk, sk) ∈ catKeysP P cls) : q ≠ p := by
+  rw [mem_catKeysP] at hmem
+  obtain ⟨cl, _, hcl⟩ := hmem
+  have hlook := catKeyP_lookup hcl
+  intro hqp
+  subst hqp
+  exact hP pk sk hlook
+
+/-- The multi-trace scan is `none` when every trace scans to `none`. -/
+theorem extractForgeryGoList_none_of_all_none {Msg Signature PubKey PrivKey : Type}
+    [DecidableEq Msg]
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature) (P : Keystore PubKey PrivKey)
+    (p : Principal) (pk : PubKey) (queried : List Msg)
+    (trs : List (List (RealInt Msg)))
+    (h : ∀ tr ∈ trs, extractForgeryGo cs codec P p pk queried tr = none) :
+    extractForgeryGoList cs codec P p pk queried trs = none := by
+  induction trs with
+  | nil => rfl
+  | cons tr rest ih =>
+      have hhead : extractForgeryGo cs codec P p pk queried tr = none :=
+        h tr (List.mem_cons_self _ _)
+      have hrest : ∀ tr' ∈ rest,
+          extractForgeryGo cs codec P p pk queried tr' = none := by
+        intro tr' hmem
+        exact h tr' (List.mem_cons_of_mem _ hmem)
+      have ih' := ih hrest
+      simpa [extractForgeryGoList, hhead] using ih'
+
+/-- The challenge-key embedding never gives `p` a private key
+    (`embedChallengeKey_lookup`). -/
+theorem embedChallengeKey_no_priv {PubKey PrivKey : Type}
+    (P : Keystore PubKey PrivKey) (p : Principal) (pk : PubKey) :
+    ∀ pk' sk', (embedChallengeKey P p pk).lookup p ≠ some (pk', some sk') := by
+  intro pk' sk' h
+  have h2 := embedChallengeKey_lookup P p pk
+  rw [h2] at h
+  have h3 : (none : Option PrivKey) = some sk' :=
+    congrArg Prod.snd (Option.some.inj h)
+  exact Option.noConfusion h3
+
+/-- The probability of an event that never holds is `0`. -/
+theorem Dist.prob_eq_zero_of_forall_false {α : Type} (d : Dist α) {p : α → Bool}
+    (h : ∀ a ∈ d.map Prod.fst, p a = false) :
+    Dist.prob d p = Frac.zero := by
+  induction d with
+  | nil => rfl
+  | cons x rest ih =>
+      obtain ⟨a, w⟩ := x
+      have ha : p a = false := h a (by simp)
+      have hrest : ∀ b ∈ rest.map Prod.fst, p b = false := by
+        intro b hb
+        apply h
+        obtain ⟨y, hy, hyb⟩ := List.mem_map.mp hb
+        exact List.mem_map.mpr ⟨y, List.mem_cons_of_mem _ hy, hyb⟩
+      have ih' := ih hrest
+      unfold Dist.prob
+      simp only [List.filter_cons, ha]
+      exact ih'
+
+/-- Extraction is NOT vacuous on genuine traces: a `putBits` whose
+    ciphertext opens to a message with a verifying `p` signature
+    (toy cryptosystem: every signature verifies) is found, by
+    computation. This is the trace-level witness that the genuine
+    side of the simulation relation is non-trivial — the wrapper's
+    `0` is a defect of the simulation, not of extraction. -/
+theorem toy_extractForgeryGo_succeeds :
+    extractForgeryGo lioToyCryptosystem toyCodec [("p", ("pk", some "sk"))] "p" "pk" []
+      [RealInt.putBits (ToyMsg.bundled (Val.unit, Val.unit, 0) ["sig"])
+        ⟨[], [["p"]], []⟩ Val.unit]
+      = some (ToyMsg.plain (Val.unit, Val.unit, 0), "sig") := by
+  rfl
+
+/-- The same witness as a `HasForgery`. -/
+theorem toy_hasForgery_witness :
+    HasForgery lioToyCryptosystem toyCodec [("p", ("pk", some "sk"))] "p" "pk" []
+      [RealInt.putBits (ToyMsg.bundled (Val.unit, Val.unit, 0) ["sig"])
+        ⟨[], [["p"]], []⟩ Val.unit] :=
+  Or.inl ⟨ToyMsg.plain (Val.unit, Val.unit, 0), ["sig"], "sig", rfl, rfl, rfl, by simp⟩
+
+/-! ### §31.3 — The conditional simulation relation
+
+    With a genuine keystore the instrumented run IS the real run
+    (`stepPI_agree`), and extraction on it is exact (§31.1). The
+    simulated-keystore relation is stated, not proved. -/
+
+/-- Two distributions have the same probability for two events
+    that agree on the support. -/
+theorem Dist.prob_congr {α : Type} (d : Dist α) {p q : α → Bool}
+    (h : ∀ a ∈ d.map Prod.fst, p a = q a) :
+    Dist.prob d p = Dist.prob d q := by
+  have hfilter : List.filter (fun (a, _) => p a) d =
+      List.filter (fun (a, _) => q a) d := by
+    apply List.filter_congr
+    intro x hx
+    obtain ⟨a, w⟩ := x
+    exact h a (List.mem_map.mpr ⟨(a, w), hx, rfl⟩)
+  unfold Dist.prob
+  rw [hfilter]
+
+/-- The extraction-success probability of one instrumented run:
+    the probability that `extractForgery` finds a forgery in the
+    run's outcome. -/
+def extractSuccessProb {Msg Signature PubKey PrivKey : Type} [DecidableEq Msg]
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature) (oracle : Msg → Dist Signature)
+    (p : Principal) (P : Keystore PubKey PrivKey)
+    (pk : PubKey) (ell : Label) (lcur0 : Label) (t : Term)
+    (S : Dist (List (RealInt Msg)) → Dist (List (RealInt Msg))) (j : Nat) : Frac :=
+  Dist.prob (stepPI cs codec oracle p P ell lcur0 t S j)
+    (fun (inters, queried) => (extractForgery cs codec P p pk inters queried).isSome)
+
+/-- The support-forgery probability of one instrumented run: the
+    probability that the run's trace support contains a forgery
+    against the run's own query log. -/
+def supportForgeryProb {Msg Signature PubKey PrivKey : Type} [DecidableEq Msg]
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature) (oracle : Msg → Dist Signature)
+    (p : Principal) (P : Keystore PubKey PrivKey)
+    (pk : PubKey) (ell : Label) (lcur0 : Label) (t : Term)
+    (S : Dist (List (RealInt Msg)) → Dist (List (RealInt Msg))) (j : Nat) : Frac :=
+  Dist.prob (stepPI cs codec oracle p P ell lcur0 t S j)
+    (fun (inters, queried) =>
+      (inters.map Prod.fst).any (fun tr => hasForgeryBool cs codec P p pk queried tr))
+
+/-- Extraction success is the same event as support forgery, at the
+    Bool level: `extractForgery` succeeds on an outcome exactly when
+    the outcome's trace support contains a forgery. -/
+theorem extractForgery_isSome_eq_any_hasForgeryBool {Msg Signature PubKey PrivKey : Type}
+    [DecidableEq Msg]
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature) (P : Keystore PubKey PrivKey)
+    (p : Principal) (pk : PubKey)
+    (inters : Dist (List (RealInt Msg))) (queried : List Msg) :
+    (extractForgery cs codec P p pk inters queried).isSome =
+      (inters.map Prod.fst).any (fun tr => hasForgeryBool cs codec P p pk queried tr) := by
+  -- Both sides are Bools; argue by cases on the left, using the
+  -- already-proved iff (`extractForgery_isSome_iff`) and
+  -- `List.any_eq_true`. (No `symm`/`by_contra` here: this
+  -- toolchain's `symm` does not apply to plain `=` and
+  -- `by_contra` is not available.)
+  have hiff := extractForgery_isSome_iff cs codec P p pk inters queried
+  cases hb : (extractForgery cs codec P p pk inters queried).isSome with
+  | true =>
+      have h := hiff.mp hb
+      obtain ⟨tr, hmem, hf⟩ := h
+      have hbt : hasForgeryBool cs codec P p pk queried tr = true :=
+        (hasForgeryBool_eq_true_iff cs codec P p pk queried tr).mpr hf
+      rw [eq_comm, List.any_eq_true]
+      exact ⟨tr, hmem, hbt⟩
+  | false =>
+      rcases Bool.eq_false_or_eq_true
+          ((inters.map Prod.fst).any
+            (fun tr => hasForgeryBool cs codec P p pk queried tr)) with h | h
+      · rw [List.any_eq_true] at h
+        obtain ⟨tr, hmem, hbt⟩ := h
+        have hf : HasForgery cs codec P p pk queried tr :=
+          (hasForgeryBool_eq_true_iff cs codec P p pk queried tr).mp hbt
+        have hsome := hiff.mpr ⟨tr, hmem, hf⟩
+        rw [hb] at hsome
+        simp at hsome
+      · exact h.symm
+
+/-- Genuine-oracle exactness: on ANY instrumented run, extraction
+    succeeds with exactly the probability that the run's trace
+    support contains a forgery against the run's own query log.
+    (No genuineness hypothesis is needed here — it is the §31.1
+    iff lifted to probabilities. The link to the REAL run is
+    `genuineSim_traces_agree` below, which does need it.) -/
+theorem genuineSim_extraction_exact {Msg Signature PubKey PrivKey : Type} [DecidableEq Msg]
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature) (oracle : Msg → Dist Signature)
+    (p : Principal) (P : Keystore PubKey PrivKey)
+    (pk : PubKey) (ell : Label) (lcur0 : Label) (t : Term)
+    (S : Dist (List (RealInt Msg)) → Dist (List (RealInt Msg))) (j : Nat) :
+    extractSuccessProb cs codec oracle p P pk ell lcur0 t S j =
+      supportForgeryProb cs codec oracle p P pk ell lcur0 t S j := by
+  show Dist.prob (stepPI cs codec oracle p P ell lcur0 t S j)
+        (fun (inters, queried) => (extractForgery cs codec P p pk inters queried).isSome)
+      = Dist.prob (stepPI cs codec oracle p P ell lcur0 t S j)
+        (fun (inters, queried) =>
+          (inters.map Prod.fst).any (fun tr => hasForgeryBool cs codec P p pk queried tr))
+  apply Dist.prob_congr
+  intro pair hpair
+  obtain ⟨inters, queried⟩ := pair
+  exact extractForgery_isSome_eq_any_hasForgeryBool cs codec P p pk inters queried
+
+/-- Genuine-oracle trace agreement, restated for the Step 3 record:
+    when the oracle is the keystore's own signing for `p`, the
+    instrumented run's trace distribution IS the real run's
+    (`stepPI_agree`). Together with `genuineSim_extraction_exact`,
+    this is the simulation relation in its genuine form. -/
+theorem genuineSim_traces_agree {Msg Signature PubKey PrivKey : Type} [DecidableEq Msg]
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature) (oracle : Msg → Dist Signature)
+    (p : Principal) (P : Keystore PubKey PrivKey)
+    (ell : Label) (lcur0 : Label) (t : Term)
+    (S : Dist (List (RealInt Msg)) → Dist (List (RealInt Msg))) (j : Nat)
+    (hlookup : ∃ pk sk, P.lookup p = some (pk, some sk) ∧
+      ∀ m, oracle m = cs.sign sk m) :
+    distMap Prod.fst (stepPI cs codec oracle p P ell lcur0 t S j) =
+      stepP cs codec P ell lcur0 t S j :=
+  stepPI_agree cs codec oracle p P ell lcur0 t S j hlookup
+
+/-- The Step 3 simulation relation, STATED, NOT PROVED: the forgery
+    probability of a run under the genuine keystore `P` is at most
+    the extraction-success probability of the same run under the
+    simulated keystore (where `p`'s entry is the challenge key
+    `(pk, none)`). Before the §32 routing fix this was FALSE as
+    stated for the wrapper (its right-hand side was `0`, by the
+    now-removed `simExtractSuccessProb_zero`, while the left-hand
+    side is positive in general — the toy witness of §31.2 shows
+    forgeries are detectable on genuine traces; a full run-level
+    positive instance is not computed here). After the fix, the
+    relation is exactly the conditional theorem
+    `simCoversForgers_of_layerTracking` (§32.2): it follows from
+    the named layer-tracking hypothesis `LayerTrackingForgers`,
+    which is the remaining gap (b) — the confidentiality-layer
+    tracking, to be closed by the CPA/re-keying argument or the
+    ppt model. -/
+def SimCoversForgers {Msg Signature PubKey PrivKey : Type} [DecidableEq Msg]
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature)
+    (p : Principal) (P : Keystore PubKey PrivKey)
+    (pk : PubKey) (sk : PrivKey)
+    (ell : Label) (lcur0 : Label) (t : Term)
+    (S : Dist (List (RealInt Msg)) → Dist (List (RealInt Msg))) (j : Nat) : Prop :=
+  supportForgeryProb cs codec (cs.sign sk) p P pk ell lcur0 t S j ≤
+    extractSuccessProb cs codec (cs.sign sk) p (embedChallengeKey P p pk) pk ell lcur0 t S j
+
+/- ## §32 — The routing fix (gap (a) of §31.3)
+
+    §31.2 proved the wrapper's simulation vacuous: the challenge
+    entry `(pk, none)` never resolved in `catKeyP`, so the oracle
+    was never invoked, extraction never found anything, and the
+    wrapper's EUF advantage was exactly `0`. This section fixes
+    the routing, contained to §16 (§31's header already sketched
+    the design), and records what follows for the simulation
+    relation.
+
+    THE FIX (§16.1–§16.5, `catKeyPO`/`catKeysPO`). A clause now
+    resolves to the first principal that has a private key OR is
+    the target `p`: `catKeyPO P p cl` returns `(Principal × PubKey
+    × Option PrivKey)`, with `none` meaning oracle-routed (only
+    ever for `p`, by `catKeyPO_none_target`). The oracle-routed
+    signing (`signLayersOracle`), the query log (`oracleQueried`),
+    and the extraction scan (`firstPSig`) all run over the new
+    list. When `p` HAS a private key, the new list is the old one
+    with keys wrapped in `some`
+    (`catKeysPO_eq_catKeysP_of_has_priv`), so all the agreement
+    theorems (`signLayersOracle_agree`, `signForLabelOracle_agree`,
+    `serializeOracle_agree`, `realStepFnI_agree`, `stepPI_agree`)
+    survive unchanged in statement. `eufWrapper` and `ctaBound_lio`
+    need no changes — verified: their definitions type-check
+    untouched.
+
+    VERIFICATION COHERENCE (§16.2, `deserializeOracle`). The fix
+    has one subtle consequence that the §31 header did not spell
+    out: `serializeOracle` now emits a LONGER signature list than
+    plain `serialize` (one oracle signature per `p` category),
+    while plain `deserialize` verifies positionally against
+    `catKeys`, which drops the keyless `p` entry — so a value
+    stored by the instrumented run could fail to deserialize on
+    fetch whenever a `p` integrity clause precedes another
+    resolved integrity clause. The instrumented fetch therefore
+    deserializes through `deserializeOracle`, which verifies
+    against the oracle-routing keys (`verifyForLabelPO`), and the
+    round trip is proved (`deserializeOracle_serializeOracle`).
+    Under a genuine keystore the two deserializers agree
+    (`deserializeOracle_of_has_priv`), so `realStepFnI_agree`
+    survives.
+
+    WHAT FOLLOWS (§32.0–§32.2). The fix is live at every level:
+    `p` resolves in the routing list under the challenge embedding
+    (`catKeysPO_mem_p_embedded`); a `p`-integrity store logs its
+    message (`oracleQueried_logs_p`); and the keyless toy witness
+    now extracts (`toy_extractForgeryGo_succeeds_keyless`). The
+    §31.2 vacuity theorems are REMOVED (their statements are false
+    under the fixed routing — see the §31.2 header). For the
+    simulation relation, extraction success on the simulated run
+    IS support forgery as a probability
+    (`simExtractSuccessProb_eq_supportForgeryProb`, from
+    `genuineSim_extraction_exact`), so `SimCoversForgers` follows
+    from exactly one named hypothesis, the layer-tracking gap (b):
+    `simCoversForgers_of_layerTracking`. Gap (b) — the strategy
+    sees fewer confidentiality layers in the simulation, so it can
+    behave differently — still needs the CPA/re-keying argument
+    (cf. §30's `EncKeyReind`) or the ppt model. -/
+
+/-! ### §32.0 — The fix is live: oracle routing resolves keyless `p` -/
+
+/-- The fix, at the keystore level: under the challenge embedding,
+    `p` DOES resolve in the oracle-routing list — as a `none`
+    (oracle-routed) entry. This is the exact point where the §31.2
+    vacuity lived: `catKeysP` never contained `p` here. -/
+theorem catKeysPO_mem_p_embedded {PubKey PrivKey : Type}
+    (P : Keystore PubKey PrivKey) (p : Principal) (pk : PubKey) :
+    (p, pk, none) ∈ catKeysPO (embedChallengeKey P p pk) p [[p]] := by
+  rw [mem_catKeysPO]
+  exact ⟨[p], List.mem_cons_self _ _, by simp [catKeyPO, embedChallengeKey_lookup]⟩
+
+/-- The fix, at the query-log level: a store to a label with a
+    `p` integrity category now logs its message as an oracle query
+    — the log records what the program asked the oracle to sign. -/
+theorem oracleQueried_logs_p {Msg PubKey PrivKey : Type}
+    (P : Keystore PubKey PrivKey) (p : Principal) (l : Label) (m : Msg)
+    (h : p ∈ (catKeysPO P p l.I).map (fun (q, _, _) => q)) :
+    oracleQueried P p l m = [m] := by
+  simp [oracleQueried, h]
+
+/-- The fix, at the extraction level: on a keyless-`p` keystore,
+    the scan now FINDS the forgery — the §31.2 toy witness with
+    the challenge entry `(pk, none)` instead of a genuine key.
+    (Compare `toy_extractForgeryGo_succeeds`, which used
+    `(pk, some sk)`.) -/
+theorem toy_extractForgeryGo_succeeds_keyless :
+    extractForgeryGo lioToyCryptosystem toyCodec [("p", ("pk", none))] "p" "pk" []
+      [RealInt.putBits (ToyMsg.bundled (Val.unit, Val.unit, 0) ["sig"])
+        ⟨[], [["p"]], []⟩ Val.unit]
+      = some (ToyMsg.plain (Val.unit, Val.unit, 0), "sig") := by
+  rfl
+
+/-- The same witness as a `HasForgery`. -/
+theorem toy_hasForgery_witness_keyless :
+    HasForgery lioToyCryptosystem toyCodec [("p", ("pk", none))] "p" "pk" []
+      [RealInt.putBits (ToyMsg.bundled (Val.unit, Val.unit, 0) ["sig"])
+        ⟨[], [["p"]], []⟩ Val.unit] :=
+  Or.inl ⟨ToyMsg.plain (Val.unit, Val.unit, 0), ["sig"], "sig", rfl, rfl, rfl, by simp⟩
+
+/-! ### §32.1 — Verification coherence: the instrumented round trip -/
+
+/-- A signature list produced by oracle-routed signing verifies
+    against the routing list's public keys — provided every
+    keyed entry is a genuine pair and every oracle signature (for
+    a `p` layer) verifies under that layer's public key. -/
+theorem verifyLayersPk_signLayersOracle {Msg Signature PubKey PrivKey : Type}
+    {cs : Cryptosystem Msg Msg Signature PubKey PrivKey}
+    (hCorrect : CryptoCorrect cs)
+    (oracle : Msg → Dist Signature) (p : Principal)
+    (ks : List (Principal × PubKey × Option PrivKey)) (m : Msg)
+    (hKeys : ∀ (q : Principal) (pk : PubKey) (sk : PrivKey),
+      (q, pk, some sk) ∈ ks → KeyPair cs pk sk)
+    (hOracle : ∀ (q : Principal) (pk : PubKey) (skopt : Option PrivKey),
+      (q, pk, skopt) ∈ ks → q = p →
+        ∀ m' s, s ∈ (oracle m').map Prod.fst → cs.verify pk m' s = true)
+    (hNone : ∀ (q : Principal) (pk : PubKey), (q, pk, none) ∈ ks → q = p) :
+    ∀ sigs ∈ (signLayersOracle cs oracle p ks m).map Prod.fst,
+      verifyLayersPk cs (ks.map (fun (_q, pk, _skopt) => pk)) m sigs = true := by
+  induction ks generalizing m with
+  | nil =>
+      intro sigs hsigs
+      simp [signLayersOracle, Dist.pure] at hsigs
+      subst hsigs
+      rfl
+  | cons head rest ih =>
+      obtain ⟨q, pk, skopt⟩ := head
+      cases skopt with
+      | none =>
+          have hqp : q = p := hNone q pk (List.mem_cons_self _ _)
+          intro sigs hsigs
+          simp only [signLayersOracle] at hsigs
+          rw [mem_bind_map_fst] at hsigs
+          obtain ⟨s, hs, hsigs⟩ := hsigs
+          rw [mem_bind_map_fst] at hsigs
+          obtain ⟨ss0, hss0, hsigs⟩ := hsigs
+          simp only [Dist.pure, List.map_cons, List.map_nil, List.mem_singleton] at hsigs
+          subst hsigs
+          show (cs.verify pk m s &&
+              verifyLayersPk cs (rest.map (fun (_q, pk, _skopt) => pk)) m ss0) = true
+          rw [Bool.and_eq_true]
+          refine ⟨?_, ?_⟩
+          · exact hOracle q pk none (List.mem_cons_self _ _) hqp m s hs
+          · exact ih m
+              (fun q' pk' sk' hmem => hKeys q' pk' sk' (List.mem_cons_of_mem _ hmem))
+              (fun q' pk' skopt' hmem hqp' =>
+                hOracle q' pk' skopt' (List.mem_cons_of_mem _ hmem) hqp')
+              (fun q' pk' hmem => hNone q' pk' (List.mem_cons_of_mem _ hmem))
+              ss0 hss0
+      | some sk =>
+          intro sigs hsigs
+          simp only [signLayersOracle] at hsigs
+          rw [mem_bind_map_fst] at hsigs
+          obtain ⟨s, hs, hsigs⟩ := hsigs
+          rw [mem_bind_map_fst] at hsigs
+          obtain ⟨ss0, hss0, hsigs⟩ := hsigs
+          simp only [Dist.pure, List.map_cons, List.map_nil, List.mem_singleton] at hsigs
+          subst hsigs
+          show (cs.verify pk m s &&
+              verifyLayersPk cs (rest.map (fun (_q, pk, _skopt) => pk)) m ss0) = true
+          rw [Bool.and_eq_true]
+          refine ⟨?_, ?_⟩
+          · by_cases hq : q = p
+            · have hs' : s ∈ (oracle m).map Prod.fst := by
+                rw [if_pos hq] at hs
+                exact hs
+              exact hOracle q pk (some sk) (List.mem_cons_self _ _) hq m s hs'
+            · have hs' : s ∈ (cs.sign sk m).map Prod.fst := by
+                rw [if_neg hq] at hs
+                exact hs
+              exact hCorrect.2 pk sk (hKeys q pk sk (List.mem_cons_self _ _)) m s hs'
+          · exact ih m
+              (fun q' pk' sk' hmem => hKeys q' pk' sk' (List.mem_cons_of_mem _ hmem))
+              (fun q' pk' skopt' hmem hqp' =>
+                hOracle q' pk' skopt' (List.mem_cons_of_mem _ hmem) hqp')
+              (fun q' pk' hmem => hNone q' pk' (List.mem_cons_of_mem _ hmem))
+              ss0 hss0
+
+/-- Deserialization inverts oracle-routed serialization: every
+    ciphertext outcome of `serializeOracle` deserializes (through
+    the oracle-aware `deserializeOracle`) to the stored value at
+    its label, provided every confidentiality category resolves to
+    a genuine key pair, every integrity category resolves (via
+    `catKeysPO`) to an entry whose signature verifies — keyed
+    entries by genuineness, oracle-routed entries by the oracle's
+    signatures verifying under the challenge key — and
+    oracle-routed entries only ever occur for `p`. -/
+theorem deserializeOracle_serializeOracle {Msg Signature PubKey PrivKey : Type}
+    {cs : Cryptosystem Msg Msg Signature PubKey PrivKey}
+    (hCorrect : CryptoCorrect cs)
+    (codec : Codec Msg Signature) (P : Keystore PubKey PrivKey) (p : Principal)
+    (oracle : Msg → Dist Signature)
+    (l : Label) (v : Val) (k : Val) (n : Nat)
+    (hKeysC : ∀ cl ∈ l.C, ∃ pk sk, catKey P cl = some (pk, sk) ∧ KeyPair cs pk sk)
+    (hKeysI : ∀ (q : Principal) (pk : PubKey) (sk : PrivKey),
+      (q, pk, some sk) ∈ catKeysPO P p l.I → KeyPair cs pk sk)
+    (hOracle : ∀ (q : Principal) (pk : PubKey) (skopt : Option PrivKey),
+      (q, pk, skopt) ∈ catKeysPO P p l.I → q = p →
+        ∀ m' s, s ∈ (oracle m').map Prod.fst → cs.verify pk m' s = true)
+    (hNone : ∀ (q : Principal) (pk : PubKey),
+      (q, pk, none) ∈ catKeysPO P p l.I → q = p) :
+    ∀ c ∈ (serializeOracle cs codec oracle p P l v k n).map Prod.fst,
+      deserializeOracle cs codec P p l c k n = some (v, l) := by
+  intro c hc
+  simp only [serializeOracle] at hc
+  rw [mem_bind_map_fst] at hc
+  obtain ⟨sigs, hsigs, hc⟩ := hc
+  have hdec : decForLabel cs P l c =
+      codec.bundle (codec.encode (v, k, n)) sigs := by
+    apply decLayers_encLayers hCorrect (catKeys P l.C)
+      (codec.bundle (codec.encode (v, k, n)) sigs)
+      (keyPair_of_mem_catKeys (fun cl hcl => hKeysC cl hcl))
+    exact hc
+  have hverify : verifyForLabelPO cs P p l (codec.encode (v, k, n)) sigs = true :=
+    verifyLayersPk_signLayersOracle hCorrect oracle p (catKeysPO P p l.I)
+      (codec.encode (v, k, n)) hKeysI hOracle hNone sigs hsigs
+  simp only [deserializeOracle, hdec, codec.unbundle_bundle, codec.decode_encode, hverify]
+  simp
+
+/-! ### §32.2 — The simulation relation, conditional on layer tracking -/
+
+/-- The remaining Step 3 gap (b), as a named hypothesis: the
+    genuine run's support-forgery probability is at most the
+    simulated run's. This is the confidentiality-layer tracking —
+    the strategy sees different ciphertexts in the two runs (fewer
+    layers in the simulation), so it can behave differently. It
+    needs the CPA/re-keying argument (cf. §30's `EncKeyReind`) or
+    the ppt model; it is NOT proved here. -/
+def LayerTrackingForgers {Msg Signature PubKey PrivKey : Type} [DecidableEq Msg]
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature)
+    (p : Principal) (P : Keystore PubKey PrivKey)
+    (pk : PubKey) (sk : PrivKey)
+    (ell : Label) (lcur0 : Label) (t : Term)
+    (S : Dist (List (RealInt Msg)) → Dist (List (RealInt Msg))) (j : Nat) : Prop :=
+  supportForgeryProb cs codec (cs.sign sk) p P pk ell lcur0 t S j ≤
+    supportForgeryProb cs codec (cs.sign sk) p (embedChallengeKey P p pk) pk ell lcur0 t S j
+
+/-- On any instrumented run, extraction success IS support forgery
+    as a probability (`genuineSim_extraction_exact` holds for any
+    keystore, genuine or simulated) — stated here for the
+    simulated keystore, where the routing fix is what makes the
+    right-hand side non-vacuous. -/
+theorem simExtractSuccessProb_eq_supportForgeryProb {Msg Signature PubKey PrivKey : Type}
+    [DecidableEq Msg]
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature)
+    (p : Principal) (P : Keystore PubKey PrivKey)
+    (pk : PubKey) (sk : PrivKey)
+    (ell : Label) (lcur0 : Label) (t : Term)
+    (S : Dist (List (RealInt Msg)) → Dist (List (RealInt Msg))) (j : Nat) :
+    extractSuccessProb cs codec (cs.sign sk) p P pk ell lcur0 t S j =
+      supportForgeryProb cs codec (cs.sign sk) p P pk ell lcur0 t S j :=
+  genuineSim_extraction_exact cs codec (cs.sign sk) p P pk ell lcur0 t S j
+
+/-- The simulation relation, conditional on layer tracking: with
+    the routing fixed, `SimCoversForgers` follows from exactly the
+    one named hypothesis `LayerTrackingForgers` (gap (b)). The
+    routing gap (a) is discharged; the confidentiality-layer gap
+    is not. -/
+theorem simCoversForgers_of_layerTracking {Msg Signature PubKey PrivKey : Type}
+    [DecidableEq Msg]
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature)
+    (p : Principal) (P : Keystore PubKey PrivKey)
+    (pk : PubKey) (sk : PrivKey)
+    (ell : Label) (lcur0 : Label) (t : Term)
+    (S : Dist (List (RealInt Msg)) → Dist (List (RealInt Msg))) (j : Nat)
+    (h : LayerTrackingForgers cs codec p P pk sk ell lcur0 t S j) :
+    SimCoversForgers cs codec p P pk sk ell lcur0 t S j := by
+  show supportForgeryProb cs codec (cs.sign sk) p P pk ell lcur0 t S j ≤
+    extractSuccessProb cs codec (cs.sign sk) p (embedChallengeKey P p pk) pk ell lcur0 t S j
+  rw [simExtractSuccessProb_eq_supportForgeryProb cs codec p (embedChallengeKey P p pk)
+    pk sk ell lcur0 t S j]
+  exact h
+
+/- ## §33 — Step 5: assembling `ctaBound_lio` in conditional form
+
+    (2026-12-01. The assembly of the paper's three steps into the
+    bound of §15.5, in the strongest form that follows in this
+    framework — with the B' wrapper (§30) in the CPA sum, and every
+    remaining hypothesis carried explicitly as a named hypothesis.
+    What is proved here, and what is NOT:
+
+    * §33.1 — The `Frac` plumbing the assembly needs (all
+      `≤`-monotonicity of sums and nonnegativity of probabilities):
+      `Frac.zero_le`, `Frac.zero_le_add`,
+      `Frac.le_add_left_of_zero_le`, `Frac.sum_le_sum`,
+      `Frac.zero_le_sum`. These are general lemmas, not
+      Clio-specific; they belong here only because nothing before
+      §33 needed them.
+    * §33.2 — `cpaWrapperB_msgs_equalLength`: the B' wrapper's two
+      messages have equal length (same proof as §19.2's
+      `cpaWrapper_msgs_equalLength`, with the extra `get?` case for
+      the target principal), under `CodecLength` and the same
+      `AlignedPut` hypothesis. The bound itself does NOT consume
+      this lemma — `cpaAdvantage` is defined regardless of message
+      lengths — but the asymptotic step needs it: for `CPA_secure`
+      to apply to the wrapper, the wrapper must be a legitimate
+      CPA adversary, and the CPA game requires equal-length
+      messages. `CodecLength` is therefore a hypothesis of this
+      lemma, not of the bound.
+    * §33.3 — The boundary gaps and the in-range constancy,
+      packaged as named hypotheses: `GapConstInRange` (the put
+      index of position `i` is constantly `p`, and of `i + 1`
+      constantly `p` or `p + 1`, for every in-range `i`) and
+      `BoundaryGapsLeCPA_B` (the `i = 0` gap and the last gap
+      `i = q - 1` are each at most the corresponding B' CPA
+      advantage). The in-range gap bound (§30) covers every other
+      gap; the two boundary gaps are exactly what it does not
+      cover (`i = 0` needs the marginalisation argument, the last
+      gap needs `probB6_negligible` — see §28/§30).
+    * §33.4 — The assembled bound itself: `ctaBound_lio_B` is the
+      `ctaBound_lio` statement with `cpaWrapperB` in the CPA sum,
+      as a `def` whose antecedents are the exact hypothesis list;
+      `ctaBound_lio_B_proof` proves it from the telescope (§18),
+      the per-gap bounds (§30 + §33.3), and nonnegativity of the
+      EUF sum.
+
+    THE STEP 3 FINDING. The assembled bound does NOT take
+    `LayerTrackingForgers` (or `SimCoversForgers`) as a hypothesis,
+    and Step 3 is not consumed by the proof at all. That is not an
+    oversight: the EUF sum in `ctaBound_lio` is a sum of
+    probabilities, hence nonnegative, so
+    `ctaAdvantage ≤ CPA sum` already implies
+    `ctaAdvantage ≤ CPA sum + EUF sum` — the EUF term is slack.
+    The reason it is slack in this framework is that the
+    telescope's last-hybrid identification
+    (`hybridGuessDist_last_prob`, §18) is EXACT: the `q`-th
+    hybrid's guess distribution is (up to `≈`) the `v1`
+    experiment's, under the total-weight hypotheses alone. In the
+    paper, Step 3 is what closes the gap between the hybrid
+    distributions and the real distributions ("trace probabilities
+    equal with all but negligible probability", Thm 5.3 §5.1) —
+    here that gap is already 0, because the hybrids are built
+    directly from the real runs `D0`, `D1` rather than from ideal
+    distributions. So `LayerTrackingForgers` remains open (§31–§32)
+    but is NOT a hypothesis of the assembled bound; it would become
+    load-bearing only if the bound were restructured so the last
+    gap is bounded by the EUF sum instead of by CPA — a
+    restructuring nothing in the paper's proof suggests, since the
+    last gap differs from its neighbour at one encryption and is a
+    CPA gap like the others. The validity hypothesis (low-equivalent
+    choices) is likewise carried for shape-compatibility with
+    `ctaBound_lio` but not consumed by the proof: neither the
+    telescope nor the gap bounds need it. (`RunsAligned` is where
+    the low-equivalence content enters, via its discharge
+    `runsAligned_of_runAlignment` from `runAlignment_cond` — §27 —
+    whose own hypothesis bundle includes validity,
+    `BothHighHyps`, `ExcursionsReturn`, and the rest.)
+
+    THE EXACT HYPOTHESIS LIST of `ctaBound_lio_B` (per adversary
+    `A`, keystore `P0`, principals `ps`, steps `j`, parameter `n`):
+    (1) validity of `A`'s choices (carried, not consumed);
+    (2) `1 ≤ hybridCount` (the `q = 0` case is NOT covered — the
+    telescope needs `q ≥ 1`, and at `q = 0` the two experiments
+    would have to agree with no secret puts, i.e. the negligible
+    form of Lemma B.6); (3) the telescope's total-weight
+    hypotheses `hWstep`, `hWRd`; (4) `RunsAligned` (dischargeable
+    from `runAlignment_cond` via `runsAligned_of_runAlignment`,
+    modulo that theorem's hypothesis bundle: `CryptoCorrect`,
+    key availability, `DeserializeLabelBinding`, `StepKeysAgree`,
+    `StrategyPutPreserving`, `BothHighHyps`, `ExcursionsReturn`,
+    low starting label, compartment-free program body, validity,
+    `StrategySkeletonPreserving`); (5) `GapConstInRange`
+    (dischargeable per position from `RunsAligned` via
+    `putIndexConst_of_runsAligned`, modulo the uniformity gap:
+    the same `p` must work for all choices); (6) `EncKeyReind`
+    (the re-keying hypothesis in pure key-privacy form — honest
+    discharge needs the ppt model, §30); (7)
+    `BoundaryGapsLeCPA_B` (the two boundary gaps). NOT hypotheses:
+    `LayerTrackingForgers` / `SimCoversForgers` (see above),
+    `CodecLength` (only for the equal-length lemma, §33.2),
+    `EncKeyIndep` (superseded by `EncKeyReind` in the B' version;
+    the §28 version assembles identically under `EncKeyIndep`
+    with the original `cpaWrapper` — not re-proved here).
+
+    What remains after this section: the boundary gaps (the
+    `i = 0` marginalisation and the last gap, i.e.
+    `probB6_negligible`, the main reduction); the `q = 0` case;
+    discharging `EncKeyReind` (ppt model); discharging
+    `LayerTrackingForgers`; discharging `AlignedPut`; and the
+    asymptotic `CTA_secure` from the bound (diagonal
+    negligibility — the ppt / uniformity hypothesis). -/
+
+/-! ##### §33.1 — `Frac` plumbing: nonnegativity and sum monotonicity -/
+
+/-- Every fraction is nonnegative: the numerator of `zero` is `0`. -/
+theorem Frac.zero_le (a : Frac) : Frac.zero ≤ a := by
+  show (0 : Nat) * a.den ≤ a.num * 1
+  simp
+
+/-- The sum of two fractions is nonnegative (unconditionally:
+    numerators are naturals, so the numerator of `zero` is `0`). -/
+theorem Frac.zero_le_add {a b : Frac} :
+    Frac.zero ≤ Frac.add a b := by
+  show (0 : Nat) * (a.den * b.den) ≤ (a.num * b.den + b.num * a.den) * 1
+  simp
+
+/-- Adding a fraction can only increase a fraction (unconditionally:
+    numerators are naturals). -/
+theorem Frac.le_add_left {a b : Frac} :
+    a ≤ Frac.add a b := by
+  show a.num * (a.den * b.den) ≤ (a.num * b.den + b.num * a.den) * a.den
+  have e : a.num * (a.den * b.den) = (a.num * b.den) * a.den := by ac_rfl
+  rw [e, Nat.add_mul]
+  exact Nat.le_add_right _ _
+
+/-- Pointwise `≤` implies `≤` of sums. -/
+theorem Frac.sum_le_sum {α : Type} {l : List α} {f g : α → Frac}
+    (h : ∀ a ∈ l, f a ≤ g a) :
+    Frac.sum (l.map f) ≤ Frac.sum (l.map g) := by
+  induction l with
+  | nil => exact Frac.le_refl _
+  | cons x xs ih =>
+      simp only [List.map_cons, Frac.sum_cons]
+      exact Frac.add_le_add (h x (List.mem_cons_self _ _))
+        (ih (fun a ha => h a (List.mem_cons_of_mem _ ha)))
+
+/-- A sum of fractions is nonnegative (unconditionally: every
+    fraction is nonnegative, see `Frac.zero_le`). -/
+theorem Frac.zero_le_sum {α : Type} {l : List α} {f : α → Frac} :
+    Frac.zero ≤ Frac.sum (l.map f) := by
+  induction l with
+  | nil =>
+      rw [List.map_nil, Frac.sum_nil]
+      exact Frac.le_refl _
+  | cons x xs _ih =>
+      simp only [List.map_cons, Frac.sum_cons]
+      exact Frac.zero_le_add
+
+/-- Membership in a range is a strict bound (core Lean 4.10 has no
+    `List.mem_range` under that name; the file's own `list_range_succ`
+    supplies the step). -/
+theorem mem_range_lt {i q : Nat} (h : i ∈ List.range q) : i < q := by
+  induction q with
+  | zero => simp at h
+  | succ q ih =>
+      rw [list_range_succ, List.mem_append] at h
+      rcases h with h' | h'
+      · exact Nat.lt_trans (ih h') (Nat.lt_succ_self q)
+      · rw [List.mem_singleton] at h'
+        omega
+
+/-! ##### §33.2 — The B' wrapper's two messages have equal length -/
+
+/-- The B' wrapper is a legitimate CPA adversary: its two messages
+    have equal length, under the same hypotheses as §19.2's
+    `cpaWrapper_msgs_equalLength`. The proof mirrors §19.2, with
+    the extra `get?` case for the target principal: the messages
+    are the same two layer inputs (or the dummy pair, whose two
+    components are identical), so the length argument is unchanged.
+    This lemma is NOT consumed by the bound in §33.4 — it is for
+    the asymptotic step, where `CPA_secure` may only be applied to
+    a wrapper whose messages satisfy the CPA game's equal-length
+    condition. -/
+theorem cpaWrapperB_msgs_equalLength {Msg Signature PubKey PrivKey : Type}
+    {cs : Cryptosystem Msg Msg Signature PubKey PrivKey}
+    {codec : Codec Msg Signature}
+    (hLen : CodecLength cs codec) (hCorrect : CryptoCorrect cs)
+    (A : CTAAdversary (lioModel cs codec)) (P0 : Keystore PubKey PrivKey)
+    (ps : List String) (j n i : Nat) (pk : PubKey)
+    (hPairs : ∀ (P : Keystore PubKey PrivKey) (l : Label),
+      ∀ pk sk, (pk, sk) ∈ catKeys P l.C → KeyPair cs pk sk)
+    (hAlign : ∀ (P' : Keystore PubKey PrivKey),
+      P' ∈ (genKeystoreOf cs ps n).map Prod.fst →
+      ∀ (t : Term) (v0 v1 : Val × Label)
+        (S : Dist (List (RealInt Msg)) → Dist (List (RealInt Msg)))
+        (A2c : List (RealInt Msg) → Dist Bool),
+      (t, v0, v1, S, A2c) ∈
+        (A ((lioModel cs codec).pub (P0 ++ P'))).map Prod.fst →
+      ∀ (D0 D1 : Dist (List (RealInt Msg))),
+      D0 ∈ ((lioModel cs codec).step (P0 ++ P')
+        ((lioModel cs codec).startLabel (P0 ++ P'))
+        ((lioModel cs codec).authorityOf P0)
+        ((lioModel cs codec).applyTerm t v0) S j).map Prod.fst →
+      D1 ∈ ((lioModel cs codec).step (P0 ++ P')
+        ((lioModel cs codec).startLabel (P0 ++ P'))
+        ((lioModel cs codec).authorityOf P0)
+        ((lioModel cs codec).applyTerm t v1) S j).map Prod.fst →
+      ∀ (R0 R1 : List (RealInt Msg)),
+      R0 ∈ D0.map Prod.fst → R1 ∈ D1.map Prod.fst →
+      AlignedPut cs codec (P0 ++ P') ((lioModel cs codec).authorityOf P0) R0 R1 i) :
+    ∀ (m0 m1 : Msg) (A2 : Msg → Dist Bool),
+      (m0, m1, A2) ∈ ((cpaWrapperB cs codec A P0 ps j n i) pk).map Prod.fst →
+      cs.len m0 = cs.len m1 := by
+  intro m0 m1 A2 hmem
+  change (m0, m1, A2) ∈ (Dist.bind (genKeystoreOf cs ps n) fun P' =>
+    Dist.bind (A ((lioModel cs codec).pub (P0 ++ P')))
+      fun (t, v0, v1, S, A2c) =>
+        Dist.bind ((lioModel cs codec).step (P0 ++ P')
+          ((lioModel cs codec).startLabel (P0 ++ P'))
+          ((lioModel cs codec).authorityOf P0)
+          ((lioModel cs codec).applyTerm t v0) S j) fun D0 =>
+        Dist.bind ((lioModel cs codec).step (P0 ++ P')
+          ((lioModel cs codec).startLabel (P0 ++ P'))
+          ((lioModel cs codec).authorityOf P0)
+          ((lioModel cs codec).applyTerm t v1) S j) fun D1 =>
+        Dist.bind D0 fun R0 =>
+        Dist.bind D1 fun R1 =>
+        match nthHybridPosition cs (P0 ++ P')
+            ((lioModel cs codec).authorityOf P0) R0 i,
+          nthHybridPosition cs (P0 ++ P')
+            ((lioModel cs codec).authorityOf P0) R1 i with
+        | some (p, layer, l0, _, c0), some (p', layer', l1, _, c1) =>
+            if p == p' && layer == layer' then
+              match (catKeysPr (P0 ++ P') l0.C).get? (layer - 1) with
+              | none => Dist.pure (codec.encode (Val.unit, Val.unit, 0),
+                  codec.encode (Val.unit, Val.unit, 0), fun (_ : Msg) => Dist.pure false)
+              | some (q, _) =>
+                  Dist.pure (layerInput cs (P0 ++ P') l0 c0 layer,
+                    layerInput cs (P0 ++ P') l1 c1 layer,
+                    fun (c : Msg) => Dist.bind (rekeyTrace cs (P0 ++ P') q pk R0) fun R0' =>
+                      Dist.bind (rekeyTrace cs (P0 ++ P') q pk R1) fun R1' =>
+                        Dist.bind (spliceTracesB cs (P0 ++ P') q pk
+                          ((lioModel cs codec).authorityOf P0) R0' R1' p layer c) A2c)
+            else
+              Dist.pure (codec.encode (Val.unit, Val.unit, 0),
+                codec.encode (Val.unit, Val.unit, 0), fun (_ : Msg) => Dist.pure false)
+        | _, _ =>
+            Dist.pure (codec.encode (Val.unit, Val.unit, 0),
+              codec.encode (Val.unit, Val.unit, 0), fun (_ : Msg) => Dist.pure false)).map
+    Prod.fst at hmem
+  rw [mem_bind_map_fst] at hmem
+  obtain ⟨P', hP', hmem⟩ := hmem
+  try dsimp only at hmem
+  rw [mem_bind_map_fst] at hmem
+  obtain ⟨⟨t, v0, v1, S, A2c⟩, hchoice, hmem⟩ := hmem
+  try dsimp only at hmem
+  rw [mem_bind_map_fst] at hmem
+  obtain ⟨D0, hD0, hmem⟩ := hmem
+  try dsimp only at hmem
+  rw [mem_bind_map_fst] at hmem
+  obtain ⟨D1, hD1, hmem⟩ := hmem
+  try dsimp only at hmem
+  rw [mem_bind_map_fst] at hmem
+  obtain ⟨R0, hR0, hmem⟩ := hmem
+  try dsimp only at hmem
+  rw [mem_bind_map_fst] at hmem
+  obtain ⟨R1, hR1, hmem⟩ := hmem
+  try dsimp only at hmem
+  obtain ⟨pos0, hpos0⟩ : ∃ pos0, nthHybridPosition cs (P0 ++ P')
+      ((lioModel cs codec).authorityOf P0) R0 i = pos0 := ⟨_, rfl⟩
+  obtain ⟨pos1, hpos1⟩ : ∃ pos1, nthHybridPosition cs (P0 ++ P')
+      ((lioModel cs codec).authorityOf P0) R1 i = pos1 := ⟨_, rfl⟩
+  cases pos0 with
+  | none =>
+      rw [hpos0] at hmem
+      dsimp only at hmem
+      rw [mem_dist_pure] at hmem
+      obtain ⟨rfl, rfl, rfl⟩ := hmem
+      rfl
+  | some tup0 =>
+      obtain ⟨p, layer, l0, k0, c0⟩ := tup0
+      rw [hpos0] at hmem
+      cases pos1 with
+      | none =>
+          rw [hpos1] at hmem
+          dsimp only at hmem
+          rw [mem_dist_pure] at hmem
+          obtain ⟨rfl, rfl, rfl⟩ := hmem
+          rfl
+      | some tup1 =>
+          obtain ⟨p', layer', l1, k1, c1⟩ := tup1
+          rw [hpos1] at hmem
+          dsimp only at hmem
+          by_cases hEq : (p == p' && layer == layer') = true
+          · simp only [hEq, if_true] at hmem
+            obtain ⟨g, hg⟩ : ∃ g, (catKeysPr (P0 ++ P') l0.C).get? (layer - 1) = g :=
+              ⟨_, rfl⟩
+            rw [hg] at hmem
+            cases g with
+            | none =>
+                dsimp only at hmem
+                rw [mem_dist_pure] at hmem
+                obtain ⟨rfl, rfl, rfl⟩ := hmem
+                rfl
+            | some gq =>
+                obtain ⟨q, _⟩ := gq
+                dsimp only at hmem
+                rw [mem_dist_pure] at hmem
+                obtain ⟨rfl, rfl, rfl⟩ := hmem
+                have hAnd := (Bool.and_eq_true_iff _ _).mp hEq
+                have hp : p = p' := by simpa using hAnd.1
+                have hlayer : layer = layer' := by simpa using hAnd.2
+                rw [← hp, ← hlayer] at hpos1
+                obtain ⟨hl, hk, v0', v1', n', hType, hc0', hc1'⟩ :=
+                  hAlign P' hP' t v0 v1 S A2c hchoice D0 D1 hD0 hD1 R0 R1 hR0 hR1
+                    p layer l0 l1 k0 k1 c0 c1 hpos0 hpos1
+                rw [← hl, ← hk] at hc1'
+                rw [← hl]
+                exact layerInput_len_eq hLen hCorrect (P0 ++ P') l0 v0' v1' k0 n'
+                  hType (hPairs (P0 ++ P') l0) layer c0 hc0' c1 hc1'
+          · have hEq' : (p == p' && layer == layer') = false := by
+              cases h : (p == p' && layer == layer') with
+              | true => exact absurd h hEq
+              | false => rfl
+            simp only [hEq', if_false] at hmem
+            rw [mem_dist_pure] at hmem
+            obtain ⟨rfl, rfl, rfl⟩ := hmem
+            rfl
+
+/-! ##### §33.3 — The in-range constancy and the boundary gaps, packaged -/
+
+/-- The put index of hybrid position `i` is constantly `p`, and of
+    `i + 1` constantly `p` or `p + 1`, for every in-range `i`
+    (`1 ≤ i`, `i + 1 < q`). This is the constancy the in-range gap
+    bound (`hybridGap_le_cpa_in_range_B`, §30) needs, packaged as
+    one hypothesis over the whole range. Dischargeable per position
+    from `RunsAligned` via `putIndexConst_of_runsAligned` (§28),
+    modulo the uniformity gap recorded there: the same `p` must
+    work for all choices. -/
+def GapConstInRange {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature)
+    (A : CTAAdversary (lioModel cs codec)) (P0 : Keystore PubKey PrivKey)
+    (ps : List String) (j n : Nat) : Prop :=
+  ∀ i, 1 ≤ i → i + 1 < hybridCount cs codec A P0 ps j n →
+    ∃ p, PutIndexConst cs codec A P0 ps j n i p ∧
+      (PutIndexConst cs codec A P0 ps j n (i + 1) p ∨
+       PutIndexConst cs codec A P0 ps j n (i + 1) (p + 1))
+
+/-- The two boundary gaps are each at most the corresponding B'
+    wrapper's CPA advantage: the `i = 0` gap (which needs the
+    marginalisation argument — at `i = 0` the hybrid guess
+    distribution is *defined* to be the `v0` experiment, while the
+    boundary-0 guess distribution samples the second run too) and
+    the last gap `i = q - 1` (which needs `probB6_negligible`, the
+    main reduction). This is the named hypothesis that stands in
+    for the two cases the in-range gap bound does not cover. -/
+def BoundaryGapsLeCPA_B {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature)
+    (A : CTAAdversary (lioModel cs codec)) (P0 : Keystore PubKey PrivKey)
+    (ps : List String) (j n : Nat) : Prop :=
+  hybridGap cs codec A P0 ps j n 0 ≤
+    cpaAdvantage cs (cpaWrapperB cs codec A P0 ps j n 0) n ∧
+  hybridGap cs codec A P0 ps j n (hybridCount cs codec A P0 ps j n - 1) ≤
+    cpaAdvantage cs (cpaWrapperB cs codec A P0 ps j n
+      (hybridCount cs codec A P0 ps j n - 1)) n
+
+/-! ##### §33.4 — The assembled bound -/
+
+/-- The assembled bound, in conditional form: `ctaBound_lio` (§15.5)
+    with the B' wrapper (`cpaWrapperB`, §30) in the CPA sum, as a
+    `def` whose antecedents are the exact hypothesis list (see the
+    §33 header for the list and for what is NOT a hypothesis —
+    notably `LayerTrackingForgers`, which the proof does not need).
+    The `q = 0` case is excluded by the `1 ≤ hybridCount`
+    antecedent. -/
+def ctaBound_lio_B {Msg Signature PubKey PrivKey : Type} [DecidableEq Msg]
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature) : Prop :=
+  ∀ (A : CTAAdversary (lioModel cs codec)) (P0 : Keystore PubKey PrivKey)
+    (ps : List String) (j n : Nat),
+    (∀ (pubs : List PubKey) (c : CTAChoice (lioModel cs codec)),
+      c ∈ (A pubs).map Prod.fst →
+        CTAChoice.valid (lioModel cs codec)
+          ((lioModel cs codec).authorityOf P0) c) →
+    1 ≤ hybridCount cs codec A P0 ps j n →
+    (∀ P' ∈ ((lioModel cs codec).genKeystore ps n).map Prod.fst,
+      ∀ (t : (lioModel cs codec).Term) (v0 v1 : (lioModel cs codec).LabeledValue)
+        (S : (lioModel cs codec).Strategy) (A2 : List (RealInt Msg) → Dist Bool),
+        (t, v0, v1, S, A2) ∈
+          (A ((lioModel cs codec).pub ((lioModel cs codec).combine P0 P'))).map Prod.fst →
+        Dist.totalWeight ((lioModel cs codec).step
+          ((lioModel cs codec).combine P0 P')
+          ((lioModel cs codec).startLabel ((lioModel cs codec).combine P0 P'))
+          ((lioModel cs codec).authorityOf P0)
+          ((lioModel cs codec).applyTerm t v0) S j) ≈ Frac.one) →
+    (∀ P' ∈ ((lioModel cs codec).genKeystore ps n).map Prod.fst,
+      ∀ (t : (lioModel cs codec).Term) (v0 v1 : (lioModel cs codec).LabeledValue)
+        (S : (lioModel cs codec).Strategy) (A2 : List (RealInt Msg) → Dist Bool),
+        (t, v0, v1, S, A2) ∈
+          (A ((lioModel cs codec).pub ((lioModel cs codec).combine P0 P'))).map Prod.fst →
+        ∀ D0 ∈ ((lioModel cs codec).step
+          ((lioModel cs codec).combine P0 P')
+          ((lioModel cs codec).startLabel ((lioModel cs codec).combine P0 P'))
+          ((lioModel cs codec).authorityOf P0)
+          ((lioModel cs codec).applyTerm t v0) S j).map Prod.fst,
+          Dist.totalWeight D0 ≈ Frac.one) →
+    RunsAligned cs codec A P0 ps j n →
+    GapConstInRange cs codec A P0 ps j n →
+    EncKeyReind cs codec →
+    BoundaryGapsLeCPA_B cs codec A P0 ps j n →
+    ctaAdvantage (lioModel cs codec) P0 A ps j n ≤
+      Frac.add
+        (Frac.sum ((List.range (hybridCount cs codec A P0 ps j n)).map
+          fun i => cpaAdvantage cs (cpaWrapperB cs codec A P0 ps j n i) n))
+        (Frac.sum (ps.map
+          fun p => eufAdvantage cs (eufWrapper cs codec A P0 ps j n p) n))
+
+/-- The assembly: telescope (§18) + per-gap bounds (§30 in-range,
+    §33.3 at the boundaries) + nonnegativity of the EUF sum. The
+    validity hypothesis is carried for shape-compatibility with
+    `ctaBound_lio` but is not consumed by the proof. -/
+theorem ctaBound_lio_B_proof {Msg Signature PubKey PrivKey : Type} [DecidableEq Msg]
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature) :
+    ctaBound_lio_B cs codec := by
+  intro A P0 ps j n _hvalid hq hWstep hWRd hAlign hConst hKeyReind hBoundary
+  have hTele := hybridTelescope_pos cs codec A P0 ps j n hq hWstep hWRd
+  have hGap : ∀ i ∈ List.range (hybridCount cs codec A P0 ps j n),
+      hybridGap cs codec A P0 ps j n i ≤
+        cpaAdvantage cs (cpaWrapperB cs codec A P0 ps j n i) n := by
+    intro i hi
+    have hi : i < hybridCount cs codec A P0 ps j n := mem_range_lt hi
+    by_cases hi0 : i = 0
+    · subst hi0
+      exact hBoundary.1
+    · by_cases hlast : i = hybridCount cs codec A P0 ps j n - 1
+      · subst hlast
+        exact hBoundary.2
+      · have hi1 : 1 ≤ i := by omega
+        have hiq : i + 1 < hybridCount cs codec A P0 ps j n := by omega
+        obtain ⟨p, hci, hcs⟩ := hConst i hi1 hiq
+        exact hybridGap_le_cpa_in_range_B cs codec A P0 ps j n i p hi1 hci hcs
+          hAlign hKeyReind
+  have hSum := Frac.sum_le_sum hGap
+  exact Frac.le_trans hTele (Frac.le_trans hSum Frac.le_add_left)
+/-! ## §34 — Step 6: the asymptotic `CTA_secure` (ppt model / diagonal negligibility)
+
+The last numbered step. From the assembled bound (§33) we derive the
+asymptotic statement: if the underlying schemes are CPA-secure and
+EUF-CMA-secure against ppt adversaries, then `Adv_CTA` is negligible,
+i.e. `CTA_secure` (Thms 5.3/5.4) in conditional form
+(`ctaSecure_conditional`, `cta_secure_conditional_proof`,
+`CTA_secure_of_uniform`).
+
+What this step does and does not do, stated plainly:
+
+* The ppt model (§34.1) is a *marker*: there is no runtime model in
+  this framework (Lean functions have no observable running time), so
+  no observable bound can define ppt-ness. `PPTCPAFamily` /
+  `PPTEUFFamily` have body `True` and are placeholders for an
+  external runtime-model judgment. The substantive content sits in
+  the diagonal-security hypotheses (§34.4), which are the honest
+  analogue of `EncKeyReind` (§30): they say, of the *specific*
+  wrapper families, exactly what the argument consumes.
+* `CPA_secure_ppt` / `EUF_secure_ppt` state the natural "the schemes
+  are secure against ppt adversaries" — but the final theorem does
+  NOT take them as hypotheses. With a trivial marker they would
+  range over ALL families, including unbounded ones, which is false
+  for real schemes and would make the theorem vacuous. The step
+  from `CPA_secure_ppt` to `UniformDiagonalCPA_B` needs the
+  ppt-closure properties (the wrapper families are ppt, and the
+  diagonal threshold is uniform over the gap index `i`) and is NOT
+  proved here: it is the remaining discharge, and it needs a real
+  runtime model. The same holds for the EUF side, except there the
+  diagonal hypothesis is per-`p` negligibility, which needs no
+  uniformity (the principal list is finite).
+* The proof proper (§34.2–§34.4): the bound-to-negligibility
+  transfer (`ctaAdvantage_negligible`, from the diagonal sum lemma
+  `negligible_sum_poly` and the finite-sum lemma
+  `negligible_sum_list`), and negligibility-of-advantage to
+  `CompIndist` (`compIndist_of_advantage_negligible`, via the
+  total-variation bound `Dist.absDiff_prob_bind_le`). The TV lemma
+  is genuinely needed: `CompIndist` quantifies over ALL
+  distinguishers `D : Bool → Dist Bool`, including ones whose
+  outputs have total weight ≠ 1, so the naive bound
+  `|P−Q| ≤ |p−q|` is FALSE for arbitrary `D` (e.g. `X = pure true`,
+  `Y = pure false`, `D true = [(true, 2)]` gives `|P−Q| = 2 > 1`).
+  The provable form carries the constant factor
+  `P(D true) + P(D false)`, which is fixed for the given `D` and
+  does not depend on `n`, so negligibility transfers.
+* The `q = 0` case stays open: the assembled bound (§33) requires
+  `1 ≤ hybridCount`, and the uniform bundle
+  (`BoundHypothesesUniform`) carries that for every `n`. If
+  `hybridCount = 0` at some `n`, the bound gives nothing there.
+* Thm 5.4 (leveraged forgery) in asymptotic form is NOT proved
+  here: its reduction is not built — no lemma links the LF
+  experiment's `freshHighValue` probability to `eufWrapper`
+  advantage. That is a separate remaining piece, not a corollary
+  of the CTA bound.
+* What remains after this step: the boundary gaps (`i = 0` and the
+  last gap, the latter needing `probB6_negligible` — the main
+  reduction), the `q = 0` case, discharging `EncKeyReind` /
+  `LayerTrackingForgers` / the uniformity hypotheses, the type-tag
+  hypothesis (typed judgment with subject reduction), `CodecLength`,
+  and the ppt-closure discharge above. The conditional theorem is
+  the largest coherent asymptotic statement this framework admits
+  without a runtime model. -/
+
+/-! ### §34.1 — The ppt model: security parameter, polynomial time, negligibility -/
+
+/-- A count function is polynomially bounded if it is at most `(n+1)^d`
+    for some fixed degree `d`. -/
+def PolyBounded (q : Nat → Nat) : Prop :=
+  ∃ d : Nat, ∀ n : Nat, q n ≤ (n + 1) ^ d
+
+/-- Marker predicate: "the family `F` of CPA adversaries is
+    polynomial-time". There is no runtime model in this framework
+    (Lean functions have no observable running time), so no observable
+    bound can define ppt-ness; the body is `True` and the predicate
+    is a placeholder for an external runtime-model judgment. The
+    substantive content of the asymptotic argument sits in the
+    diagonal-security hypotheses (§34.4), not in this marker. -/
+def PPTCPAFamily {Msg Cipher PubKey : Type}
+    (_F : Nat → CPAAdversary Msg Cipher PubKey) : Prop := True
+
+/-- Marker predicate: "the family `F` of EUF adversaries is
+    polynomial-time". Same caveat as `PPTCPAFamily`. -/
+def PPTEUFFamily {Msg Signature PubKey : Type}
+    (_F : Nat → EUFAdversary Msg Signature PubKey) : Prop := True
+
+/-- CPA security against ppt adversaries (Definition 5.1, asymptotic
+    form): for every ppt family `F` of CPA adversaries, the diagonal
+    advantage `n ↦ cpaAdvantage cs (F n) n` is negligible. This is
+    the natural statement of "the scheme is CPA-secure" — but the
+    final theorem (§34.4) does NOT take it as a hypothesis: with a
+    trivial marker it ranges over all families, including unbounded
+    ones, which is false for real schemes. The operative hypothesis
+    is the specific diagonal one, `UniformDiagonalCPA_B`; the step
+    from this definition to it needs the ppt-closure properties and
+    is not proved here. -/
+def CPA_secure_ppt {Msg Cipher Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Cipher Signature PubKey PrivKey) : Prop :=
+  ∀ (F : Nat → CPAAdversary Msg Cipher PubKey), PPTCPAFamily F →
+    Negligible fun n => cpaAdvantage cs (F n) n
+
+/-- EUF-CMA security against ppt adversaries, asymptotic form:
+    for every ppt family `F` of EUF adversaries, the diagonal
+    advantage `n ↦ eufAdvantage cs (F n) n` is negligible. Same
+    caveat as `CPA_secure_ppt`: the final theorem takes the
+    specific diagonal hypothesis `DiagonalEUF` instead. -/
+def EUF_secure_ppt {Msg Signature PubKey PrivKey : Type} [DecidableEq Msg]
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey) : Prop :=
+  ∀ (F : Nat → EUFAdversary Msg Signature PubKey), PPTEUFFamily F →
+    Negligible fun n => eufAdvantage cs (F n) n
+
+/-! ### §34.2 — The negligibility framework: sums of negligible terms -/
+
+/-- Multiplication is monotone in the right argument (all fractions
+    are nonnegative). -/
+theorem Frac.mul_le_mul_left {w a b : Frac} (h : a ≤ b) :
+    Frac.mul w a ≤ Frac.mul w b := by
+  show w.num * a.num * (w.den * b.den) ≤ w.num * b.num * (w.den * a.den)
+  calc w.num * a.num * (w.den * b.den)
+      = (w.num * w.den) * (a.num * b.den) := by ac_rfl
+    _ ≤ (w.num * w.den) * (b.num * a.den) :=
+        Nat.mul_le_mul (Nat.le_refl _) h
+    _ = w.num * b.num * (w.den * a.den) := by ac_rfl
+
+/-- Multiplication is monotone in the left argument. -/
+theorem Frac.mul_le_mul_right {w a b : Frac} (h : a ≤ b) :
+    Frac.mul a w ≤ Frac.mul b w := by
+  show a.num * w.num * (b.den * w.den) ≤ b.num * w.num * (a.den * w.den)
+  calc a.num * w.num * (b.den * w.den)
+      = (w.num * w.den) * (a.num * b.den) := by ac_rfl
+    _ ≤ (w.num * w.den) * (b.num * a.den) :=
+        Nat.mul_le_mul (Nat.le_refl _) h
+    _ = b.num * w.num * (a.den * w.den) := by ac_rfl
+
+/-- Adding one more copy: `q • y + y = (q+1) • y`, where `q • y` is
+    the fraction `⟨q, 1⟩ * y`. -/
+theorem Frac.mul_nat_succ (q : Nat) (y : Frac) :
+    Frac.add (Frac.mul ⟨q, 1, Nat.one_pos⟩ y) y ≈
+      Frac.mul ⟨q + 1, 1, Nat.one_pos⟩ y := by
+  show (q * y.num * y.den + y.num * (1 * y.den)) * (1 * y.den) =
+    (q + 1) * y.num * ((1 * y.den) * y.den)
+  have h1 : q * y.num * y.den + y.num * (1 * y.den) = (q + 1) * y.num * y.den := by
+    calc q * y.num * y.den + y.num * (1 * y.den)
+        = q * y.num * y.den + y.num * y.den := by rw [Nat.one_mul]
+      _ = (q * y.num + y.num) * y.den := by rw [Nat.add_mul]
+      _ = (q + 1) * y.num * y.den := by rw [Nat.add_mul q 1 y.num, Nat.one_mul]
+  rw [h1]
+  ac_rfl
+
+/-- The sum of `q` copies of `y` is `⟨q, 1⟩ * y`. -/
+theorem Frac.sum_range_const (q : Nat) (y : Frac) :
+    Frac.sum ((List.range q).map fun _ => y) ≈
+      Frac.mul ⟨q, 1, Nat.one_pos⟩ y := by
+  induction q with
+  | zero =>
+    have h : Frac.sum ((List.range 0).map fun _ => y) = Frac.zero := rfl
+    rw [h]
+    show (0 : Nat) * (1 * y.den) = 0 * y.num * 1
+    simp
+  | succ q ih =>
+    rw [list_range_succ, List.map_append, List.map_singleton, Frac.sum_append,
+      Frac.sum_cons, Frac.sum_nil]
+    exact Frac.equiv_trans (Frac.add_congr ih (Frac.equiv_of_eq (Frac.add_zero y)))
+      (Frac.mul_nat_succ q y)
+
+/-- Monotonicity in the natural factor: `⟨a, 1⟩ * y ≤ ⟨b, 1⟩ * y`
+    when `a ≤ b`. -/
+theorem Frac.mul_nat_le {a b : Nat} (h : a ≤ b) (y : Frac) :
+    Frac.mul ⟨a, 1, Nat.one_pos⟩ y ≤ Frac.mul ⟨b, 1, Nat.one_pos⟩ y := by
+  show a * y.num * (1 * y.den) ≤ b * y.num * (1 * y.den)
+  exact Nat.mul_le_mul_right _ (Nat.mul_le_mul_right _ h)
+
+/-- `(n+1)^d * 1/(n+1)^(c+d+1) = 1/(n+1)^(c+1)`, up to `≈`. -/
+theorem Frac.mul_nat_invSuccPow (n c d : Nat) :
+    Frac.mul ⟨(n + 1) ^ d, 1, Nat.one_pos⟩ (Frac.invSuccPow n (c + d + 1)) ≈
+      Frac.invSuccPow n (c + 1) := by
+  show (n + 1) ^ d * 1 * (n + 1) ^ (c + 1) = 1 * (1 * (n + 1) ^ (c + d + 1))
+  simp only [Nat.mul_one, Nat.one_mul]
+  rw [← Nat.pow_add]
+  congr 1
+  omega
+
+/-- `1/(n+1)^(c+1) < 1/(n+1)^c` for `n ≥ 1`. -/
+theorem Frac.invSuccPow_succ_lt {n c : Nat} (hn : 1 ≤ n) :
+    Frac.invSuccPow n (c + 1) < Frac.invSuccPow n c := by
+  show 1 * (n + 1) ^ c < 1 * (n + 1) ^ (c + 1)
+  rw [Nat.one_mul, Nat.one_mul, Nat.pow_succ]
+  calc (n + 1) ^ c = (n + 1) ^ c * 1 := by rw [Nat.mul_one]
+    _ < (n + 1) ^ c * (n + 1) :=
+        Nat.mul_lt_mul_of_pos_left (by omega : 1 < n + 1)
+          (Nat.pos_pow_of_pos c (Nat.succ_pos n))
+
+/-- A sum of polynomially many uniformly negligible terms is
+    negligible: the diagonal sum lemma. The uniformity over `i` is
+    essential — the threshold `N` must not depend on `i`, since the
+    number of terms `q n` grows with `n`. -/
+theorem negligible_sum_poly {g : Nat → Nat → Frac} {q : Nat → Nat}
+    (hg : ∀ c : Nat, ∃ N : Nat, ∀ i : Nat, ∀ n : Nat, N ≤ n →
+      g i n < Frac.invSuccPow n c)
+    (hq : ∃ d : Nat, ∀ n : Nat, q n ≤ (n + 1) ^ d) :
+    Negligible fun n => Frac.sum ((List.range (q n)).map fun i => g i n) := by
+  intro c
+  obtain ⟨d, hd⟩ := hq
+  obtain ⟨N, hN⟩ := hg (c + d + 1)
+  refine ⟨max N 1, fun n hn => ?_⟩
+  have hnN : N ≤ n := by omega
+  have hn1 : 1 ≤ n := by omega
+  have hle : Frac.sum ((List.range (q n)).map fun i => g i n) ≤
+      Frac.sum ((List.range (q n)).map fun _ => Frac.invSuccPow n (c + d + 1)) := by
+    apply Frac.sum_le_sum
+    intro i _
+    exact Frac.le_of_lt (hN i n hnN)
+  have hconst : Frac.sum ((List.range (q n)).map fun _ => Frac.invSuccPow n (c + d + 1)) ≈
+      Frac.mul ⟨q n, 1, Nat.one_pos⟩ (Frac.invSuccPow n (c + d + 1)) :=
+    Frac.sum_range_const (q n) _
+  have hqle : Frac.mul ⟨q n, 1, Nat.one_pos⟩ (Frac.invSuccPow n (c + d + 1)) ≤
+      Frac.mul ⟨(n + 1) ^ d, 1, Nat.one_pos⟩ (Frac.invSuccPow n (c + d + 1)) :=
+    Frac.mul_nat_le (hd n) _
+  have hmul : Frac.mul ⟨(n + 1) ^ d, 1, Nat.one_pos⟩ (Frac.invSuccPow n (c + d + 1)) ≈
+      Frac.invSuccPow n (c + 1) :=
+    Frac.mul_nat_invSuccPow n c d
+  have hlt : Frac.invSuccPow n (c + 1) < Frac.invSuccPow n c :=
+    Frac.invSuccPow_succ_lt hn1
+  exact Frac.lt_of_le_of_lt
+    (Frac.le_trans hle (Frac.le_trans (Frac.le_of_equiv hconst)
+      (Frac.le_trans hqle (Frac.le_of_equiv hmul))))
+    hlt
+
+/-- A finite sum of negligible functions is negligible (induction
+    over the index list). -/
+theorem negligible_sum_list {ps : List String} {f : String → Nat → Frac}
+    (hf : ∀ p ∈ ps, Negligible fun n => f p n) :
+    Negligible fun n => Frac.sum (ps.map fun p => f p n) := by
+  revert hf
+  induction ps with
+  | nil =>
+    intro _
+    have h : (fun n => Frac.sum (([] : List String).map fun p => f p n)) =
+        (fun _ : Nat => Frac.zero) := by
+      funext n
+      rfl
+    rw [h]
+    exact negligible_zero
+  | cons p ps ih =>
+    intro hf
+    have h : (fun n => Frac.sum ((p :: ps).map fun q => f q n)) =
+        (fun n => Frac.add (f p n) (Frac.sum (ps.map fun q => f q n))) := by
+      funext n
+      rfl
+    rw [h]
+    exact negligible_add (hf p (by simp))
+      (ih (fun q hq => hf q (by simp [hq])))
+
+/-- Negligibility is closed under multiplication by a constant
+    fraction. -/
+theorem negligible_mul_const {f : Nat → Frac} {C : Frac} (hf : Negligible f) :
+    Negligible fun n => Frac.mul C (f n) := by
+  intro c
+  obtain ⟨N, hN⟩ := hf (c + 1)
+  refine ⟨max N C.num, fun n hn => ?_⟩
+  have hnN : N ≤ n := by omega
+  have hnC : C.num ≤ n := by omega
+  have hle : Frac.mul C (f n) ≤ Frac.mul C (Frac.invSuccPow n (c + 1)) :=
+    Frac.mul_le_mul_left (Frac.le_of_lt (hN n hnN))
+  have hlt : Frac.mul C (Frac.invSuccPow n (c + 1)) < Frac.invSuccPow n c := by
+    show C.num * 1 * (n + 1) ^ c < 1 * (C.den * (n + 1) ^ (c + 1))
+    have hpos : 0 < (n + 1) ^ c := Nat.pos_pow_of_pos c (Nat.succ_pos n)
+    have h1 : C.num < C.den * (n + 1) := by
+      calc C.num < C.num + 1 := Nat.lt_succ_self _
+        _ ≤ 1 * (n + 1) := by rw [Nat.one_mul]; omega
+        _ ≤ C.den * (n + 1) := Nat.mul_le_mul_right _ C.den_pos
+    have h2 : C.num * (n + 1) ^ c < (C.den * (n + 1)) * (n + 1) ^ c :=
+      Nat.mul_lt_mul_of_pos_right h1 hpos
+    calc C.num * 1 * (n + 1) ^ c = C.num * (n + 1) ^ c := by rw [Nat.mul_one]
+      _ < (C.den * (n + 1)) * (n + 1) ^ c := h2
+      _ = 1 * (C.den * (n + 1) ^ (c + 1)) := by
+          rw [Nat.pow_succ]; ac_rfl
+  exact Frac.lt_of_le_of_lt hle hlt
+
+/-! ### §34.3 — `absDiff` / `Dist` plumbing for the total-variation bound -/
+
+/-- Rearranging a sum of two sums (proved by an explicit `rw`
+    chain; `simp only [add_assoc, add_comm]` does not close it). -/
+theorem Frac.add_add_swap (a b c d : Frac) :
+    Frac.add (Frac.add a b) (Frac.add c d) = Frac.add (Frac.add a c) (Frac.add b d) := by
+  rw [← Frac.add_assoc, Frac.add_assoc a b c, Frac.add_comm b c,
+    ← Frac.add_assoc a c b]
+  exact Frac.add_assoc _ _ _
+
+/-- Rotating a sum: `a + (b + c) = (a + c) + b`. -/
+theorem Frac.add_rotate (a b c : Frac) :
+    Frac.add a (Frac.add b c) = Frac.add (Frac.add a c) b := by
+  rw [Frac.add_assoc, Frac.add_comm b c]
+
+/-- Swapping the first two summands: `a + (b + c) = b + (a + c)`. -/
+theorem Frac.add_swap_left (a b c : Frac) :
+    Frac.add a (Frac.add b c) = Frac.add b (Frac.add a c) := by
+  rw [← Frac.add_assoc, Frac.add_comm a b, Frac.add_assoc]
+
+/-- `absDiff` is characterized by two one-sided bounds: `|a − b| ≤ c`
+    iff `a ≤ b + c` and `b ≤ a + c`. Proved by clearing denominators
+    (`absDiff_num` / `absDiff_den`) and truncated-subtraction
+    arithmetic (`sub_mul'`, `omega`). -/
+theorem Frac.absDiff_le_iff {a b c : Frac} :
+    Frac.absDiff a b ≤ c ↔ a ≤ Frac.add b c ∧ b ≤ Frac.add a c := by
+  have hnum : (Frac.absDiff a b).num =
+      (a.num * b.den - b.num * a.den) + (b.num * a.den - a.num * b.den) :=
+    Frac.absDiff_num a b
+  have hden : (Frac.absDiff a b).den = a.den * b.den := Frac.absDiff_den a b
+  have e1 : (a.num * b.den - b.num * a.den) * c.den =
+      (a.num * b.den) * c.den - (b.num * a.den) * c.den :=
+    Frac.sub_mul' _ _ _
+  have e2 : (b.num * a.den - a.num * b.den) * c.den =
+      (b.num * a.den) * c.den - (a.num * b.den) * c.den :=
+    Frac.sub_mul' _ _ _
+  have hdist : ((a.num * b.den - b.num * a.den) + (b.num * a.den - a.num * b.den)) * c.den =
+      (a.num * b.den - b.num * a.den) * c.den +
+        (b.num * a.den - a.num * b.den) * c.den :=
+    Nat.add_mul _ _ _
+  have e3 : a.num * (b.den * c.den) = (a.num * b.den) * c.den := by ac_rfl
+  have e4 : (b.num * c.den + c.num * b.den) * a.den =
+      (b.num * a.den) * c.den + c.num * (a.den * b.den) := by
+    rw [Nat.add_mul]; ac_rfl
+  have e5 : b.num * (a.den * c.den) = (b.num * a.den) * c.den := by ac_rfl
+  have e6 : (a.num * c.den + c.num * a.den) * b.den =
+      (a.num * b.den) * c.den + c.num * (a.den * b.den) := by
+    rw [Nat.add_mul]; ac_rfl
+  constructor
+  · intro h
+    have h' : ((a.num * b.den - b.num * a.den) + (b.num * a.den - a.num * b.den)) * c.den ≤
+        c.num * (a.den * b.den) := by
+      have h0 : (Frac.absDiff a b).num * c.den ≤ c.num * (Frac.absDiff a b).den := h
+      rw [hnum, hden] at h0
+      exact h0
+    constructor
+    · show a.num * (b.den * c.den) ≤ (b.num * c.den + c.num * b.den) * a.den
+      rw [e3, e4]
+      omega
+    · show b.num * (a.den * c.den) ≤ (a.num * c.den + c.num * a.den) * b.den
+      rw [e5, e6]
+      omega
+  · intro ⟨h1, h2⟩
+    have g1 : (a.num * b.den) * c.den ≤
+        (b.num * a.den) * c.den + c.num * (a.den * b.den) := by
+      have h0 : a.num * (b.den * c.den) ≤ (b.num * c.den + c.num * b.den) * a.den := h1
+      rw [e3, e4] at h0
+      exact h0
+    have g2 : (b.num * a.den) * c.den ≤
+        (a.num * b.den) * c.den + c.num * (a.den * b.den) := by
+      have h0 : b.num * (a.den * c.den) ≤ (a.num * c.den + c.num * a.den) * b.den := h2
+      rw [e5, e6] at h0
+      exact h0
+    show (Frac.absDiff a b).num * c.den ≤ c.num * (Frac.absDiff a b).den
+    rw [hnum, hden]
+    omega
+
+/-- Adding `a`'s complement: if `a ≤ b` then `add a (sub b a) ≈ b`. -/
+theorem Frac.add_sub_cancel_of_le {a b : Frac} (h : a ≤ b) :
+    Frac.add a (Frac.sub b a) ≈ b := by
+  show (a.num * (b.den * a.den) + (b.num * a.den - a.num * b.den) * a.den) * b.den =
+    b.num * (a.den * (b.den * a.den))
+  have h1 : a.num * (b.den * a.den) + (b.num * a.den - a.num * b.den) * a.den =
+      (b.num * a.den) * a.den := by
+    have e : a.num * (b.den * a.den) = (a.num * b.den) * a.den := by ac_rfl
+    rw [e, ← Nat.add_mul]
+    congr 1
+    exact Nat.add_sub_of_le h
+  rw [h1]
+  ac_rfl
+
+/-- Cancelling a common summand on the right of a `≤`. -/
+theorem Frac.add_le_add_cancel_right {r t p : Frac}
+    (h : Frac.add r p ≤ Frac.add t p) : r ≤ t := by
+  have h' : (r.num * p.den + p.num * r.den) * (t.den * p.den) ≤
+      (t.num * p.den + p.num * t.den) * (r.den * p.den) := h
+  have e1 : (r.num * p.den + p.num * r.den) * (t.den * p.den) =
+      (r.num * t.den) * (p.den * p.den) + (p.num * r.den * t.den * p.den) := by
+    rw [Nat.add_mul]; ac_rfl
+  have e2 : (t.num * p.den + p.num * t.den) * (r.den * p.den) =
+      (t.num * r.den) * (p.den * p.den) + (p.num * r.den * t.den * p.den) := by
+    rw [Nat.add_mul]; ac_rfl
+  rw [e1, e2] at h'
+  have h'' : (r.num * t.den) * (p.den * p.den) ≤ (t.num * r.den) * (p.den * p.den) := by
+    omega
+  exact Frac.le_of_mul_le_mul_right' h'' (Nat.mul_pos p.den_pos p.den_pos)
+
+/-- Right distributivity of multiplication over addition, up to `≈`. -/
+theorem Frac.add_mul_equiv (a b w : Frac) :
+    Frac.mul (Frac.add a b) w ≈ Frac.add (Frac.mul a w) (Frac.mul b w) := by
+  exact Frac.equiv_trans (Frac.equiv_of_eq (Frac.mul_comm _ _))
+    (Frac.equiv_trans (Frac.mul_add_equiv _ _ _)
+      (Frac.add_congr (Frac.equiv_of_eq (Frac.mul_comm _ _))
+        (Frac.equiv_of_eq (Frac.mul_comm _ _))))
+
+/-- If `p ≤ q` then `q • a = p • a + (q − p) • a`, up to `≈`. -/
+theorem Frac.mul_eq_add_mul_sub_of_le {p q a : Frac} (h : p ≤ q) :
+    Frac.mul q a ≈ Frac.add (Frac.mul p a) (Frac.mul (Frac.sub q p) a) := by
+  exact Frac.equiv_trans
+    (Frac.equiv_symm (Frac.mul_congr (Frac.add_sub_cancel_of_le h) (Frac.equiv_refl a)))
+    (Frac.add_mul_equiv _ _ _)
+
+/-- If `p ≤ q` then `p • a ≤ q • a + (q − p) • a`. -/
+theorem Frac.mul_le_add_mul_sub_of_le {p q a : Frac} (h : p ≤ q) :
+    Frac.mul p a ≤ Frac.add (Frac.mul q a) (Frac.mul (Frac.sub q p) a) := by
+  have e : Frac.mul q a ≈ Frac.add (Frac.mul p a) (Frac.mul (Frac.sub q p) a) :=
+    Frac.mul_eq_add_mul_sub_of_le h
+  have e2 : Frac.add (Frac.mul q a) (Frac.mul (Frac.sub q p) a) ≈
+      Frac.add (Frac.add (Frac.mul p a) (Frac.mul (Frac.sub q p) a))
+        (Frac.mul (Frac.sub q p) a) :=
+    Frac.add_congr e (Frac.equiv_refl _)
+  exact Frac.le_trans (Frac.le_trans (@Frac.le_add_left (Frac.mul p a)
+      (Frac.mul (Frac.sub q p) a))
+    (@Frac.le_add_left (Frac.add (Frac.mul p a) (Frac.mul (Frac.sub q p) a))
+      (Frac.mul (Frac.sub q p) a)))
+    (Frac.le_of_equiv (Frac.equiv_symm e2))
+
+/-- The total-variation bound for two convex combinations with the
+    same coefficients: if `p + r = 1` and `q + s = 1` (up to `≈`)
+    and `p ≤ q`, then the absolute difference of the combinations
+    is at most `(a + b₀) * |p − q|`. -/
+theorem Frac.absDiff_add_mul_le {p q r s a b0 : Frac}
+    (hpr : Frac.add p r ≈ Frac.one) (hqs : Frac.add q s ≈ Frac.one)
+    (h : p ≤ q) :
+    Frac.absDiff (Frac.add (Frac.mul p a) (Frac.mul r b0))
+        (Frac.add (Frac.mul q a) (Frac.mul s b0)) ≤
+      Frac.mul (Frac.add a b0) (Frac.absDiff p q) := by
+  have habs : Frac.absDiff p q = Frac.sub q p := by
+    have h' : p.num * q.den ≤ q.num * p.den := h
+    unfold Frac.absDiff
+    rw [if_pos h']
+  rw [habs, Frac.absDiff_le_iff]
+  have hsub : Frac.add p (Frac.sub q p) ≈ q := Frac.add_sub_cancel_of_le h
+  have hrs : r ≤ Frac.add s (Frac.sub q p) := by
+    have e1 : Frac.add r p ≈ Frac.one :=
+      Frac.equiv_trans (Frac.equiv_of_eq (Frac.add_comm r p)) hpr
+    have e2 : Frac.add s q ≈ Frac.one :=
+      Frac.equiv_trans (Frac.equiv_of_eq (Frac.add_comm s q)) hqs
+    have e : Frac.add r p ≈ Frac.add s q :=
+      Frac.equiv_trans e1 (Frac.equiv_symm e2)
+    have e2' : Frac.add s q ≈ Frac.add (Frac.add s (Frac.sub q p)) p :=
+      Frac.equiv_trans (Frac.equiv_symm (Frac.add_congr (Frac.equiv_refl s) hsub))
+        (Frac.equiv_of_eq (Frac.add_rotate s p (Frac.sub q p)))
+    exact Frac.add_le_add_cancel_right (Frac.le_of_equiv (Frac.equiv_trans e e2'))
+  have hsq : s ≤ r := by
+    have e1 : Frac.add s q ≈ Frac.one :=
+      Frac.equiv_trans (Frac.equiv_of_eq (Frac.add_comm s q)) hqs
+    have e2 : Frac.add r p ≈ Frac.one :=
+      Frac.equiv_trans (Frac.equiv_of_eq (Frac.add_comm r p)) hpr
+    have e : Frac.add s q ≈ Frac.add r p :=
+      Frac.equiv_trans e1 (Frac.equiv_symm e2)
+    have e2' : Frac.add s q ≤ Frac.add r q :=
+      Frac.le_trans (Frac.le_of_equiv e) (Frac.add_le_add (Frac.le_refl r) h)
+    exact Frac.add_le_add_cancel_right e2'
+  constructor
+  · -- `p • a + r • b₀ ≤ (q • a + s • b₀) + (a + b₀) • (q − p)`
+    have b1 : Frac.mul p a ≤ Frac.add (Frac.mul q a) (Frac.mul (Frac.sub q p) a) :=
+      Frac.mul_le_add_mul_sub_of_le h
+    have b2 : Frac.mul r b0 ≤ Frac.add (Frac.mul s b0) (Frac.mul (Frac.sub q p) b0) :=
+      Frac.le_trans (Frac.mul_le_mul_right hrs)
+        (Frac.le_of_equiv (Frac.add_mul_equiv _ _ _))
+    have step : Frac.add (Frac.mul p a) (Frac.mul r b0) ≤
+        Frac.add (Frac.add (Frac.mul q a) (Frac.mul (Frac.sub q p) a))
+          (Frac.add (Frac.mul s b0) (Frac.mul (Frac.sub q p) b0)) :=
+      Frac.add_le_add b1 b2
+    have tail : Frac.add (Frac.mul (Frac.sub q p) a) (Frac.mul (Frac.sub q p) b0) ≈
+        Frac.mul (Frac.add a b0) (Frac.sub q p) :=
+      Frac.equiv_trans (Frac.equiv_symm (Frac.mul_add_equiv _ _ _))
+        (Frac.equiv_of_eq (Frac.mul_comm _ _))
+    exact Frac.le_trans step
+      (Frac.le_trans
+        (Frac.le_of_equiv (Frac.equiv_of_eq (Frac.add_add_swap (Frac.mul q a)
+          (Frac.mul (Frac.sub q p) a) (Frac.mul s b0) (Frac.mul (Frac.sub q p) b0))))
+        (Frac.add_le_add (Frac.le_refl _) (Frac.le_of_equiv tail)))
+  · -- `q • a + s • b₀ ≤ (p • a + r • b₀) + (a + b₀) • (q − p)`
+    have b1 : Frac.mul q a ≤ Frac.add (Frac.mul p a) (Frac.mul (Frac.sub q p) a) :=
+      Frac.le_of_equiv (Frac.mul_eq_add_mul_sub_of_le h)
+    have b2 : Frac.mul s b0 ≤ Frac.add (Frac.mul r b0) (Frac.mul (Frac.sub q p) b0) :=
+      Frac.le_trans (Frac.mul_le_mul_right hsq)
+        (@Frac.le_add_left (Frac.mul r b0) (Frac.mul (Frac.sub q p) b0))
+    have step : Frac.add (Frac.mul q a) (Frac.mul s b0) ≤
+        Frac.add (Frac.add (Frac.mul p a) (Frac.mul (Frac.sub q p) a))
+          (Frac.add (Frac.mul r b0) (Frac.mul (Frac.sub q p) b0)) :=
+      Frac.add_le_add b1 b2
+    have tail : Frac.add (Frac.mul (Frac.sub q p) a) (Frac.mul (Frac.sub q p) b0) ≈
+        Frac.mul (Frac.add a b0) (Frac.sub q p) :=
+      Frac.equiv_trans (Frac.equiv_symm (Frac.mul_add_equiv _ _ _))
+        (Frac.equiv_of_eq (Frac.mul_comm _ _))
+    exact Frac.le_trans step
+      (Frac.le_trans
+        (Frac.le_of_equiv (Frac.equiv_of_eq (Frac.add_add_swap (Frac.mul p a)
+          (Frac.mul (Frac.sub q p) a) (Frac.mul r b0) (Frac.mul (Frac.sub q p) b0))))
+        (Frac.add_le_add (Frac.le_refl _) (Frac.le_of_equiv tail)))
+
+/-- Total weight is monotone over filtering: dropping entries cannot
+    increase the total weight. (`List.Sublist` is not available in
+    plain Lean 4.10.0 core, so this is proved directly.) -/
+theorem Dist.totalWeight_filter_le (f : α × Frac → Bool) (l : Dist α) :
+    Dist.totalWeight (List.filter f l) ≤ Dist.totalWeight l := by
+  induction l with
+  | nil => exact Frac.le_refl _
+  | cons q rest ih =>
+    obtain ⟨x, w⟩ := q
+    cases hfx : f (x, w) with
+    | false =>
+      have e : List.filter f ((x, w) :: rest) = List.filter f rest := by
+        simp [List.filter_cons, hfx]
+      rw [e]
+      show Dist.totalWeight (List.filter f rest) ≤ Frac.add w (Dist.totalWeight rest)
+      exact Frac.le_trans ih (Frac.le_trans (@Frac.le_add_left (Dist.totalWeight rest) w)
+        (Frac.le_of_equiv (Frac.equiv_of_eq (Frac.add_comm _ _))))
+    | true =>
+      have e : List.filter f ((x, w) :: rest) = (x, w) :: List.filter f rest := by
+        simp [List.filter_cons, hfx]
+      rw [e]
+      show Frac.add w (Dist.totalWeight (List.filter f rest)) ≤
+        Frac.add w (Dist.totalWeight rest)
+      exact Frac.add_le_add (Frac.le_refl w) ih
+
+/-- Probability is at most total weight. -/
+theorem Dist.prob_le_totalWeight (l : Dist α) (p : α → Bool) :
+    Dist.prob l p ≤ Dist.totalWeight l := by
+  have h : Dist.prob l p = Dist.totalWeight (List.filter (fun (a, _) => p a) l) := rfl
+  rw [h]
+  exact Dist.totalWeight_filter_le _ _
+
+/-- Probability of the complement: `P(X) + P(¬X) = totalWeight X`. -/
+theorem Dist.prob_not_add (l : Dist Bool) :
+    Frac.add (Dist.prob l (fun b => b)) (Dist.prob l (fun b => !b)) ≈
+      Dist.totalWeight l := by
+  induction l with
+  | nil => exact Frac.equiv_refl _
+  | cons p rest ih =>
+    obtain ⟨x, w⟩ := p
+    cases x with
+    | false =>
+      have e : Frac.add (Dist.prob rest (fun b => b))
+            (Frac.add w (Dist.prob rest (fun b => !b)))
+          = Frac.add w (Frac.add (Dist.prob rest (fun b => b))
+              (Dist.prob rest (fun b => !b))) :=
+        Frac.add_swap_left _ _ _
+      show Frac.add (Dist.prob rest (fun b => b))
+          (Frac.add w (Dist.prob rest (fun b => !b))) ≈
+        Frac.add w (Dist.totalWeight rest)
+      exact Frac.equiv_trans (Frac.equiv_of_eq e)
+        (Frac.add_congr (Frac.equiv_refl w) ih)
+    | true =>
+      have e : Frac.add (Frac.add w (Dist.prob rest (fun b => b)))
+            (Dist.prob rest (fun b => !b))
+          = Frac.add w (Frac.add (Dist.prob rest (fun b => b))
+              (Dist.prob rest (fun b => !b))) :=
+        Frac.add_assoc _ _ _
+      show Frac.add (Frac.add w (Dist.prob rest (fun b => b)))
+          (Dist.prob rest (fun b => !b)) ≈
+        Frac.add w (Dist.totalWeight rest)
+      exact Frac.equiv_trans (Frac.equiv_of_eq e)
+        (Frac.add_congr (Frac.equiv_refl w) ih)
+
+/-- Probability of a bind over `Bool`: the bind's win probability is
+    the convex combination of the two continuations' win
+    probabilities, weighted by the first distribution's true/false
+    probabilities. -/
+theorem Dist.prob_bind_bool (X : Dist Bool) (D : Bool → Dist Bool) (p : Bool → Bool) :
+    Dist.prob (Dist.bind X D) p ≈
+      Frac.add (Frac.mul (Dist.prob X (fun b => b)) (Dist.prob (D true) p))
+        (Frac.mul (Dist.prob X (fun b => !b)) (Dist.prob (D false) p)) := by
+  have hz : ∀ y : Frac, Frac.mul Frac.zero y ≈ Frac.zero :=
+    fun y => Frac.equiv_trans (Frac.equiv_of_eq (Frac.mul_comm _ _))
+      (Frac.mul_zero_equiv y)
+  have hsum : ∀ X : Dist Bool,
+      Frac.sum (X.map fun (a, w) => Frac.mul w (Dist.prob (D a) p)) ≈
+        Frac.add (Frac.mul (Dist.prob X (fun b => b)) (Dist.prob (D true) p))
+          (Frac.mul (Dist.prob X (fun b => !b)) (Dist.prob (D false) p)) := by
+    intro X
+    induction X with
+    | nil =>
+      show Frac.zero ≈ Frac.add (Frac.mul Frac.zero (Dist.prob (D true) p))
+        (Frac.mul Frac.zero (Dist.prob (D false) p))
+      exact Frac.equiv_symm (Frac.equiv_trans (Frac.add_congr (hz _) (hz _))
+        (Frac.equiv_of_eq (Frac.add_zero _)))
+    | cons q rest ih =>
+      obtain ⟨x, w⟩ := q
+      cases x with
+      | false =>
+        have e1 : Frac.mul (Frac.add w (Dist.prob rest (fun b => !b)))
+              (Dist.prob (D false) p) ≈
+            Frac.add (Frac.mul w (Dist.prob (D false) p))
+              (Frac.mul (Dist.prob rest (fun b => !b)) (Dist.prob (D false) p)) :=
+          Frac.add_mul_equiv _ _ _
+        show Frac.add (Frac.mul w (Dist.prob (D false) p))
+            (Frac.sum (rest.map fun (a, w) => Frac.mul w (Dist.prob (D a) p))) ≈
+          Frac.add (Frac.mul (Dist.prob rest (fun b => b)) (Dist.prob (D true) p))
+            (Frac.mul (Frac.add w (Dist.prob rest (fun b => !b))) (Dist.prob (D false) p))
+        exact Frac.equiv_trans (Frac.add_congr (Frac.equiv_refl _) ih)
+          (Frac.equiv_trans
+            (Frac.equiv_of_eq (Frac.add_swap_left (Frac.mul w (Dist.prob (D false) p))
+              (Frac.mul (Dist.prob rest (fun b => b)) (Dist.prob (D true) p))
+              (Frac.mul (Dist.prob rest (fun b => !b)) (Dist.prob (D false) p))))
+            (Frac.add_congr (Frac.equiv_refl _) (Frac.equiv_symm e1)))
+      | true =>
+        have e1 : Frac.mul (Frac.add w (Dist.prob rest (fun b => b)))
+              (Dist.prob (D true) p) ≈
+            Frac.add (Frac.mul w (Dist.prob (D true) p))
+              (Frac.mul (Dist.prob rest (fun b => b)) (Dist.prob (D true) p)) :=
+          Frac.add_mul_equiv _ _ _
+        show Frac.add (Frac.mul w (Dist.prob (D true) p))
+            (Frac.sum (rest.map fun (a, w) => Frac.mul w (Dist.prob (D a) p))) ≈
+          Frac.add (Frac.mul (Frac.add w (Dist.prob rest (fun b => b)))
+              (Dist.prob (D true) p))
+            (Frac.mul (Dist.prob rest (fun b => !b)) (Dist.prob (D false) p))
+        exact Frac.equiv_trans (Frac.add_congr (Frac.equiv_refl _) ih)
+          (Frac.equiv_trans
+            (Frac.equiv_of_eq (Frac.add_assoc _ _ _).symm)
+            (Frac.add_congr (Frac.equiv_symm e1) (Frac.equiv_refl _)))
+  exact Frac.equiv_trans (Dist.prob_bind X D p) (hsum X)
+
+/-- The total-variation bound for a distinguisher: applying any `D`
+    to two `Bool` distributions of total weight `1` cannot increase
+    their absolute difference by more than the constant factor
+    `P(D true) + P(D false)` — which is fixed for the given `D` and
+    does not depend on `n`. (The factor is needed because `D` ranges
+    over arbitrary functions `Bool → Dist Bool` in `CompIndist`, with
+    no total-weight-`1` guarantee on its outputs; for a genuine
+    distinguisher the factor is `1`.) -/
+theorem Dist.absDiff_prob_bind_le (X Y : Dist Bool) (D : Bool → Dist Bool)
+    (hX : Dist.totalWeight X ≈ Frac.one) (hY : Dist.totalWeight Y ≈ Frac.one) :
+    Frac.absDiff (Dist.prob (Dist.bind X D) (fun b => b))
+        (Dist.prob (Dist.bind Y D) (fun b => b)) ≤
+      Frac.mul (Frac.add (Dist.prob (D true) (fun b => b))
+          (Dist.prob (D false) (fun b => b)))
+        (Frac.absDiff (Dist.prob X (fun b => b)) (Dist.prob Y (fun b => b))) := by
+  have hpr : Frac.add (Dist.prob X (fun b => b)) (Dist.prob X (fun b => !b)) ≈ Frac.one :=
+    Frac.equiv_trans (Dist.prob_not_add X) hX
+  have hqs : Frac.add (Dist.prob Y (fun b => b)) (Dist.prob Y (fun b => !b)) ≈ Frac.one :=
+    Frac.equiv_trans (Dist.prob_not_add Y) hY
+  have hP : Dist.prob (Dist.bind X D) (fun b => b) ≈
+      Frac.add (Frac.mul (Dist.prob X (fun b => b)) (Dist.prob (D true) (fun b => b)))
+        (Frac.mul (Dist.prob X (fun b => !b)) (Dist.prob (D false) (fun b => b))) :=
+    Dist.prob_bind_bool X D (fun b => b)
+  have hQ : Dist.prob (Dist.bind Y D) (fun b => b) ≈
+      Frac.add (Frac.mul (Dist.prob Y (fun b => b)) (Dist.prob (D true) (fun b => b)))
+        (Frac.mul (Dist.prob Y (fun b => !b)) (Dist.prob (D false) (fun b => b))) :=
+    Dist.prob_bind_bool Y D (fun b => b)
+  have key : Frac.absDiff
+        (Frac.add (Frac.mul (Dist.prob X (fun b => b)) (Dist.prob (D true) (fun b => b)))
+          (Frac.mul (Dist.prob X (fun b => !b)) (Dist.prob (D false) (fun b => b))))
+        (Frac.add (Frac.mul (Dist.prob Y (fun b => b)) (Dist.prob (D true) (fun b => b)))
+          (Frac.mul (Dist.prob Y (fun b => !b)) (Dist.prob (D false) (fun b => b)))) ≤
+      Frac.mul (Frac.add (Dist.prob (D true) (fun b => b)) (Dist.prob (D false) (fun b => b)))
+        (Frac.absDiff (Dist.prob X (fun b => b)) (Dist.prob Y (fun b => b))) := by
+    by_cases hcase : Dist.prob X (fun b => b) ≤ Dist.prob Y (fun b => b)
+    · exact Frac.absDiff_add_mul_le hpr hqs hcase
+    · have hcase' : Dist.prob Y (fun b => b) ≤ Dist.prob X (fun b => b) := by
+        have hcase'' : ¬ (Dist.prob X (fun b => b)).num * (Dist.prob Y (fun b => b)).den ≤
+            (Dist.prob Y (fun b => b)).num * (Dist.prob X (fun b => b)).den := hcase
+        show (Dist.prob Y (fun b => b)).num * (Dist.prob X (fun b => b)).den ≤
+          (Dist.prob X (fun b => b)).num * (Dist.prob Y (fun b => b)).den
+        omega
+      have h : Frac.absDiff
+            (Frac.add (Frac.mul (Dist.prob Y (fun b => b)) (Dist.prob (D true) (fun b => b)))
+              (Frac.mul (Dist.prob Y (fun b => !b)) (Dist.prob (D false) (fun b => b))))
+            (Frac.add (Frac.mul (Dist.prob X (fun b => b)) (Dist.prob (D true) (fun b => b)))
+              (Frac.mul (Dist.prob X (fun b => !b)) (Dist.prob (D false) (fun b => b)))) ≤
+          Frac.mul (Frac.add (Dist.prob (D true) (fun b => b)) (Dist.prob (D false) (fun b => b)))
+            (Frac.absDiff (Dist.prob Y (fun b => b)) (Dist.prob X (fun b => b))) :=
+        Frac.absDiff_add_mul_le hqs hpr hcase'
+      have h2 : Frac.absDiff
+            (Frac.add (Frac.mul (Dist.prob X (fun b => b)) (Dist.prob (D true) (fun b => b)))
+              (Frac.mul (Dist.prob X (fun b => !b)) (Dist.prob (D false) (fun b => b))))
+            (Frac.add (Frac.mul (Dist.prob Y (fun b => b)) (Dist.prob (D true) (fun b => b)))
+              (Frac.mul (Dist.prob Y (fun b => !b)) (Dist.prob (D false) (fun b => b))))
+          = Frac.absDiff
+              (Frac.add (Frac.mul (Dist.prob Y (fun b => b)) (Dist.prob (D true) (fun b => b)))
+                (Frac.mul (Dist.prob Y (fun b => !b)) (Dist.prob (D false) (fun b => b))))
+              (Frac.add (Frac.mul (Dist.prob X (fun b => b)) (Dist.prob (D true) (fun b => b)))
+                (Frac.mul (Dist.prob X (fun b => !b)) (Dist.prob (D false) (fun b => b)))) :=
+        Frac.absDiff_comm _ _
+      have h3 : Frac.absDiff (Dist.prob Y (fun b => b)) (Dist.prob X (fun b => b))
+          = Frac.absDiff (Dist.prob X (fun b => b)) (Dist.prob Y (fun b => b)) :=
+        Frac.absDiff_comm _ _
+      rw [h2, ← h3]
+      exact h
+  have key1 : Frac.add (Frac.mul (Dist.prob X (fun b => b)) (Dist.prob (D true) (fun b => b)))
+        (Frac.mul (Dist.prob X (fun b => !b)) (Dist.prob (D false) (fun b => b))) ≤
+      Frac.add (Frac.add (Frac.mul (Dist.prob Y (fun b => b)) (Dist.prob (D true) (fun b => b)))
+          (Frac.mul (Dist.prob Y (fun b => !b)) (Dist.prob (D false) (fun b => b))))
+        (Frac.mul (Frac.add (Dist.prob (D true) (fun b => b))
+            (Dist.prob (D false) (fun b => b)))
+          (Frac.absDiff (Dist.prob X (fun b => b)) (Dist.prob Y (fun b => b)))) :=
+    ((Frac.absDiff_le_iff).mp key).1
+  have key2 : Frac.add (Frac.mul (Dist.prob Y (fun b => b)) (Dist.prob (D true) (fun b => b)))
+        (Frac.mul (Dist.prob Y (fun b => !b)) (Dist.prob (D false) (fun b => b))) ≤
+      Frac.add (Frac.add (Frac.mul (Dist.prob X (fun b => b)) (Dist.prob (D true) (fun b => b)))
+          (Frac.mul (Dist.prob X (fun b => !b)) (Dist.prob (D false) (fun b => b))))
+        (Frac.mul (Frac.add (Dist.prob (D true) (fun b => b))
+            (Dist.prob (D false) (fun b => b)))
+          (Frac.absDiff (Dist.prob X (fun b => b)) (Dist.prob Y (fun b => b)))) :=
+    ((Frac.absDiff_le_iff).mp key).2
+  rw [Frac.absDiff_le_iff]
+  constructor
+  · exact Frac.le_trans (Frac.le_of_equiv hP)
+      (Frac.le_trans key1
+        (Frac.add_le_add (Frac.le_of_equiv (Frac.equiv_symm hQ)) (Frac.le_refl _)))
+  · exact Frac.le_trans (Frac.le_of_equiv hQ)
+      (Frac.le_trans key2
+        (Frac.add_le_add (Frac.le_of_equiv (Frac.equiv_symm hP)) (Frac.le_refl _)))
+
+/-! ### §34.4 — The asymptotic statement, in conditional form -/
+
+/-- The bound-to-negligibility transfer: if the CTA advantage is at
+    most a polynomially-indexed sum of uniformly negligible CPA
+    advantages plus a finite sum of negligible EUF advantages, then
+    it is negligible. The uniformity over `i` in `hCPA` is essential
+    (see `negligible_sum_poly`); the EUF sum needs none, since `ps`
+    is finite. -/
+theorem ctaAdvantage_negligible {cpaAdv : Nat → Nat → Frac}
+    {eufAdv : String → Nat → Frac} {q : Nat → Nat} {ps : List String}
+    {ctaAdv : Nat → Frac}
+    (hBound : ∀ n, ctaAdv n ≤
+      Frac.add (Frac.sum ((List.range (q n)).map fun i => cpaAdv i n))
+        (Frac.sum (ps.map fun p => eufAdv p n)))
+    (hPoly : PolyBounded q)
+    (hCPA : ∀ c : Nat, ∃ N : Nat, ∀ i : Nat, ∀ n : Nat, N ≤ n →
+      cpaAdv i n < Frac.invSuccPow n c)
+    (hEUF : ∀ p ∈ ps, Negligible fun n => eufAdv p n) :
+    Negligible ctaAdv := by
+  have hCPAnegl : Negligible fun n =>
+      Frac.sum ((List.range (q n)).map fun i => cpaAdv i n) :=
+    negligible_sum_poly hCPA hPoly
+  have hEUFnegl : Negligible fun n => Frac.sum (ps.map fun p => eufAdv p n) :=
+    negligible_sum_list hEUF
+  exact negligible_mono hBound (negligible_add hCPAnegl hEUFnegl)
+
+/-- Negligibility of the advantage implies computational
+    indistinguishability, via the total-variation bound
+    (`Dist.absDiff_prob_bind_le`) and `negligible_mul_const`: the
+    constant factor depends on the distinguisher `D` but not on `n`. -/
+theorem compIndist_of_advantage_negligible {X Y : Nat → Dist Bool}
+    (hX : ∀ n, Dist.totalWeight (X n) ≈ Frac.one)
+    (hY : ∀ n, Dist.totalWeight (Y n) ≈ Frac.one)
+    (hAdv : Negligible fun n => Frac.absDiff
+      (Dist.prob (X n) (fun b => b)) (Dist.prob (Y n) (fun b => b))) :
+    CompIndist X Y := by
+  intro D
+  apply negligible_mono (g := fun n => Frac.mul
+      (Frac.add (Dist.prob (D true) (fun b => b)) (Dist.prob (D false) (fun b => b)))
+      (Frac.absDiff (Dist.prob (X n) (fun b => b)) (Dist.prob (Y n) (fun b => b))))
+  · intro n
+    exact Dist.absDiff_prob_bind_le (X n) (Y n) D (hX n) (hY n)
+  · exact negligible_mul_const hAdv
+
+/-- The diagonal CPA hypothesis, uniform over the gap index `i`:
+    the B' wrapper's advantage at every gap is negligible, with a
+    threshold `N` that does not depend on `i`. The uniformity is
+    essential: the number of gaps `hybridCount … n` grows with `n`,
+    so per-`i` negligibility (which is all `CPA_secure_ppt` gives,
+    even with a real ppt model) does not imply the sum is
+    negligible. This is the operative hypothesis in place of
+    `CPA_secure_ppt`; discharging it from `CPA_secure_ppt` needs
+    the ppt-closure properties (the wrapper families are ppt, and
+    the diagonal threshold is uniform over `i`), which are not
+    available with a marker predicate. -/
+def UniformDiagonalCPA_B {Msg Signature PubKey PrivKey : Type} [DecidableEq Msg]
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature)
+    (A : CTAAdversary (lioModel cs codec)) (P0 : Keystore PubKey PrivKey)
+    (ps : List String) (j : Nat) : Prop :=
+  ∀ c : Nat, ∃ N : Nat, ∀ i : Nat, ∀ n : Nat, N ≤ n →
+    cpaAdvantage cs (cpaWrapperB cs codec A P0 ps j n i) n < Frac.invSuccPow n c
+
+/-- The diagonal EUF hypothesis: for every protected principal `p`,
+    the EUF wrapper's advantage is negligible in `n`. No uniformity
+    over `p` is needed, since `ps` is finite (see
+    `negligible_sum_list`). -/
+def DiagonalEUF {Msg Signature PubKey PrivKey : Type} [DecidableEq Msg]
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature)
+    (A : CTAAdversary (lioModel cs codec)) (P0 : Keystore PubKey PrivKey)
+    (ps : List String) (j : Nat) : Prop :=
+  ∀ p ∈ ps, Negligible fun n => eufAdvantage cs (eufWrapper cs codec A P0 ps j n p) n
+
+/-- The hybrid-count hypothesis: the number of gaps is polynomially
+    bounded in the security parameter. -/
+def PolyHybridCount {Msg Signature PubKey PrivKey : Type} [DecidableEq Msg]
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature)
+    (A : CTAAdversary (lioModel cs codec)) (P0 : Keystore PubKey PrivKey)
+    (ps : List String) (j : Nat) : Prop :=
+  PolyBounded fun n => hybridCount cs codec A P0 ps j n
+
+/-- The experiment-total-weight hypothesis: both CTA experiments
+    have total weight `1` at every `n`. Needed by the
+    total-variation lemma (`Dist.absDiff_prob_bind_le`); without it
+    the step from negligible advantage to `CompIndist` does not go
+    through. -/
+def CTAExperimentsTotalWeight {Msg Signature PubKey PrivKey : Type} [DecidableEq Msg]
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature)
+    (A : CTAAdversary (lioModel cs codec)) (P0 : Keystore PubKey PrivKey)
+    (ps : List String) (j : Nat) : Prop :=
+  ∀ n : Nat,
+    Dist.totalWeight (ctaExperiment (lioModel cs codec) P0 A ps j n false) ≈ Frac.one ∧
+    Dist.totalWeight (ctaExperiment (lioModel cs codec) P0 A ps j n true) ≈ Frac.one
+
+/-- The §33 hypothesis bundle, uniformly over the security
+    parameter: validity of `A`'s choices, `1 ≤ hybridCount` (the
+    `q = 0` case excluded), the telescope's total-weight
+    hypotheses, `RunsAligned`, `GapConstInRange`, `EncKeyReind`,
+    and the boundary gaps. Copied verbatim from `ctaBound_lio_B`,
+    with each per-`n` hypothesis quantified over `n`. -/
+def BoundHypothesesUniform {Msg Signature PubKey PrivKey : Type} [DecidableEq Msg]
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature)
+    (A : CTAAdversary (lioModel cs codec)) (P0 : Keystore PubKey PrivKey)
+    (ps : List String) (j : Nat) : Prop :=
+  (∀ (pubs : List PubKey) (c : CTAChoice (lioModel cs codec)),
+    c ∈ (A pubs).map Prod.fst →
+      CTAChoice.valid (lioModel cs codec)
+        ((lioModel cs codec).authorityOf P0) c) ∧
+  (∀ n : Nat, 1 ≤ hybridCount cs codec A P0 ps j n) ∧
+  (∀ n : Nat, ∀ P' ∈ ((lioModel cs codec).genKeystore ps n).map Prod.fst,
+    ∀ (t : (lioModel cs codec).Term) (v0 v1 : (lioModel cs codec).LabeledValue)
+      (S : (lioModel cs codec).Strategy) (A2 : List (RealInt Msg) → Dist Bool),
+      (t, v0, v1, S, A2) ∈
+        (A ((lioModel cs codec).pub ((lioModel cs codec).combine P0 P'))).map Prod.fst →
+      Dist.totalWeight ((lioModel cs codec).step
+        ((lioModel cs codec).combine P0 P')
+        ((lioModel cs codec).startLabel ((lioModel cs codec).combine P0 P'))
+        ((lioModel cs codec).authorityOf P0)
+        ((lioModel cs codec).applyTerm t v0) S j) ≈ Frac.one) ∧
+  (∀ n : Nat, ∀ P' ∈ ((lioModel cs codec).genKeystore ps n).map Prod.fst,
+    ∀ (t : (lioModel cs codec).Term) (v0 v1 : (lioModel cs codec).LabeledValue)
+      (S : (lioModel cs codec).Strategy) (A2 : List (RealInt Msg) → Dist Bool),
+      (t, v0, v1, S, A2) ∈
+        (A ((lioModel cs codec).pub ((lioModel cs codec).combine P0 P'))).map Prod.fst →
+      ∀ D0 ∈ ((lioModel cs codec).step
+        ((lioModel cs codec).combine P0 P')
+        ((lioModel cs codec).startLabel ((lioModel cs codec).combine P0 P'))
+        ((lioModel cs codec).authorityOf P0)
+        ((lioModel cs codec).applyTerm t v0) S j).map Prod.fst,
+        Dist.totalWeight D0 ≈ Frac.one) ∧
+  (∀ n : Nat, RunsAligned cs codec A P0 ps j n) ∧
+  (∀ n : Nat, GapConstInRange cs codec A P0 ps j n) ∧
+  EncKeyReind cs codec ∧
+  (∀ n : Nat, BoundaryGapsLeCPA_B cs codec A P0 ps j n)
+
+/-- The asymptotic CTA-security statement (Thm 5.3), in conditional
+    form: under the uniform §33 bundle plus the four diagonal /
+    total-weight hypotheses, the two CTA experiments are
+    computationally indistinguishable. -/
+def ctaSecure_conditional {Msg Signature PubKey PrivKey : Type} [DecidableEq Msg]
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature) : Prop :=
+  ∀ (A : CTAAdversary (lioModel cs codec)) (P0 : Keystore PubKey PrivKey)
+    (ps : List String) (j : Nat),
+    BoundHypothesesUniform cs codec A P0 ps j →
+    UniformDiagonalCPA_B cs codec A P0 ps j →
+    DiagonalEUF cs codec A P0 ps j →
+    PolyHybridCount cs codec A P0 ps j →
+    CTAExperimentsTotalWeight cs codec A P0 ps j →
+    CompIndist (fun n => ctaExperiment (lioModel cs codec) P0 A ps j n false)
+      (fun n => ctaExperiment (lioModel cs codec) P0 A ps j n true)
+
+/-- Step 6: the assembled bound (§33) plus the
+    bound-to-negligibility transfer and the total-variation bound
+    give `CTA_secure` in conditional form. -/
+theorem cta_secure_conditional_proof {Msg Signature PubKey PrivKey : Type} [DecidableEq Msg]
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature) :
+    ctaSecure_conditional cs codec := by
+  intro A P0 ps j hBundle hCPA hEUF hPoly hTW
+  obtain ⟨hvalid, hq, hWstep, hWRd, hAlign, hConst, hKeyReind, hBoundary⟩ := hBundle
+  have hBound : ∀ n : Nat, ctaAdvantage (lioModel cs codec) P0 A ps j n ≤
+      Frac.add
+        (Frac.sum ((List.range (hybridCount cs codec A P0 ps j n)).map
+          fun i => cpaAdvantage cs (cpaWrapperB cs codec A P0 ps j n i) n))
+        (Frac.sum (ps.map
+          fun p => eufAdvantage cs (eufWrapper cs codec A P0 ps j n p) n)) := by
+    intro n
+    exact ctaBound_lio_B_proof cs codec A P0 ps j n hvalid (hq n) (hWstep n) (hWRd n)
+      (hAlign n) (hConst n) hKeyReind (hBoundary n)
+  have hAdv : Negligible fun n => ctaAdvantage (lioModel cs codec) P0 A ps j n :=
+    ctaAdvantage_negligible hBound hPoly hCPA hEUF
+  exact compIndist_of_advantage_negligible (fun n => (hTW n).1) (fun n => (hTW n).2) hAdv
+
+/-- The uniform hypothesis package: for every adversary, keystore,
+    principal list and step count, the §33 bundle and the four
+    diagonal / total-weight hypotheses all hold. -/
+def CTAUniformHypotheses {Msg Signature PubKey PrivKey : Type} [DecidableEq Msg]
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature) : Prop :=
+  ∀ (A : CTAAdversary (lioModel cs codec)) (P0 : Keystore PubKey PrivKey)
+    (ps : List String) (j : Nat),
+    BoundHypothesesUniform cs codec A P0 ps j ∧
+    UniformDiagonalCPA_B cs codec A P0 ps j ∧
+    DiagonalEUF cs codec A P0 ps j ∧
+    PolyHybridCount cs codec A P0 ps j ∧
+    CTAExperimentsTotalWeight cs codec A P0 ps j
+
+/-- The full `CTA_secure` (Definition 5.2 / Thm 5.3) from the
+    uniform hypothesis package. The validity side condition in
+    `CTA_secure` is subsumed by the bundle, which carries it. -/
+theorem CTA_secure_of_uniform {Msg Signature PubKey PrivKey : Type} [DecidableEq Msg]
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature)
+    (h : CTAUniformHypotheses cs codec) :
+    CTA_secure (lioModel cs codec) := by
+  intro A P0 ps j _hvalid
+  obtain ⟨hBundle, hCPA, hEUF, hPoly, hTW⟩ := h A P0 ps j
+  exact cta_secure_conditional_proof cs codec A P0 ps j hBundle hCPA hEUF hPoly hTW

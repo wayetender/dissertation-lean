@@ -700,9 +700,28 @@ always a ground string) is FALSE in general: under
 `impDec = false` nothing constrains the key, and low equivalence
 permits high labeled keys, as in `runAlignment_counterexample` —
 so only the conditional form is a theorem. The step over `stepPGo`
-is still not done, but its obstruction — the high excursion
-between low steps — is now closed in the form the framework
-admits (§24, 2026-12-01). The typing discipline `WellTyped`
+is now done (§27, 2026-12-01): the full induction is proved in
+conditional form (`runAlignment_cond`, `[propext, Classical.choice,
+Quot.sound]`), over the `j` low steps with a two-form invariant
+between them (`BoundaryAlign`): aligned, or post-reset waiting on
+the pending `label` step. Low steps align lock-step
+(`realStep_align_low`); a first step that raises the current label
+runs a high excursion, aligned via the both-high clause
+(`lowStep_aligned`, `[propext, Classical.choice, Quot.sound]`);
+a pending `label` step either fires (landing aligned) or is stuck
+on the compartment ordering (staying post-reset)
+(`lowStep_postReset`, `[propext, Classical.choice, Quot.sound]`);
+the invariant is preserved by any number of low steps
+(`stepPGo_boundaryAlign`, `[propext, Classical.choice,
+Quot.sound]`), via the `stepPGo` support lemmas
+(`stepPGo_mem_bind`, `stepPGo_mem`, `[propext]`). The induction
+also proves `PathClean` preservation under real steps and
+excursions (`frStep_preserves_pathClean`,
+`highFRExcursion_preserves_pathClean`, `[propext]`), the
+`realStepFn` outcome bridge (`realStepFn_outcome`, `[propext]`),
+and `runUntilLow` excursion extraction
+(`runUntilLow_high_excursion`, `[propext, Classical.choice,
+Quot.sound]`). The typing discipline `WellTyped`
 (minimal: ground-string store/fetch keys, compartment ordering
 `l1 ⊑ l2 ⊑ l3`) is preserved by `LIOStep` (`WellTyped_step`,
 `[propext]`) and hence by `LIOReach` (`WellTyped_reach`,
@@ -783,12 +802,27 @@ low-filtered compartment frames, via `highFRExcursion_reset_ctx`
 prefixes of low-equivalent composed contexts are low-equivalent
 (`ctxLowEquivC_prefix`, `[propext, Quot.sound]`). The full
 `ctxLowEquivC` form of the final reset contexts
-(`ctxAgree_highFR`) is NOT proved — it is stated as a `def`
-(a `Prop`) at the end of §25: it needs the context-tracking form
-of the stack discipline (the context above the innermost low
-compartment is invariant through the excursion), which the
-descent lemma does not track (it tracks the low *path*, not the
-context).
+(`ctxAgree_highFR`, `[propext, Classical.choice, Quot.sound]`)
+is now proved too (§26, 2026-12-01): the context-tracking form
+of the stack discipline. The route: split a redex context at its
+innermost low compartment frame (`splitAtLastLow`; the split
+preserves `ctxLowEquivC` on the outer parts,
+`splitAtLastLow_ctxLowEquivC`, `[propext]`); the low-path
+equation forces each excursion's start into one of two shapes —
+the redex is the last low triple, or it is the innermost low
+frame of the redex context (`lowPath_split`, `[propext,
+Classical.choice, Quot.sound]`); stepping inside the context
+below the innermost low frame keeps the redex context of the
+form `ECtx.comp E_out E_mid` with `E_mid` still hole or
+`compC`-headed, or leaves a term with no redex
+(`findRedex_plug_outer`, `[propext, Classical.choice,
+Quot.sound]`); so through a high excursion the context above the
+innermost low compartment is invariant — the final reset context
+is the start's outer part (`ctxTrack_excursion`, `[propext,
+Classical.choice, Quot.sound]`). The two runs cannot be in
+different shapes (their filtered frame lists would have different
+lengths, against `ctxLowEquivC_compFrames`), so the final
+contexts are low-equivalent in both shapes.
 What the history does discharge is the no-reset condition of
 `lowEquiv_step_bothHigh`: one excursion step from a high config
 in a well-typed term either stays both-high or is a reset
@@ -805,13 +839,34 @@ low-equivalent (`resetSaved_agree_of_sameEntry`, no axioms,
 modulo `¬ confLe l2.C ell.C` and the type-tag hypothesis) — and
 that hypothesis is now discharged by `sameEntry_highFR` above
 (the two excursions reset the same triple) together with the
-context agreement, of which only the low-frame form is proved
-so far. Two obligations remain for the `runAlignment` induction
-to discharge: the type-tag hypothesis (`valType v1 = valType
-v2`, which needs a typed judgment with subject reduction — the
-minimal `WellTyped` carries no types), and the full
-`ctxLowEquivC` form of the final reset contexts
-(`ctxAgree_highFR`). `realStepFn_store_low`
+context agreement `ctxAgree_highFR` (§26). The two are packaged
+as `bothHigh_clause_final` (`[propext, Classical.choice,
+Quot.sound]`): the both-high clause of `runAlignment` in its
+final form, modulo the two hypotheses above and the value-form
+(the done-terms are `.val w1`, `.val w2` — the done-values are
+`Term`s, `resetSaved_agree_of_sameEntry`'s are `Val`s, and the
+bridge is the `label` step, which also needs the compartment
+ordering `labelLe l1 l2`, `labelLe l2 l3`). The `runAlignment` induction itself is therefore done, but only
+in the conditional form `runAlignment_cond`: the two obligations
+above are carried as explicit hypotheses, not discharged. The
+type-tag, the value-form, and the high-target hypothesis for the
+reset compartment are packaged as `BothHighHyps` (a `Prop`-valued
+`def`: for any two reset redexes with agreeing contexts, the
+done-terms are `.val`s, their types agree, and the target label
+is high); the compartment ordering is cased on at the pending
+`label` step (fire or stay post-reset), and the assumption that
+every low step lands low again is packaged as `ExcursionsReturn`
+(the paper's assumption that programs always take `j` low steps).
+The minimal `WellTyped` carries no types, so discharging
+`BothHighHyps` still needs a typed judgment with subject
+reduction. The §19 `runAlignment` `def` as stated — its three
+hypotheses alone — is therefore NOT proved; `runAlignment_cond`
+is the theorem, and it additionally assumes crypto/codec
+correctness, `StepKeysAgree`, a put-preserving strategy
+(`StrategyPutPreserving`; `StrategySkeletonPreserving` is §19's
+stated hypothesis and is carried but unused by the proof), a low
+starting label, and a compartment-free program body.
+`realStepFn_store_low`
 (`[propext, Classical.choice, Quot.sound]`) still stands as the
 high-step fact: a real step only appends to the trace when the
 current label is low — the paper's "high steps do not change the
@@ -845,13 +900,299 @@ with the boundary splice needs the probabilistic part of Lemma B.6 —
 and §22 (2026-12-01) shows the exact identification fails for the
 same reason as the `q = 0` case (readable puts can carry differing
 high-labelled sub-values, so the readable parts agree only up to
-CPA-indistinguishability, not exactly). The distributional
-identification of the wrapper's advantage with the boundary gap is
-likewise open (needs key-independence of the encryption
-distributions plus alignment). So
-`hybridGap_le_cpa` itself remains the next piece, with its three
-obstructions now discharged to named hypotheses and one open
-marginalisation argument.
+CPA-indistinguishability, not exactly). §28 (2026-12-01) proves the gap bound in its closest provable form,
+and pins down precisely why the full distributional identification
+is not provable. Theorem A
+(`cpaExperiment_prob_eq_spliceGuessDist_prob`, `[propext,
+Quot.sound]`): the wrapper's CPA experiment has the same guess
+probability as a bridge experiment (`spliceGuessDist`) that samples
+identically but splices the challenge inline — exact plumbing, no
+alignment or weight hypothesis (the only difference is the dummy
+fallback, and both sides of it have probability `0`,
+`Dist.prob_bind_pure_false`, no axioms). The in-range bound
+(`hybridGap_le_cpa_in_range`, `[propext, Quot.sound]`): for
+`1 ≤ i`, with the put index of position `i` constantly `p` and of
+`i + 1` constantly `p` or `p + 1` (`PutIndexConst`), the runs
+skeleton-aligned (`RunsAligned`), and the re-keying hypothesis
+`EncKeyIndep`, the `i`-th gap is at most the wrapper's CPA advantage
+— via `hybridGap_le_boundaryGap` plus Theorem A plus `EncKeyIndep`.
+The alignment hypotheses are discharged from `runAlignment_cond`:
+`runsAligned_of_runAlignment` (`[propext, Classical.choice,
+Quot.sound]`) turns the §27 hypotheses into `RunsAligned`, and
+`putIndexConst_of_runsAligned` (`[propext]`) turns `RunsAligned`
+plus an existence hypothesis (some sampled trace has an `i`-th
+secret position) into `PutIndexConst`, per position — with one
+uniformity gap left: the existence hypothesis must give the same
+`p` for all choices, so a global `PutIndexConst` still needs the
+adversary's choices to share the put-index shape at position `i`.
+The re-keying hypothesis `EncKeyIndep` is the precise obstruction,
+and it is NOT provable in this framework: the layer key for put
+`p`'s label is shared across all puts with that label, so the
+wrapper's spliced trace encrypts put `p` under a fresh challenge
+key while the other puts with that label stay under the keystore's
+layer key, whereas the boundary trace encrypts them all under the
+same key — an unbounded distinguisher detects this (it knows the
+layer public key and the layer input, so for ElGamal it recovers
+`r = dlog (g ^ r)` and checks consistency with the known layer
+key). In the ppt setting the identification would hold up to a
+DDH-type advantage, but this framework quantifies over all
+adversaries and has no ppt model, so the identification is false
+as stated for unbounded continuations. `EncKeyIndep` is
+satisfiable (for the toy cryptosystem the layer key is irrelevant,
+so the re-keyed and original traces coincide), but it is a
+key-privacy (IK-CPA) condition, not implied by CPA security.
+§29 (2026-12-01) attempts the embedding fix proposed at the end
+of §28 and finds it obstructed — a precise negative result, proved,
+not a gap. The embedding design (Design A) replaces the target
+principal `q`'s public key in the simulated keystore by the
+challenge key while keeping the simulated private key. But a
+keystore entry is shared by the confidentiality and integrity
+layers, and `CryptoCorrect` only constrains genuine key pairs, so
+the embedded entry is a non-genuine pair and a key-sensitive
+cryptosystem breaks the round trip under it. The witness is
+`keySensitiveCrypto` (over the toy codec), proved correct
+(`keySensitiveCrypto_correct`, `[propext]`): `gen n` produces
+`(n, n)` so `KeyPair pk sk ↔ pk = sk`; encryption shifts the
+payload version up by the public key and decryption shifts it down
+by the private key; signing tags with the private key and
+verification checks the tag. The packaged obstruction
+(`embedObstruction`, `[propext]`) shows the round trip under the
+genuine keystore `[("q", (5, some 5))]` succeeds and under the
+embedded keystore `[("q", (3, some 5))]` fails, in both layers:
+confidentiality (`embedBreaksConf` vs `genuineRoundTripConf` — the
+version is shifted up by 3 and down by 5, so the decoded version 0
+fails the replay check `1 ≤ 0`) and integrity (`embedBreaksInt` vs
+`genuineRoundTripInt` — the signature `"5"` is verified against
+public key 3). Hence the distributional identification does not
+follow from embedding alone, `hybridGap_le_cpa_in_range` keeps
+`EncKeyIndep`, and the old theorem is not superseded. The
+obstruction is about the general statement (it must hold for every
+correct cryptosystem); it does not say embedding fails for every
+cryptosystem (for the toy cryptosystem it works), and it leaves open
+the re-encryption design (Design B'): run under the fully-known
+simulated keystore and re-encrypt in the continuation, so the
+program never sees a mismatched keystore. The stated
+`hybridGap_le_cpa` def is therefore NOT proved: it quantifies over
+all `i < hybridCount` (including `0` and the last gap `q − 1`) with
+no re-keying hypothesis; the `i = 0` case needs a marginalisation
+argument and the last gap needs `probB6_negligible`.
+
+§30 (2026-12-01) builds the re-encryption design (Design B') and
+determines precisely what it does and does not achieve. The wrapper
+`cpaWrapperB` runs the program under the fully-known simulated
+keystore (genuine key pairs only, so the store-layer round trip is
+intact, unlike Design A) and, in the continuation, re-encrypts the
+hybrid trace under the challenge key: every layer whose resolving
+principal is the target layer's principal `q*` — resolved by
+`catKeyPr`/`catKeysPr`, the principal-tagged form of `catKey`/
+`catKeys` (`catKeysPr_map_snd`, `[propext, Quot.sound]`) — is
+decrypted with the known keystore keys and re-encrypted under `pk`
+(`rekeyMsg`, `rekeyTrace`), and put `p`'s own layer is the
+challenge ciphertext under the re-keyed outer layers
+(`spliceTracesB`). One limitation, stated in the §30 header: layers
+are identified by resolving principal, so if two principals shared
+one key pair, the other's layers would not be re-keyed. The key
+distributional lemma (`rekeyMsg_distrib`, `[propext,
+Quot.sound]`) says re-encrypting a genuine layered ciphertext is a
+fresh layered encryption under the re-keyed list (distributionally
+transparent — the only change is the key), and `rekeyMsg_correct`
+(`[propext, Quot.sound]`) says it preserves the plaintext
+(decrypting under the re-keyed list with the genuine challenge pair
+recovers the message). Theorem A'
+(`cpaExperiment_prob_eq_spliceGuessDistB_prob`, `[propext,
+Quot.sound]`) is the exact plumbing: the wrapper-B' experiment has
+the same guess probability as the bridge experiment
+`spliceGuessDistB`. The in-range bound
+(`hybridGap_le_cpa_in_range_B`, `[propext, Quot.sound]`) says: for
+`1 ≤ i`, under `PutIndexConst`, `RunsAligned`, and the new
+re-keying hypothesis `EncKeyReind`, the `i`-th gap is at most the
+CPA advantage of `cpaWrapperB` — `EncKeyIndep` is NOT assumed. But
+`EncKeyReind` is still a hypothesis, NOT proved, and NOT provable
+in this framework: the re-encryption removes the mixed-key
+correlation but not the key identity — the boundary trace's layers
+are under the keystore key `pk*`, which the distinguisher knows
+(it received `pub P`), while the wrapper's layers are under the
+fresh challenge key `pk`, and an unbounded distinguisher detects
+this by a support-membership test (it knows the plaintexts, so it
+computes `encLayers` under the known public keys and checks whether
+the observed ciphertext is among the outcomes — no discrete
+logarithm, no private key needed). So Design B' restates the
+re-keying hypothesis in its pure key-privacy (IK-CPA) form on a
+uniformly re-keyed trace; it does not remove it, and
+`hybridGap_le_cpa_in_range` (§28) is NOT superseded. The honest
+discharge of `EncKeyReind` needs the ppt model. Remaining for the
+assembly: `cpaWrapperB_msgs_equalLength` (the same proof as
+`cpaWrapper_msgs_equalLength`, since B' returns the same two layer
+inputs) and swapping `ctaBound_lio` to the B' wrapper.
+
+§31 (2026-12-01) is Step 3, the simulation argument — and its
+headline is a proved obstruction in the style of §29. Extraction
+completeness, open since §16.4, is now proved: `HasForgery` is the
+trace-level forgery predicate (the mirror image of
+`extractForgeryGo`'s scan), and the scan finds a forgery iff the
+trace contains one (`extractForgeryGo_complete` /
+`extractForgeryGo_returns_forgery` / `extractForgeryGo_iff`, all
+`[propext]`), likewise for the multi-trace scan and for
+`extractForgery` itself (`extractForgery_isSome_iff`, `[propext]`),
+with a Bool version for probability statements
+(`hasForgeryBool_eq_true_iff`, `[propext]`). The genuine-oracle
+simulation relation is also proved: with a genuine keystore and
+the oracle equal to the keystore's own signing for `p`, the
+instrumented run projects to the real run
+(`genuineSim_traces_agree`, a restating of `stepPI_agree`,
+`[propext, Quot.sound]`), and extraction succeeds on an
+instrumented outcome exactly when the outcome's trace support
+contains a forgery against that outcome's query log
+(`genuineSim_extraction_exact`, `[propext, Quot.sound]`, via
+`Dist.prob_congr`). But the wrapper's OWN simulation is vacuous
+as defined, proved: the simulated keystore maps `p` to
+`(pk, none)`, and `catKeyP` only resolves principals that have a
+private key, so `p` never appears in `catKeysP`
+(`catKeysP_no_p_of_no_priv`, `[propext, Quot.sound]`), `firstPSig`
+is always `none`, `extractForgery` always returns `none`, the
+wrapper always falls through to its deliberately-losing dummy
+answer (`eufWrapper_always_loses`, `[propext, Quot.sound]`), and
+its EUF advantage is exactly `0` (`eufWrapper_advantage_zero`,
+`[propext, Quot.sound]`). The §16 header's claim that honest
+signing for `p` can only go through the oracle is false as
+implemented: with `p` absent from `catKeysP`, the oracle is never
+invoked at all. The simulation relation `SimCoversForgers`
+(§31.3, stated not proved) is therefore FALSE as stated for the
+current wrapper — its right-hand side is `0`
+(`simExtractSuccessProb_zero`, `[propext, Quot.sound]`) while the
+left-hand side is positive in general (the toy witness
+`toy_extractForgeryGo_succeeds`, `[propext]`, shows extraction can
+succeed on a genuine trace). Two gaps stand between it and a
+proof: (a) the routing fix — resolve oracle routing by "the first
+principal that has a key or is `p`" (§32's burden, contained to
+§16); (b) the confidentiality-layer tracking, which needs the
+CPA/re-keying argument or the ppt model, as for the hybrid-gap
+identification.
+
+§32 (2026-12-01) fixes the Step 3 routing vacuity (gap (a) of
+§31.3). A clause now resolves to the first principal that has a
+private key OR is the target `p`: `catKeyPO`/`catKeysPO`
+return `(Principal × PubKey × Option PrivKey)` entries, with
+`none` meaning oracle-routed (only ever for `p`,
+`catKeyPO_none_target`); the oracle-routed signing
+(`signLayersOracle`), the query log (`oracleQueried`), and the
+extraction scan (`firstPSig`) all run over the new list. When
+`p` has a private key the new list is the old one with keys
+wrapped in `some` (`catKeysPO_eq_catKeysP_of_has_priv`,
+`[propext]`), so the agreement theorems
+(`signLayersOracle_agree` [no axioms],
+`signForLabelOracle_agree` and `serializeOracle_agree`
+`[propext, Quot.sound]`, `realStepFnI_agree`, `stepPI_agree`)
+survive unchanged in statement. One subtlety the §31 sketch did
+not spell out: `serializeOracle` now emits a longer signature
+list than plain `deserialize`'s positional check expects, so the
+instrumented fetch deserializes through `deserializeOracle`
+(verifying against the routing keys, `verifyForLabelPO`), and
+the round trip is proved
+(`deserializeOracle_serializeOracle`, `[propext, Quot.sound]`,
+via `verifyLayersPk_signLayersOracle`, `[propext, Quot.sound]`);
+under a genuine keystore the two deserializers agree
+(`deserializeOracle_of_has_priv`, `[propext, Quot.sound]`).
+The fix is live at every level: `p` resolves under the
+challenge embedding (`catKeysPO_mem_p_embedded`, `[propext,
+Quot.sound]`), a `p`-integrity store logs its message
+(`oracleQueried_logs_p`, `[propext]`), and the keyless toy
+witness now extracts
+(`toy_extractForgeryGo_succeeds_keyless`, `[propext]`, by `rfl`).
+The §31.2 vacuity theorems (`firstPSig_none_of_no_priv`,
+`extractForgeryGo_none_of_no_priv`,
+`extractForgery_none_of_no_priv`, `eufWrapper_always_loses`,
+`eufWrapper_advantage_zero`, `simExtractSuccessProb_zero`) are
+REMOVED — their statements are false under the fixed routing.
+For the simulation relation, extraction success on the simulated
+run IS support forgery as a probability
+(`simExtractSuccessProb_eq_supportForgeryProb`, `[propext,
+Quot.sound]`, from `genuineSim_extraction_exact`), so
+`SimCoversForgers` follows from exactly the one named hypothesis
+`LayerTrackingForgers` (`simCoversForgers_of_layerTracking`,
+`[propext, Quot.sound]`). Gap (b) — the confidentiality-layer
+tracking — still needs the CPA/re-keying argument or the ppt
+model.
+
+§33 (2026-12-01) assembles the bound (Step 5) in conditional form.
+`ctaBound_lio_B` is the `ctaBound_lio` statement with the B'
+wrapper (`cpaWrapperB`, §30) in the CPA sum, as a `def` whose
+antecedents are the exact hypothesis list; `ctaBound_lio_B_proof`
+(`[propext, Quot.sound]`) proves it from the telescope (§18), the
+per-gap bounds (§30 in-range, plus the two boundary gaps as a
+named hypothesis `BoundaryGapsLeCPA_B`), and nonnegativity of the
+EUF sum. The in-range constancy is packaged as `GapConstInRange`
+(dischargeable per position from `RunsAligned` via
+`putIndexConst_of_runsAligned`, modulo the uniformity gap). The
+B' wrapper's two messages have equal length
+(`cpaWrapperB_msgs_equalLength`, `[propext, Quot.sound]`, under
+`CodecLength` and the same `AlignedPut` hypothesis as §19.2) —
+not consumed by the bound, but needed for the asymptotic step, so
+the wrapper is a legitimate CPA adversary. The Step 3 finding:
+the assembled bound does NOT take `LayerTrackingForgers` as a
+hypothesis — the EUF sum is a sum of probabilities, hence
+nonnegative, so the bound follows from the CPA sum alone, and
+the telescope's last-hybrid identification
+(`hybridGuessDist_last_prob`) is exact, so the paper's Step 3
+gap between hybrid and real distributions is already 0 in this
+framework. `LayerTrackingForgers` remains open but is not a
+hypothesis of the assembled bound; it would become load-bearing
+only if the last gap were bounded by the EUF sum instead of by
+CPA. The exact hypothesis list: validity (carried, not
+consumed), `1 ≤ hybridCount` (`q = 0` excluded), the telescope's
+total-weight hypotheses, `RunsAligned`, `GapConstInRange`,
+`EncKeyReind`, `BoundaryGapsLeCPA_B`. Supporting plumbing:
+`Frac.zero_le`, `Frac.sum_le_sum`, `Frac.zero_le_sum`,
+`mem_range_lt` (core Lean 4.10 has no `List.mem_range`).
+
+§34 (2026-12-01) takes the asymptotic step (Step 6) in conditional
+form. The ppt model is a marker, stated honestly: there is no
+runtime model in this framework (Lean functions have no observable
+running time), so no observable bound can define ppt-ness, and
+`PPTCPAFamily` / `PPTEUFFamily` have body `True` as placeholders
+for an external runtime-model judgment. `CPA_secure_ppt` /
+`EUF_secure_ppt` state the natural "the schemes are secure against
+ppt adversaries" — but the final theorem does NOT take them as
+hypotheses: with a trivial marker they would range over all
+families including unbounded ones, which is false for real schemes
+and would make the theorem vacuous. The operative hypotheses are
+the specific diagonal ones: `UniformDiagonalCPA_B` (the B'
+wrapper's advantage is negligible with a threshold uniform over
+the gap index `i` — the uniformity is essential, since the number
+of gaps grows with `n`), `DiagonalEUF` (per-`p` negligibility of
+the EUF wrapper; no uniformity needed, `ps` is finite),
+`PolyHybridCount` (the hybrid count is polynomially bounded), and
+`CTAExperimentsTotalWeight` (both experiments have total weight 1
+at every `n`). The §33 bundle is packaged uniformly over `n` as
+`BoundHypothesesUniform`. The proof: the bound-to-negligibility
+transfer (`ctaAdvantage_negligible`, `[propext, Classical.choice,
+Quot.sound]`, from the diagonal sum lemma `negligible_sum_poly`
+and the finite-sum lemma `negligible_sum_list`), then
+negligibility of the advantage to `CompIndist`
+(`compIndist_of_advantage_negligible`, same axioms, via the
+total-variation bound `Dist.absDiff_prob_bind_le`). The TV lemma
+is genuinely needed: `CompIndist` quantifies over ALL
+distinguishers, including ones whose outputs have total weight ≠
+1, so the naive bound is false for arbitrary `D` (counterexample:
+`X = pure true`, `Y = pure false`, `D true = [(true, 2)]` gives
+`|P−Q| = 2 > 1`); the provable form carries the constant factor
+`P(D true) + P(D false)`, fixed for the given `D`. Supporting
+plumbing: `Frac.absDiff_le_iff`, `Frac.add_sub_cancel_of_le`,
+`Frac.add_le_add_cancel_right`, `Frac.mul_eq_add_mul_sub_of_le`,
+`Frac.absDiff_add_mul_le`, `Dist.prob_not_add`,
+`Dist.prob_bind_bool`, `Frac.mul_le_mul_left/right`,
+`Frac.sum_range_const`, `Frac.mul_nat_invSuccPow`,
+`Frac.invSuccPow_succ_lt`, `negligible_mul_const`
+(`set` and `List.Sublist` are not available in plain Lean 4.10.0
+core, so the proofs avoid them). `ctaSecure_conditional` is the
+conditional `CTA_secure` statement and
+`cta_secure_conditional_proof` (`[propext, Classical.choice,
+Quot.sound]`) proves it; `CTA_secure_of_uniform` gives the full
+`CTA_secure` from the uniform hypothesis package
+`CTAUniformHypotheses` (same axioms). Thm 5.4 in asymptotic form
+is NOT proved: its reduction is not built — no lemma links the LF
+experiment's `freshHighValue` probability to `eufWrapper`
+advantage.
 
 §22 (2026-12-01) settles the probabilistic part of Lemma B.6 in
 the only form the framework admits. The counterexample is
@@ -900,12 +1241,25 @@ so the negligible form is the only consistent reading, and it
 needs CPA security, i.e. Step 3's machinery, not just B.6.
 Also still open: the negligible form of Lemma B.6
 (`probB6_negligible`, stated not proved); step-metafunction
-indistinguishability (Step 3) —
-including relating forgery probability in the wrapper's simulation
-(where `p` has no private key, so fewer confidentiality layers
-resolve) to the real game, and extraction completeness (that a
-forgery in the trace is always found); the ppt model; and the
-discharge of `AlignedPut` and `runAlignment`.
+indistinguishability (Step 3) — extraction completeness is proved
+(§31.1) and the genuine-oracle simulation relation is proved
+(§31.3), the routing gap is closed (§32), and the
+simulated-keystore relation (`SimCoversForgers`, §31.3) now
+follows from exactly the one named hypothesis
+`LayerTrackingForgers` (`simCoversForgers_of_layerTracking`,
+§32.2), with the confidentiality-layer tracking (CPA/re-keying
+or the ppt model) still to discharge; and the discharge of
+`AlignedPut`. `runAlignment` itself is discharged (§28,
+`runsAligned_of_runAlignment`), and `PutIndexConst` per position
+(§28, `putIndexConst_of_runsAligned`, modulo the uniformity gap
+above). The bound itself is now assembled in conditional form
+(§33, `ctaBound_lio_B`) and the asymptotic statement is proved in
+conditional form (§34, `ctaSecure_conditional`,
+`CTA_secure_of_uniform`); what remains for the unconditional bound
+is the two boundary gaps, the `q = 0` case, discharging
+`EncKeyReind`, and discharging the diagonal hypotheses from
+`CPA_secure_ppt` / `EUF_secure_ppt` (the ppt-closure properties,
+which need a real runtime model).
 
 ## Two small notes on the statements
 
