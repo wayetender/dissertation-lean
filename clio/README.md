@@ -532,9 +532,11 @@ values — for a general cryptosystem `deserialize` can return
 arbitrary values, which is exactly EUF-CMA security, a
 hypothesis of the reduction, not a theorem about `realStepFn`.
 The restatement itself is now done (§15, 2026-11-30 — see below);
-what remains under this heading is the
-≍ relation and the step-metafunction indistinguishability
-(Steps 1 and 3); (c) a ppt adversary model, so the quantifier
+what remains under this heading is the hybrid argument (Step 1 —
+the ≍ relation and the hybrid distributions are now defined in
+§17, 2026-11-30, with the adjacent-gap and telescoping facts stated,
+not proved) and the step-metafunction indistinguishability
+(Step 3); (c) a ppt adversary model, so the quantifier
 matches the paper's — without it, any repaired implication is
 vacuous for real schemes. Only once all three are in place can
 the game-hopping argument itself be built.
@@ -616,8 +618,19 @@ small lemma along the way: every trace in the support of either
 CTA trace distribution has at most `hybridCount` hybrid positions
 (`hybridPositions_le_hybridCount`, axioms `[propext, Quot.sound]`).
 
-Still open after §16: the ≍ relation and its hybrid argument
-(Step 1); step-metafunction indistinguishability (Step 3) —
+Still open after §16: the hybrid argument itself (Step 1) —
+§17 (2026-11-30) defines the ≍ relation (`hybridAdjacent`) and the
+hybrid distributions `H_i` (`hybridTraceDist`, with `H_0` the `v0`
+trace distribution by definition), and states the two facts the
+argument needs — the adjacent-hybrid gap bound
+(`hybridGap_le_cpa`: gap ≤ Adv_CPA(B_i(A))) and the telescoping
+bound (`hybridTelescope`: CTA advantage ≤ Σ_i gap_i, in the exact
+form that plugs into `ctaBound_lio`'s CPA sum) — but both are
+stated, not proved. One granularity note: a trace entry carries a
+whole layered ciphertext, so switching hybrid position `i` switches
+the whole put containing it; the hybrid is constant on each put's
+layer range and the effective steps are the put boundaries.
+Also still open: step-metafunction indistinguishability (Step 3) —
 including relating forgery probability in the wrapper's simulation
 (where `p` has no private key, so fewer confidentiality layers
 resolve) to the real game, and extraction completeness (that a

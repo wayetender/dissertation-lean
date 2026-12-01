@@ -220,6 +220,9 @@
   `lioModel` in concrete bounds, with the CPA wrapper defined and
   the EUF wrapper's obstruction recorded — the target is now precise,
   but Steps 1 and 3 themselves, and the ppt model, remain open.
+  §17 (2026-11-30) defines Step 1's ≍ relation and the hybrid
+  distributions `H_i`, with the adjacent-gap and telescoping facts
+  stated, not proved — the hybrid argument itself is still open.
 
   Conventions: plain Lean 4.10.0 core, no Mathlib, no `sorry` / `admit` /
   `axiom`. Parts 4–10 are definitions only; Parts 1–3 prove the
@@ -228,7 +231,10 @@
   (`cpa_secure_const`). §15 restates the main theorem for `lioModel`
   in concrete bounds (`ctaBound_lio`, stated, not proved), with the
   CPA wrapper defined (§15.3) and the EUF wrapper's obstruction
-  recorded (§15.4). A toy cryptosystem and a
+  recorded (§15.4); §16 closes the EUF-wrapper gaps and exhibits
+  `eufWrapper`; §17 defines Step 1's ≍ relation and hybrid
+  distributions (definitions only; the hybrid argument is part 2,
+  still open). A toy cryptosystem and a
   toy model at the end of Part 10 show the structures are inhabited
   (i.e. the definitions are not vacuous).
 -/
@@ -8911,3 +8917,292 @@ theorem stepPI_agree {Msg Signature PubKey PrivKey : Type} [DecidableEq Msg]
     exact hlookup
   rw [stepPGoI_agree cs codec oracle p ell S 1024 j _ hinit]
   rfl
+
+/-! #### §17 — Step 1: the ≍ relation and the hybrid distributions
+
+    (Definitions only, 2026-11-30. The hybrid argument itself — the
+    proofs of the two facts stated in §17.4 — is part 2 and is still
+    open.)
+
+    The paper's Step 1 (§5.2, Def. B.4, Lemmas B.1/B.5) builds the
+    relation ≍ on families of distributions of sequences of
+    interactions in three rounds: Round 1 is multi-message security
+    (Lemma B.1) — a hybrid sequence `H_i = m¹₁; …; m¹ᵢ; m²ᵢ₊₁; …; m²ₖ`
+    switching one message at a time, with adjacent hybrids differing
+    in exactly one encryption; Round 2 adds readable encryptions
+    (same values in both runs) and low-equivalent interactions;
+    Round 3 (Def. B.4) adds the strategy's interactions. Lemma B.5
+    then says `ℛ₁ ≍ ℛ₂` plus CPA security gives `ℛ₁ ≈ ℛ₂`.
+
+    What is defined here, and the deviations from the paper (recorded
+    explicitly, as the paper's ≍ is more general than what the
+    framework can state):
+
+    * The relation is instantiated at the hybrid sequence of the
+      concrete `lioModel` experiment (`hybridAdjacent`, §17.3), not
+      stated for arbitrary distributions of a certain syntactic form
+      as in the paper. The paper's Step 1 lemmas are deliberately
+      free of the Clio store semantics; ours is tied to the
+      experiment's parameters (`cs`, `codec`, `A`, `P0`, `ps`, `j`,
+      `n`). The general form is not defined.
+    * Granularity: the paper's Round 1 hybrid switches one *message*
+      at a time; our hybrid positions are the (put, layer) pairs of
+      §15.2 (`hybridCount`, `nthHybridPosition`), matching
+      `cpaWrapper`. But a trace entry carries a whole layered
+      ciphertext, so switching hybrid position `i` switches the
+      whole put containing it — the hybrid is constant on each put's
+      layer range, consecutive hybrids within a put are identical,
+      and the effective steps are the put boundaries. The wrapper
+      at position `i` (targeting put `p`, layer) has its two cases
+      distributed as `H_i` and the next put boundary, not in general
+      as `H_i` and `H_{i+1}`; fact (a) (§17.4) is still stated for
+      adjacent hybrids — the within-put gaps are 0 and the boundary
+      gaps are the wrapper's — but proving it needs that
+      distributional identification (part 2).
+    * Readable encryptions and strategy interactions (Rounds 2–3)
+      are folded in by construction: readable puts and `skip`s are
+      carried over unchanged from the `v0` run, and the strategy's
+      interactions are already inside the traces (the strategy `S`
+      is applied during the run). That readable puts agree between
+      the runs is low equivalence, i.e. it needs the validity side
+      condition (Step 2) in the proof of fact (a).
+    * Equal lengths: the paper's hybrids require `|m¹ᵢ| = |m²ᵢ|` for
+      every message (Lemma B.1). No length condition is stated here;
+      it surfaces in the proof of fact (a) via the codec length
+      property, already flagged as missing in §15.3.
+    * Endpoints: `H_0` is *defined* to be the `v0` trace
+      distribution, by a case split on `i = 0`
+      (`hybridTraceDist_zero`, proved by `rfl`). `H_q =` the `v1`
+      trace distribution is NOT definitional — the out-of-range
+      fallback in `hybridTrace` gives `R1` pointwise, but
+      identifying the resulting distribution with the `v1` run needs
+      marginalising out the `v0` run (total weight 1), so it is part
+      of the proof of fact (b), not a `rfl` lemma.
+-/
+
+/-! ##### §17.1 — The hybrid trace: one put switched at a time -/
+
+/-- The hybrid trace, walking `R0` (the `v0` run's trace) and taking
+    secret puts before the put `p` containing hybrid position `i`
+    from `R1` (the `v1` run's trace); put `p` itself and everything
+    after it come from `R0`. Readable puts and `skip`s always come
+    from `R0`. If the runs misalign (different secret-put sequences,
+    or `R1` runs out of secret puts), the splice falls back to `R0`'s
+    entry at the offending position — the same fallback as
+    `spliceTracesGo` (§15.3); the bound's truth relies on alignment
+    (Step 2). -/
+def hybridTraceGo {Msg : Type} (ell : Label)
+    (r0 : List (RealInt Msg)) (r1secrets : List (Label × Val × Msg))
+    (idx p : Nat) (acc : List (RealInt Msg)) : List (RealInt Msg) :=
+  match r0 with
+  | [] => acc.reverse
+  | .skip :: rest =>
+      hybridTraceGo ell rest r1secrets idx p (.skip :: acc)
+  | .putBits c0 l0 k0 :: rest =>
+      if impDec l0.C ell.C then
+        hybridTraceGo ell rest r1secrets idx p (.putBits c0 l0 k0 :: acc)
+      else if idx < p then
+        match r1secrets with
+        | [] => hybridTraceGo ell rest [] (idx + 1) p (.putBits c0 l0 k0 :: acc)
+        | (l1, k1, c1) :: r1rest =>
+            hybridTraceGo ell rest r1rest (idx + 1) p (.putBits c1 l1 k1 :: acc)
+      else
+        hybridTraceGo ell rest r1secrets (idx + 1) p (.putBits c0 l0 k0 :: acc)
+
+/-- The `i`-th hybrid trace for the pair of runs `(R0, R1)`: the
+    first `i` hybrid positions switched from the `v0` encryption to
+    the `v1` encryption. Concretely, let `(p, layer)` be the `i`-th
+    (put, layer) hybrid position of `R0` (`nthHybridPosition`,
+    §15.3); the hybrid trace takes secret puts before put `p` from
+    `R1` and the rest from `R0`. If `i` is out of range (no `i`-th
+    position — the trace has fewer hybrid positions than `i + 1`),
+    the hybrid trace is `R1` itself: every position has been
+    switched. So `H_0` is `R0` whenever the trace has a secret put
+    at all (position 0 is in put 0, nothing is taken from `R1`); if
+    the trace has no secret puts there is nothing to switch and the
+    fallback gives `R1`.
+
+    Granularity (see the §17 header): the switch is at put
+    granularity — the whole put containing position `i` is the
+    frontier, so `hybridTrace` is constant as `i` ranges over one
+    put's layers. -/
+def hybridTrace {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (P : Keystore PubKey PrivKey) (ell : Label)
+    (R0 R1 : List (RealInt Msg)) (i : Nat) : List (RealInt Msg) :=
+  match nthHybridPosition cs P ell R0 i with
+  | none => R1
+  | some (p, _, _, _, _) => hybridTraceGo ell R0 (secretPuts ell R1) 0 p []
+
+/-- The `i`-th hybrid step distribution over traces, for a fixed
+    pair of run distributions `D0`, `D1`: sample a trace from each
+    run and take their `i`-th hybrid trace. -/
+def hybridStepDist {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (P : Keystore PubKey PrivKey) (ell : Label)
+    (D0 D1 : Dist (List (RealInt Msg))) (i : Nat) :
+    Dist (List (RealInt Msg)) :=
+  Dist.bind D0 fun R0 =>
+    Dist.bind D1 fun R1 =>
+      Dist.pure (hybridTrace cs P ell R0 R1 i)
+
+/-! ##### §17.2 — The hybrid distributions `H_i` -/
+
+/-- The `i`-th hybrid distribution `H_i`: the CTA trace
+    distribution (`ctaTraceDist`, §15.2) with the `i`-th hybrid
+    position switched from the `v0` encryption to the `v1`
+    encryption — the first `i` hybrid positions from the `v1` run,
+    the rest from the `v0` run. At `i = 0` this is *defined* to be
+    the `v0` trace distribution (the case split below), so
+    `hybridTraceDist_zero` holds by `rfl`; for `i ≥ 1` both runs are
+    executed and their traces are spliced by `hybridTrace`. At
+    `i = hybridCount` every position is switched (the out-of-range
+    fallback in `hybridTrace`), so `H_q` is the `v1` trace
+    distribution — as a distribution identity, which needs the
+    marginalisation argument and is part of fact (b)'s proof, not a
+    definitional equality. -/
+def hybridTraceDist {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature)
+    (A : CTAAdversary (lioModel cs codec)) (P0 : Keystore PubKey PrivKey)
+    (ps : List String) (j n i : Nat) :
+    Dist (Dist (List (RealInt Msg))) :=
+  let M := lioModel cs codec
+  if i = 0 then
+    ctaTraceDist M P0 A ps j n false
+  else do
+    let P' ← M.genKeystore ps n
+    let P := M.combine P0 P'
+    let (t, v0, v1, S, _A2) ← A (M.pub P)
+    let ell := M.authorityOf P0
+    let D0 ← M.step P (M.startLabel P) ell (M.applyTerm t v0) S j
+    let D1 ← M.step P (M.startLabel P) ell (M.applyTerm t v1) S j
+    Dist.pure (hybridStepDist cs P ell D0 D1 i)
+
+/-- `H_0` is the `v0` trace distribution, by definition. -/
+theorem hybridTraceDist_zero {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature)
+    (A : CTAAdversary (lioModel cs codec)) (P0 : Keystore PubKey PrivKey)
+    (ps : List String) (j n : Nat) :
+    hybridTraceDist cs codec A P0 ps j n 0 =
+      ctaTraceDist (lioModel cs codec) P0 A ps j n false := rfl
+
+/-! ##### §17.3 — The ≍ relation: adjacent hybrids -/
+
+/-- Two trace distributions are adjacent hybrids at position `i`
+    (the paper's `≍`, Step 1 / Def. B.4, instantiated at the hybrid
+    sequence): `D` is the `i`-th hybrid `H_i` and `D'` is `H_{i+1}`,
+    for `i` below the hybrid count `q`. The "differ only at one
+    (put, layer) hybrid position" content is in `hybridTrace`
+    (§17.1): `H_i` and `H_{i+1}` are built from the same pair of
+    runs by the same splice, and differ only in the put containing
+    hybrid position `i + 1`, which switches from the `v0`
+    ciphertext to the `v1` ciphertext — or not at all, when `i`
+    and `i + 1` lie in the same put (then the two hybrids are the
+    same distribution; the per-layer indices within a put are
+    redundant, see the §17 header). -/
+def hybridAdjacent {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature)
+    (A : CTAAdversary (lioModel cs codec)) (P0 : Keystore PubKey PrivKey)
+    (ps : List String) (j n i : Nat)
+    (D D' : Dist (Dist (List (RealInt Msg)))) : Prop :=
+  i < hybridCount cs codec A P0 ps j n ∧
+    D = hybridTraceDist cs codec A P0 ps j n i ∧
+    D' = hybridTraceDist cs codec A P0 ps j n (i + 1)
+
+/-! ##### §17.4 — The hybrid gaps and the two facts part 2 will prove -/
+
+/-- The adversary's guess distribution on the `i`-th hybrid: the
+    CTA experiment (`ctaExperiment`, Part 5) with the trace sampled
+    from `H_i` instead of from one of the two runs. At `i = 0` this
+    is *defined* to be the `b = false` experiment, so
+    `hybridGuessDist_zero` holds by `rfl` (the same case split as
+    `hybridTraceDist`). -/
+def hybridGuessDist {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature)
+    (A : CTAAdversary (lioModel cs codec)) (P0 : Keystore PubKey PrivKey)
+    (ps : List String) (j n i : Nat) : Dist Bool :=
+  let M := lioModel cs codec
+  if i = 0 then
+    ctaExperiment M P0 A ps j n false
+  else do
+    let P' ← M.genKeystore ps n
+    let P := M.combine P0 P'
+    let (t, v0, v1, S, A2) ← A (M.pub P)
+    let ell := M.authorityOf P0
+    let D0 ← M.step P (M.startLabel P) ell (M.applyTerm t v0) S j
+    let D1 ← M.step P (M.startLabel P) ell (M.applyTerm t v1) S j
+    let R ← hybridStepDist cs P ell D0 D1 i
+    A2 R
+
+/-- `H_0`'s guess distribution is the `b = false` experiment, by
+    definition. -/
+theorem hybridGuessDist_zero {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature)
+    (A : CTAAdversary (lioModel cs codec)) (P0 : Keystore PubKey PrivKey)
+    (ps : List String) (j n : Nat) :
+    hybridGuessDist cs codec A P0 ps j n 0 =
+      ctaExperiment (lioModel cs codec) P0 A ps j n false := rfl
+
+/-- The `i`-th adjacent-hybrid gap: how much better than chance the
+    adversary's guess distinguishes `H_i` from `H_{i+1}` — the
+    absolute difference of the guess-1 probabilities on the two
+    hybrids. -/
+def hybridGap {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature)
+    (A : CTAAdversary (lioModel cs codec)) (P0 : Keystore PubKey PrivKey)
+    (ps : List String) (j n i : Nat) : Frac :=
+  Frac.absDiff
+    (Dist.prob (hybridGuessDist cs codec A P0 ps j n i) (fun b => b))
+    (Dist.prob (hybridGuessDist cs codec A P0 ps j n (i + 1)) (fun b => b))
+
+/-- Fact (a), STATED, NOT PROVED (part 2): the `i`-th
+    adjacent-hybrid gap is at most the CPA advantage of the wrapper
+    adversary `B_i(A)` targeting hybrid position `i` (§15.3).
+    The validity hypothesis is `ctaBound_lio`'s: every choice of
+    `A` is low-equivalent. The proof will need Step 2 (the two runs
+    align — same sequence of keys and labels, so the wrapper's
+    splice targets the same position in both runs) and the codec
+    length property (the wrapper's two messages must have equal
+    length for `CPA_secure` to apply), neither of which is proved
+    here. -/
+def hybridGap_le_cpa {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature) : Prop :=
+  ∀ (A : CTAAdversary (lioModel cs codec)) (P0 : Keystore PubKey PrivKey)
+    (ps : List String) (j n i : Nat),
+    (∀ (pubs : List PubKey) (c : CTAChoice (lioModel cs codec)),
+      c ∈ (A pubs).map Prod.fst →
+        CTAChoice.valid (lioModel cs codec)
+          ((lioModel cs codec).authorityOf P0) c) →
+    i < hybridCount cs codec A P0 ps j n →
+    hybridGap cs codec A P0 ps j n i ≤
+      cpaAdvantage cs (cpaWrapper cs codec A P0 ps j n i) n
+
+/-- Fact (b), STATED, NOT PROVED (part 2): the telescoping bound —
+    the CTA advantage is at most the sum of the adjacent-hybrid
+    gaps. Stated in the exact form needed to plug into
+    `ctaBound_lio`'s CPA sum (§16.6): the sum ranges over
+    `List.range (hybridCount ...)` and `hybridGap` sits where
+    `cpaAdvantage cs (cpaWrapper ... i) n` sits there, so fact (a)
+    plus monotonicity of `Frac.sum` turns this into the CPA half of
+    the bound. The proof is the triangle inequality over the hybrid
+    sequence, together with the endpoint identifications `H_0 =`
+    the `v0` distribution (by definition, `hybridTraceDist_zero`)
+    and `H_q =` the `v1` distribution (the out-of-range fallback
+    plus marginalisation — not definitional). No validity hypothesis
+    is needed: the hybrid sequence is defined from `A`'s choices
+    whatever they are. -/
+def hybridTelescope {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature) : Prop :=
+  ∀ (A : CTAAdversary (lioModel cs codec)) (P0 : Keystore PubKey PrivKey)
+    (ps : List String) (j n : Nat),
+    ctaAdvantage (lioModel cs codec) P0 A ps j n ≤
+      Frac.sum ((List.range (hybridCount cs codec A P0 ps j n)).map
+        fun i => hybridGap cs codec A P0 ps j n i)
