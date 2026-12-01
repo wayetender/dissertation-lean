@@ -757,10 +757,38 @@ excursions from low-equivalent terms draw from the SAME pool
 need not reset the same compartment: two different low-created
 compartments can share a triple, and high control flow can steer
 the runs into different compartments. That same-entry claim is
-the remaining gap, together with the context agreement (the
-contexts around the reset compartment are low-equivalent — needs
-the stack discipline: evaluation during an excursion stays
-inside the innermost low-created compartment on the redex path).
+now proved (§25, 2026-12-01). The stack discipline
+(`descent_lowPath`, `[propext, Classical.choice, Quot.sound]`)
+says a findRedex-driven step at a path-clean term either preserves
+the low compartment path (and stays path-clean), or was a low
+reset (its triple is the last element of the old low path), or
+leaves a term with no redex — with the second case generalised so
+a *high* reset is covered too (the old redex has no low triples,
+not necessarily no triples). From it, one step at a high current
+label (`stack_oneStep`, `[propext, Classical.choice,
+Quot.sound]`) either preserves the low path, or is a low reset,
+or gets stuck; a step from high to low is necessarily a low reset
+(`frStep_high_to_low_is_reset`, `[propext, Quot.sound]`); so a
+high excursion ends by resetting the compartment whose triple is
+the last element of its (preserved) low path
+(`highFRExcursion_reset`, `[propext, Classical.choice,
+Quot.sound]`), and two excursions from starts with equal low
+paths reset the *same* compartment and restore the same saved
+labels (`sameEntry_highFR`, `[propext, Classical.choice,
+Quot.sound]`). For context agreement, the low-frame form is
+proved (`ctxAgree_lowFrames`, `[propext, Classical.choice,
+Quot.sound]`): the final reset contexts agree on their
+low-filtered compartment frames, via `highFRExcursion_reset_ctx`
+(`[propext, Classical.choice, Quot.sound]`); and same-depth
+prefixes of low-equivalent composed contexts are low-equivalent
+(`ctxLowEquivC_prefix`, `[propext, Quot.sound]`). The full
+`ctxLowEquivC` form of the final reset contexts
+(`ctxAgree_highFR`) is NOT proved — it is stated as a `def`
+(a `Prop`) at the end of §25: it needs the context-tracking form
+of the stack discipline (the context above the innermost low
+compartment is invariant through the excursion), which the
+descent lemma does not track (it tracks the low *path*, not the
+context).
 What the history does discharge is the no-reset condition of
 `lowEquiv_step_bothHigh`: one excursion step from a high config
 in a well-typed term either stays both-high or is a reset
@@ -774,12 +802,16 @@ reset restoring a low saved label (`lioStep_bothHigh`,
 `[propext, Classical.choice, Quot.sound]`). And under the stated
 same-entry hypothesis the post-reset+`label` configs are
 low-equivalent (`resetSaved_agree_of_sameEntry`, no axioms,
-modulo `¬ confLe l2.C ell.C` and the type-tag hypothesis). One
-obligation remains for the `runAlignment` induction to discharge:
-the type-tag hypothesis (`valType v1 = valType v2`, which needs
-a typed judgment with subject reduction — the minimal `WellTyped`
-carries no types), plus the same-entry claim and the context
-agreement above. `realStepFn_store_low`
+modulo `¬ confLe l2.C ell.C` and the type-tag hypothesis) — and
+that hypothesis is now discharged by `sameEntry_highFR` above
+(the two excursions reset the same triple) together with the
+context agreement, of which only the low-frame form is proved
+so far. Two obligations remain for the `runAlignment` induction
+to discharge: the type-tag hypothesis (`valType v1 = valType
+v2`, which needs a typed judgment with subject reduction — the
+minimal `WellTyped` carries no types), and the full
+`ctxLowEquivC` form of the final reset contexts
+(`ctxAgree_highFR`). `realStepFn_store_low`
 (`[propext, Classical.choice, Quot.sound]`) still stands as the
 high-step fact: a real step only appends to the trace when the
 current label is low — the paper's "high steps do not change the

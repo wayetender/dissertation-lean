@@ -14633,3 +14633,4874 @@ theorem resetSaved_agree_of_sameEntry {ell : Label} {l1 l3 l2 : Label}
   · apply termLowEquivC.ret
     apply termLowEquivC.val
     exact valLowEquivC.labeled (fun hLow => absurd hLow h2high) hType
+
+/-! #### §25 — The stack discipline for high excursions
+
+    (2026-12-01. This section addresses the last two gaps §24.4 named
+    for the both-high clause of `runAlignment`: the same-entry claim
+    (the two runs reset the SAME compartment) and the context
+    agreement (the contexts around the reset compartment are
+    low-equivalent). The same-entry claim is proved here
+    (`sameEntry_highFR`, §25.4); for context agreement, the
+    low-frame form is proved (`ctxAgree_lowFrames`, §25.4), while
+    the full `ctxLowEquivC` form (`ctxAgree_highFR`, stated as a
+    `def` at the end of the section) is NOT proved — it needs the
+    context-tracking form of the stack discipline, which is the
+    remaining gap; see the note at `ctxAgree_highFR`.
+    The argument is the stack discipline: during a
+    high excursion, evaluation stays inside the innermost
+    low-created compartment on the redex path, until that
+    compartment itself completes and resets — and the reset that
+    ends the excursion is exactly that compartment, in both runs.
+
+    Why this needs a proof, and why it is true. A high excursion
+    can steer control flow differently in the two runs — an `if_`
+    on a high boolean selects different branches — so the runs can
+    create different compartments during the excursion. But a
+    compartment created during the excursion is created at a HIGH
+    current label, so its saved labels are high, and its reset
+    restores high labels: it cannot end the excursion. Only a
+    compartment created during a LOW phase — present on the redex
+    path already at the excursion's start — can restore low labels.
+    And the redex cannot leave such a compartment except by
+    resetting it: a step replaces only the redex, and the new
+    redex is found by descending from the root through the same
+    outer context; the descent cannot stop at a frame above the
+    innermost low-created compartment, because a plugged subterm
+    containing that compartment is never a redex (a redex's active
+    subterm is a value, a `done` term, a lambda, or a label
+    literal — none of which can contain a compartment as a proper
+    subterm — see the shape lemmas `plug_eq_done` /
+    `plug_eq_lam` / `plug_eq_val` / `plug_eq_labLit` and
+    `isValue_plug`), and it cannot move sideways into a different
+    low-created compartment, because stored subterms of the redex
+    context contain no compartments at all (the compartment-path
+    invariant `PathClean`, §25.2: every live compartment is on the
+    redex path — a compartment is created by `toLabeled` at the
+    redex position, hence on the path, and the path moves only by
+    steps at the redex, which cannot strand a compartment
+    off-path; values never contain compartments, since a value
+    arises only from source syntax or substitution of values).
+
+    The formalisation is over findRedex-driven steps (`FRStep`):
+    the stack discipline is a statement about the redex `findRedex`
+    returns, and an arbitrary `LIOStep` may step at a different
+    context (e.g. a `beta` at the root while a deeper redex exists
+    inside the function body — that step substitutes a value into
+    a lambda body and can create a compartment inside a value,
+    off the redex path, breaking `PathClean`). The actual runs
+    (`realStepFn`, `stepP`) are findRedex-driven, so this is the
+    right setting; the connection from a `HighSteps` excursion to
+    its findRedex-driven form is via `realStepFn` and is part of
+    the `runAlignment` induction, not of this section.
+
+    Structure of the section:
+    - §25.1: compartment frames of a context (`compFrames`),
+      the clean-context predicate (`ECtxClean`), the plug equation
+      for `compTriples`, the shape lemmas, the redex-path
+      invariant `PathClean`, and the low-triples list
+      (`lowPathTriples`) whose preservation is the stack lemma.
+    - §25.2: the one-step stack lemma (`descent_lowPath`): a
+      findRedex-driven step at a path-clean term either preserves
+      the low-triples list (and stays path-clean), or the step was
+      a low reset (its triple is the last element of the old low
+      path), or the new term has no redex. The generalised second
+      case (the old redex has no *low* triples, not necessarily no
+      triples) is what covers a high reset.
+    - §25.3: from `DirectStep` facts to the descent lemma
+      (`stack_oneStep`): a findRedex-driven step at a high current
+      label either preserves the low path (and `PathClean`), or is
+      a low reset (its triple is the last of the old low path, with
+      the reset target config), or leaves a term with no redex.
+    - §25.4: the same-entry claim (`sameEntry_highFR`): two
+      findRedex-driven high excursions from starts with equal low
+      paths and path-clean terms reset the same compartment and
+      restore the same saved labels; and the context agreement in
+      low-frame form (`ctxAgree_lowFrames`): the final reset
+      contexts agree on their low-filtered compartment frames.
+      The full `ctxLowEquivC` form (`ctxAgree_highFR`) is stated
+      as a `def` at the end of the section, NOT proved. -/
+
+/-- The compartment triples of a context's frames, outermost-first
+    (root to hole). Only `compC` frames contribute; every other
+    frame recurses into the hole side, ignoring stored subterms. -/
+def compFrames : ECtx → List (Label × Label × Label)
+  | .hole => []
+  | .appL E _ => compFrames E
+  | .appR _ E => compFrames E
+  | .ifC E _ _ => compFrames E
+  | .bindL E _ => compFrames E
+  | .labelL E _ => compFrames E
+  | .labelR _ E => compFrames E
+  | .labelOfC E => compFrames E
+  | .unlabelC E => compFrames E
+  | .lowerClearanceC E => compFrames E
+  | .toLabeledL E _ => compFrames E
+  | .compC l1 l3 l2 E => (l1, l3, l2) :: compFrames E
+  | .storeL E _ => compFrames E
+  | .storeR _ E => compFrames E
+  | .fetchL E _ => compFrames E
+  | .fetchR _ E => compFrames E
+  | .joinL E _ => compFrames E
+  | .joinR _ E => compFrames E
+  | .meetL E _ => compFrames E
+  | .meetR _ E => compFrames E
+
+/-- Frames of a composed context are the concatenation of the frames. -/
+theorem compFrames_comp (E1 E2 : ECtx) :
+    compFrames (ECtx.comp E1 E2) = compFrames E1 ++ compFrames E2 := by
+  induction E1 with
+  | hole => rfl
+  | appL _ _ ih => exact ih
+  | appR _ _ ih => exact ih
+  | ifC _ _ _ ih => exact ih
+  | bindL _ _ ih => exact ih
+  | labelL _ _ ih => exact ih
+  | labelR _ _ ih => exact ih
+  | labelOfC _ ih => exact ih
+  | unlabelC _ ih => exact ih
+  | lowerClearanceC _ ih => exact ih
+  | toLabeledL _ _ ih => exact ih
+  | compC _ _ _ _ ih => simp [ECtx.comp, compFrames, ih]
+  | storeL _ _ ih => exact ih
+  | storeR _ _ ih => exact ih
+  | fetchL _ _ ih => exact ih
+  | fetchR _ _ ih => exact ih
+  | joinL _ _ ih => exact ih
+  | joinR _ _ ih => exact ih
+  | meetL _ _ ih => exact ih
+  | meetR _ _ ih => exact ih
+
+/-- A context is clean when every stored subterm has no compartment
+    triples: no compartment sits in a position `findRedex` never
+    descends into (an `if_` branch, a `bind`/`toLabeled` second
+    argument, a value stored in a right frame). -/
+def ECtxClean : ECtx → Bool
+  | .hole => true
+  | .appL E t2 => ECtxClean E && (compTriples t2).isEmpty
+  | .appR v E => (compTriples v).isEmpty && ECtxClean E
+  | .ifC E t2 t3 => ECtxClean E && (compTriples t2).isEmpty && (compTriples t3).isEmpty
+  | .bindL E t2 => ECtxClean E && (compTriples t2).isEmpty
+  | .labelL E t2 => ECtxClean E && (compTriples t2).isEmpty
+  | .labelR v E => (compTriples v).isEmpty && ECtxClean E
+  | .labelOfC E => ECtxClean E
+  | .unlabelC E => ECtxClean E
+  | .lowerClearanceC E => ECtxClean E
+  | .toLabeledL E t2 => ECtxClean E && (compTriples t2).isEmpty
+  | .compC _ _ _ E => ECtxClean E
+  | .storeL E t2 => ECtxClean E && (compTriples t2).isEmpty
+  | .storeR v E => (compTriples v).isEmpty && ECtxClean E
+  | .fetchL E t2 => ECtxClean E && (compTriples t2).isEmpty
+  | .fetchR v E => (compTriples v).isEmpty && ECtxClean E
+  | .joinL E t2 => ECtxClean E && (compTriples t2).isEmpty
+  | .joinR v E => (compTriples v).isEmpty && ECtxClean E
+  | .meetL E t2 => ECtxClean E && (compTriples t2).isEmpty
+  | .meetR v E => (compTriples v).isEmpty && ECtxClean E
+
+/-- `List.isEmpty = true` means the list is `[]` (no such lemma in core 4.10). -/
+theorem list_isEmpty_eq_nil {α : Type} {l : List α} (h : l.isEmpty = true) : l = [] := by
+  cases l with
+  | nil => rfl
+  | cons x xs => simp [List.isEmpty] at h
+
+/-- The plug equation for `compTriples`, for clean contexts: the
+    triples of a plugged term are the context's frames followed by
+    the plugged term's triples. (Without cleanliness the equation
+    is false — stored subterms' triples interleave — which is why
+    the membership version `compTriples_plug_mem` is all §24.4
+    could state.) -/
+theorem compTriples_plug_eq (E : ECtx) (t : Term) (h : ECtxClean E = true) :
+    compTriples (plug E t) = compFrames E ++ compTriples t := by
+  induction E with
+  | hole => simp [plug, compFrames]
+  | appL E t2 ih =>
+      have hE : ECtxClean E = true := by
+        have hh := h
+        simp only [ECtxClean, Bool.and_eq_true_iff] at hh
+        exact hh.1
+      have h2 : compTriples t2 = [] := by
+        have hh := h
+        simp only [ECtxClean, Bool.and_eq_true_iff] at hh
+        exact list_isEmpty_eq_nil hh.2
+      simp only [plug, compTriples, compFrames, ih hE, h2, List.append_nil]
+  | appR v E ih =>
+      have hv : compTriples v = [] := by
+        have hh := h
+        simp only [ECtxClean, Bool.and_eq_true_iff] at hh
+        exact list_isEmpty_eq_nil hh.1
+      have hE : ECtxClean E = true := by
+        have hh := h
+        simp only [ECtxClean, Bool.and_eq_true_iff] at hh
+        exact hh.2
+      simp only [plug, compTriples, compFrames, ih hE, hv, List.nil_append]
+  | ifC E t2 t3 ih =>
+      have hE : ECtxClean E = true := by
+        have hh := h
+        simp only [ECtxClean, Bool.and_eq_true_iff] at hh
+        exact hh.1.1
+      have h2 : compTriples t2 = [] := by
+        have hh := h
+        simp only [ECtxClean, Bool.and_eq_true_iff] at hh
+        exact list_isEmpty_eq_nil hh.1.2
+      have h3 : compTriples t3 = [] := by
+        have hh := h
+        simp only [ECtxClean, Bool.and_eq_true_iff] at hh
+        exact list_isEmpty_eq_nil hh.2
+      simp only [plug, compTriples, compFrames, ih hE, h2, h3, List.append_nil]
+  | bindL E t2 ih =>
+      have hE : ECtxClean E = true := by
+        have hh := h
+        simp only [ECtxClean, Bool.and_eq_true_iff] at hh
+        exact hh.1
+      have h2 : compTriples t2 = [] := by
+        have hh := h
+        simp only [ECtxClean, Bool.and_eq_true_iff] at hh
+        exact list_isEmpty_eq_nil hh.2
+      simp only [plug, compTriples, compFrames, ih hE, h2, List.append_nil]
+  | labelL E t2 ih =>
+      have hE : ECtxClean E = true := by
+        have hh := h
+        simp only [ECtxClean, Bool.and_eq_true_iff] at hh
+        exact hh.1
+      have h2 : compTriples t2 = [] := by
+        have hh := h
+        simp only [ECtxClean, Bool.and_eq_true_iff] at hh
+        exact list_isEmpty_eq_nil hh.2
+      simp only [plug, compTriples, compFrames, ih hE, h2, List.append_nil]
+  | labelR v E ih =>
+      have hv : compTriples v = [] := by
+        have hh := h
+        simp only [ECtxClean, Bool.and_eq_true_iff] at hh
+        exact list_isEmpty_eq_nil hh.1
+      have hE : ECtxClean E = true := by
+        have hh := h
+        simp only [ECtxClean, Bool.and_eq_true_iff] at hh
+        exact hh.2
+      simp only [plug, compTriples, compFrames, ih hE, hv, List.nil_append]
+  | labelOfC E ih =>
+      simp only [plug, compTriples, compFrames, ih h]
+  | unlabelC E ih =>
+      simp only [plug, compTriples, compFrames, ih h]
+  | lowerClearanceC E ih =>
+      simp only [plug, compTriples, compFrames, ih h]
+  | toLabeledL E t2 ih =>
+      have hE : ECtxClean E = true := by
+        have hh := h
+        simp only [ECtxClean, Bool.and_eq_true_iff] at hh
+        exact hh.1
+      have h2 : compTriples t2 = [] := by
+        have hh := h
+        simp only [ECtxClean, Bool.and_eq_true_iff] at hh
+        exact list_isEmpty_eq_nil hh.2
+      simp only [plug, compTriples, compFrames, ih hE, h2, List.append_nil]
+  | compC l1 l3 l2 E ih =>
+      simp only [plug, compTriples, compFrames, ih h, List.cons_append]
+  | storeL E t2 ih =>
+      have hE : ECtxClean E = true := by
+        have hh := h
+        simp only [ECtxClean, Bool.and_eq_true_iff] at hh
+        exact hh.1
+      have h2 : compTriples t2 = [] := by
+        have hh := h
+        simp only [ECtxClean, Bool.and_eq_true_iff] at hh
+        exact list_isEmpty_eq_nil hh.2
+      simp only [plug, compTriples, compFrames, ih hE, h2, List.append_nil]
+  | storeR v E ih =>
+      have hv : compTriples v = [] := by
+        have hh := h
+        simp only [ECtxClean, Bool.and_eq_true_iff] at hh
+        exact list_isEmpty_eq_nil hh.1
+      have hE : ECtxClean E = true := by
+        have hh := h
+        simp only [ECtxClean, Bool.and_eq_true_iff] at hh
+        exact hh.2
+      simp only [plug, compTriples, compFrames, ih hE, hv, List.nil_append]
+  | fetchL E t2 ih =>
+      have hE : ECtxClean E = true := by
+        have hh := h
+        simp only [ECtxClean, Bool.and_eq_true_iff] at hh
+        exact hh.1
+      have h2 : compTriples t2 = [] := by
+        have hh := h
+        simp only [ECtxClean, Bool.and_eq_true_iff] at hh
+        exact list_isEmpty_eq_nil hh.2
+      simp only [plug, compTriples, compFrames, ih hE, h2, List.append_nil]
+  | fetchR v E ih =>
+      have hv : compTriples v = [] := by
+        have hh := h
+        simp only [ECtxClean, Bool.and_eq_true_iff] at hh
+        exact list_isEmpty_eq_nil hh.1
+      have hE : ECtxClean E = true := by
+        have hh := h
+        simp only [ECtxClean, Bool.and_eq_true_iff] at hh
+        exact hh.2
+      simp only [plug, compTriples, compFrames, ih hE, hv, List.nil_append]
+  | joinL E t2 ih =>
+      have hE : ECtxClean E = true := by
+        have hh := h
+        simp only [ECtxClean, Bool.and_eq_true_iff] at hh
+        exact hh.1
+      have h2 : compTriples t2 = [] := by
+        have hh := h
+        simp only [ECtxClean, Bool.and_eq_true_iff] at hh
+        exact list_isEmpty_eq_nil hh.2
+      simp only [plug, compTriples, compFrames, ih hE, h2, List.append_nil]
+  | joinR v E ih =>
+      have hv : compTriples v = [] := by
+        have hh := h
+        simp only [ECtxClean, Bool.and_eq_true_iff] at hh
+        exact list_isEmpty_eq_nil hh.1
+      have hE : ECtxClean E = true := by
+        have hh := h
+        simp only [ECtxClean, Bool.and_eq_true_iff] at hh
+        exact hh.2
+      simp only [plug, compTriples, compFrames, ih hE, hv, List.nil_append]
+  | meetL E t2 ih =>
+      have hE : ECtxClean E = true := by
+        have hh := h
+        simp only [ECtxClean, Bool.and_eq_true_iff] at hh
+        exact hh.1
+      have h2 : compTriples t2 = [] := by
+        have hh := h
+        simp only [ECtxClean, Bool.and_eq_true_iff] at hh
+        exact list_isEmpty_eq_nil hh.2
+      simp only [plug, compTriples, compFrames, ih hE, h2, List.append_nil]
+  | meetR v E ih =>
+      have hv : compTriples v = [] := by
+        have hh := h
+        simp only [ECtxClean, Bool.and_eq_true_iff] at hh
+        exact list_isEmpty_eq_nil hh.1
+      have hE : ECtxClean E = true := by
+        have hh := h
+        simp only [ECtxClean, Bool.and_eq_true_iff] at hh
+        exact hh.2
+      simp only [plug, compTriples, compFrames, ih hE, hv, List.nil_append]
+
+/-! #### §25.2 — The one-step stack lemma
+
+    The redex path of a term is the context `findRedex` returns
+    followed by the redex itself. The stack discipline is a
+    statement about this path: during a high excursion the
+    low-created triples on the path are preserved by every step
+    except the excursion-ending reset, which removes exactly the
+    innermost one. The one-step lemma (`stack_oneStep`) is proved
+    by following `findRedex`'s descent through the step's context;
+    the supporting lemma `findRedex_noComp` handles the turns
+    into stored subterms (which are compartment-free). -/
+
+/-- The compartment triples on the redex path of `t`: the context's
+    frames followed by the redex's own triples; `[]` when `t` has
+    no redex (stuck). -/
+def pathTriples (t : Term) : List (Label × Label × Label) :=
+  match findRedex t with
+  | some (E, r) => compFrames E ++ compTriples r
+  | none => []
+
+/-- The low-created triples on the redex path: those whose saved
+    current label `l1` flows to `ell`. A compartment created during
+    the excursion has a high saved label and is filtered out; only
+    compartments created during a low phase survive. -/
+def lowPathTriples (ell : Label) (t : Term) : List (Label × Label × Label) :=
+  (pathTriples t).filter (fun x => labelLeDec x.1 ell)
+
+/-- The compartment-path invariant: the redex context is clean
+    (every stored subterm compartment-free) and the redex itself
+    carries at most one compartment — its own completion, as
+    `.comp l1 l3 l2 (.done v)` with a compartment-free result.
+    (The second disjunct's `compTriples v = []` is what makes the
+    reset case of `stack_oneStep` read off the ending triple.) -/
+def PathClean (t : Term) : Prop :=
+  ∀ E r, findRedex t = some (E, r) →
+    ECtxClean E = true ∧
+      (compTriples r = [] ∨ ∃ l1 l3 l2 v, r = .comp l1 l3 l2 (.done v) ∧ compTriples v = [])
+
+/-- A findRedex-driven step: the step is taken at the redex
+    `findRedex` returns, by a `DirectStep`, and the new term is
+    the old context plugged with the step result. (The actual runs
+    — `realStepFn`, `stepP` — are findRedex-driven; an arbitrary
+    `LIOStep` may step at a different context, which is why the
+    stack discipline is stated here and not over `LIOStep`.) -/
+def FRStep (ell : Label) (c : LIOCfg) (α : Event) (c' : LIOCfg) : Prop :=
+  ∃ E r r', findRedex c.term = some (E, r) ∧
+    DirectStep ell ⟨c.lcur, c.lclr, r⟩ α ⟨c'.lcur, c'.lclr, r'⟩ ∧
+    c'.term = plug E r'
+
+/-- FindRedex-driven reachability (transitive closure of `FRStep`). -/
+inductive FRReach (ell : Label) : LIOCfg → LIOCfg → Prop
+  | refl {c : LIOCfg} : FRReach ell c c
+  | step {c c' c'' : LIOCfg} {α : Event} (h : FRStep ell c α c')
+      (h2 : FRReach ell c' c'') : FRReach ell c c''
+
+/-- A high excursion, findRedex-driven: steps at a high current
+    label until a step restores a low current label. This mirrors
+    `HighSteps` (which is `IdealStep`-based); the bridge from an
+    `IdealStep` excursion to this form — every step of an actual
+    run is at the `findRedex` redex — belongs to the `runAlignment`
+    induction, not to this section. -/
+inductive HighFRExcursion (ell : Label) : LIOCfg → LIOCfg → Prop
+  | last {c c' : LIOCfg} {α : Event}
+      (hhigh : ¬ labelLe c.lcur ell) (hlow : labelLe c'.lcur ell)
+      (h : FRStep ell c α c') : HighFRExcursion ell c c'
+  | cons {c c' c'' : LIOCfg} {α : Event}
+      (hhigh : ¬ labelLe c.lcur ell)
+      (h : FRStep ell c α c')
+      (h2 : HighFRExcursion ell c' c'') : HighFRExcursion ell c c''
+
+/-- Map-unpacking for `findRedexInner` results. -/
+theorem map_some_inv {f : ECtx × Term → ECtx × Term} {o : Option (ECtx × Term)}
+    {y : ECtx × Term} (h : o.map f = some y) : ∃ z, o = some z ∧ f z = y := by
+  cases o with
+  | none => simp at h
+  | some z => exact ⟨z, rfl, by simpa using h⟩
+
+/-- A redex inside a compartment-free term is compartment-free, and
+    its context is clean: stored subterms of the redex context have
+    no compartments. Proof by induction on the term, following
+    `findRedex`'s descent; at each binary frame the stored side's
+    triples vanish by `List.append_eq_nil` from the hypothesis. -/
+theorem findRedex_noComp : ∀ {t : Term}, compTriples t = [] →
+    ∀ {E : ECtx} {r : Term}, findRedex t = some (E, r) →
+      ECtxClean E = true ∧ compTriples r = [] := by
+  intro t
+  induction t with
+  | var n => intro _ E r hf; simp [findRedex, isRedex, findRedexInner] at hf
+  | lam t _ih => intro _ E r hf; simp [findRedex, isRedex, findRedexInner] at hf
+  | app t1 t2 ih1 ih2 =>
+      intro h E r hf
+      have h1 : compTriples t1 = [] := by
+        have h' := h; simp only [compTriples, List.append_eq_nil] at h'; exact h'.1
+      have h2 : compTriples t2 = [] := by
+        have h' := h; simp only [compTriples, List.append_eq_nil] at h'; exact h'.2
+      by_cases hr : isRedex (.app t1 t2) = true
+      · simp only [findRedex, hr, if_true, Option.some.injEq, Prod.mk.injEq] at hf
+        obtain ⟨rfl, rfl⟩ := hf
+        exact ⟨rfl, h⟩
+      · simp only [findRedex, hr, if_false] at hf
+        by_cases hv : isValue t1 = true
+        · have hInner : findRedexInner (.app t1 t2) =
+              (findRedex t2).map fun (E, r) => (.appR t1 E, r) := by
+            simp only [findRedexInner, findRedex, hv, if_true]
+          rw [hInner] at hf
+          obtain ⟨⟨E2, r2⟩, h2eq, hE⟩ := map_some_inv hf
+          simp only [Prod.mk.injEq] at hE
+          obtain ⟨rfl, rfl⟩ := hE
+          have ih := ih2 h2 h2eq
+          exact ⟨by simp [ECtxClean, h1, ih.1], ih.2⟩
+        · have hInner : findRedexInner (.app t1 t2) =
+              (findRedex t1).map fun (E, r) => (.appL E t2, r) := by
+            simp only [findRedexInner, findRedex, hv, if_false]
+          rw [hInner] at hf
+          obtain ⟨⟨E1, r1⟩, h1eq, hE⟩ := map_some_inv hf
+          simp only [Prod.mk.injEq] at hE
+          obtain ⟨rfl, rfl⟩ := hE
+          have ih := ih1 h1 h1eq
+          exact ⟨by simp [ECtxClean, h2, ih.1], ih.2⟩
+  | fix t _ih =>
+      intro h E r hf
+      by_cases hr : isRedex (.fix t) = true
+      · simp only [findRedex, hr, if_true, Option.some.injEq, Prod.mk.injEq] at hf
+        obtain ⟨rfl, rfl⟩ := hf
+        exact ⟨rfl, h⟩
+      · simp only [findRedex, hr, if_false, findRedexInner] at hf
+  | if_ c t2 t3 ih1 _ih2 _ih3 =>
+      intro h E r hf
+      have hc : compTriples c = [] := by
+        have h' := h
+        simp only [compTriples, List.append_eq_nil] at h'
+        exact h'.1.1
+      have h2 : compTriples t2 = [] := by
+        have h' := h
+        simp only [compTriples, List.append_eq_nil] at h'
+        exact h'.1.2
+      have h3 : compTriples t3 = [] := by
+        have h' := h
+        simp only [compTriples, List.append_eq_nil] at h'
+        exact h'.2
+      by_cases hr : isRedex (.if_ c t2 t3) = true
+      · simp only [findRedex, hr, if_true, Option.some.injEq, Prod.mk.injEq] at hf
+        obtain ⟨rfl, rfl⟩ := hf
+        exact ⟨rfl, h⟩
+      · simp only [findRedex, hr, if_false] at hf
+        have hInner : findRedexInner (.if_ c t2 t3) =
+            (findRedex c).map fun (E, r) => (.ifC E t2 t3, r) := by
+          simp only [findRedexInner, findRedex]
+        rw [hInner] at hf
+        obtain ⟨⟨E1, r1⟩, h1eq, hE⟩ := map_some_inv hf
+        simp only [Prod.mk.injEq] at hE
+        obtain ⟨rfl, rfl⟩ := hE
+        have ih := ih1 hc h1eq
+        exact ⟨by simp [ECtxClean, h2, h3, ih.1], ih.2⟩
+  | ret v _ih =>
+      intro h E r hf
+      by_cases hr : isRedex (.ret v) = true
+      · simp only [findRedex, hr, if_true, Option.some.injEq, Prod.mk.injEq] at hf
+        obtain ⟨rfl, rfl⟩ := hf
+        exact ⟨rfl, h⟩
+      · simp only [findRedex, hr, if_false, findRedexInner] at hf
+  | done t _ih => intro _ E r hf; simp [findRedex, isRedex, findRedexInner] at hf
+  | bind t1 t2 ih1 _ih2 =>
+      intro h E r hf
+      have h1 : compTriples t1 = [] := by
+        have h' := h; simp only [compTriples, List.append_eq_nil] at h'; exact h'.1
+      have h2 : compTriples t2 = [] := by
+        have h' := h; simp only [compTriples, List.append_eq_nil] at h'; exact h'.2
+      by_cases hr : isRedex (.bind t1 t2) = true
+      · simp only [findRedex, hr, if_true, Option.some.injEq, Prod.mk.injEq] at hf
+        obtain ⟨rfl, rfl⟩ := hf
+        exact ⟨rfl, h⟩
+      · simp only [findRedex, hr, if_false] at hf
+        have hInner : findRedexInner (.bind t1 t2) =
+            (findRedex t1).map fun (E, r) => (.bindL E t2, r) := by
+          simp only [findRedexInner, findRedex]
+        rw [hInner] at hf
+        obtain ⟨⟨E1, r1⟩, h1eq, hE⟩ := map_some_inv hf
+        simp only [Prod.mk.injEq] at hE
+        obtain ⟨rfl, rfl⟩ := hE
+        have ih := ih1 h1 h1eq
+        exact ⟨by simp [ECtxClean, h2, ih.1], ih.2⟩
+  | label t1 t2 ih1 ih2 =>
+      intro h E r hf
+      have h1 : compTriples t1 = [] := by
+        have h' := h; simp only [compTriples, List.append_eq_nil] at h'; exact h'.1
+      have h2 : compTriples t2 = [] := by
+        have h' := h; simp only [compTriples, List.append_eq_nil] at h'; exact h'.2
+      by_cases hr : isRedex (.label t1 t2) = true
+      · simp only [findRedex, hr, if_true, Option.some.injEq, Prod.mk.injEq] at hf
+        obtain ⟨rfl, rfl⟩ := hf
+        exact ⟨rfl, h⟩
+      · simp only [findRedex, hr, if_false] at hf
+        by_cases hv : isValue t1 = true
+        · have hInner : findRedexInner (.label t1 t2) =
+              (findRedex t2).map fun (E, r) => (.labelR t1 E, r) := by
+            simp only [findRedexInner, findRedex, hv, if_true]
+          rw [hInner] at hf
+          obtain ⟨⟨E2, r2⟩, h2eq, hE⟩ := map_some_inv hf
+          simp only [Prod.mk.injEq] at hE
+          obtain ⟨rfl, rfl⟩ := hE
+          have ih := ih2 h2 h2eq
+          exact ⟨by simp [ECtxClean, h1, ih.1], ih.2⟩
+        · have hInner : findRedexInner (.label t1 t2) =
+              (findRedex t1).map fun (E, r) => (.labelL E t2, r) := by
+            simp only [findRedexInner, findRedex, hv, if_false]
+          rw [hInner] at hf
+          obtain ⟨⟨E1, r1⟩, h1eq, hE⟩ := map_some_inv hf
+          simp only [Prod.mk.injEq] at hE
+          obtain ⟨rfl, rfl⟩ := hE
+          have ih := ih1 h1 h1eq
+          exact ⟨by simp [ECtxClean, h2, ih.1], ih.2⟩
+  | labelOf t ih =>
+      intro h E r hf
+      have h1 : compTriples t = [] := by simpa [compTriples] using h
+      by_cases hr : isRedex (.labelOf t) = true
+      · simp only [findRedex, hr, if_true, Option.some.injEq, Prod.mk.injEq] at hf
+        obtain ⟨rfl, rfl⟩ := hf
+        exact ⟨rfl, h⟩
+      · simp only [findRedex, hr, if_false] at hf
+        have hInner : findRedexInner (.labelOf t) =
+            (findRedex t).map fun (E, r) => (.labelOfC E, r) := by
+          simp only [findRedexInner, findRedex]
+        rw [hInner] at hf
+        obtain ⟨⟨E1, r1⟩, h1eq, hE⟩ := map_some_inv hf
+        simp only [Prod.mk.injEq] at hE
+        obtain ⟨rfl, rfl⟩ := hE
+        have ih' := ih h1 h1eq
+        exact ⟨ih'.1, ih'.2⟩
+  | unlabel t ih =>
+      intro h E r hf
+      have h1 : compTriples t = [] := by simpa [compTriples] using h
+      by_cases hr : isRedex (.unlabel t) = true
+      · simp only [findRedex, hr, if_true, Option.some.injEq, Prod.mk.injEq] at hf
+        obtain ⟨rfl, rfl⟩ := hf
+        exact ⟨rfl, h⟩
+      · simp only [findRedex, hr, if_false] at hf
+        have hInner : findRedexInner (.unlabel t) =
+            (findRedex t).map fun (E, r) => (.unlabelC E, r) := by
+          simp only [findRedexInner, findRedex]
+        rw [hInner] at hf
+        obtain ⟨⟨E1, r1⟩, h1eq, hE⟩ := map_some_inv hf
+        simp only [Prod.mk.injEq] at hE
+        obtain ⟨rfl, rfl⟩ := hE
+        have ih' := ih h1 h1eq
+        exact ⟨ih'.1, ih'.2⟩
+  | getLabel =>
+      intro _ E r hf
+      simp only [findRedex, isRedex, if_true, Option.some.injEq, Prod.mk.injEq] at hf
+      obtain ⟨rfl, rfl⟩ := hf
+      exact ⟨rfl, rfl⟩
+  | getClearance =>
+      intro _ E r hf
+      simp only [findRedex, isRedex, if_true, Option.some.injEq, Prod.mk.injEq] at hf
+      obtain ⟨rfl, rfl⟩ := hf
+      exact ⟨rfl, rfl⟩
+  | lowerClearance t ih =>
+      intro h E r hf
+      have h1 : compTriples t = [] := by simpa [compTriples] using h
+      by_cases hr : isRedex (.lowerClearance t) = true
+      · simp only [findRedex, hr, if_true, Option.some.injEq, Prod.mk.injEq] at hf
+        obtain ⟨rfl, rfl⟩ := hf
+        exact ⟨rfl, h⟩
+      · simp only [findRedex, hr, if_false] at hf
+        have hInner : findRedexInner (.lowerClearance t) =
+            (findRedex t).map fun (E, r) => (.lowerClearanceC E, r) := by
+          simp only [findRedexInner, findRedex]
+        rw [hInner] at hf
+        obtain ⟨⟨E1, r1⟩, h1eq, hE⟩ := map_some_inv hf
+        simp only [Prod.mk.injEq] at hE
+        obtain ⟨rfl, rfl⟩ := hE
+        have ih' := ih h1 h1eq
+        exact ⟨ih'.1, ih'.2⟩
+  | toLabeled t1 t2 ih1 _ih2 =>
+      intro h E r hf
+      have h1 : compTriples t1 = [] := by
+        have h' := h; simp only [compTriples, List.append_eq_nil] at h'; exact h'.1
+      have h2 : compTriples t2 = [] := by
+        have h' := h; simp only [compTriples, List.append_eq_nil] at h'; exact h'.2
+      by_cases hr : isRedex (.toLabeled t1 t2) = true
+      · simp only [findRedex, hr, if_true, Option.some.injEq, Prod.mk.injEq] at hf
+        obtain ⟨rfl, rfl⟩ := hf
+        exact ⟨rfl, h⟩
+      · simp only [findRedex, hr, if_false] at hf
+        have hInner : findRedexInner (.toLabeled t1 t2) =
+            (findRedex t1).map fun (E, r) => (.toLabeledL E t2, r) := by
+          simp only [findRedexInner, findRedex]
+        rw [hInner] at hf
+        obtain ⟨⟨E1, r1⟩, h1eq, hE⟩ := map_some_inv hf
+        simp only [Prod.mk.injEq] at hE
+        obtain ⟨rfl, rfl⟩ := hE
+        have ih := ih1 h1 h1eq
+        exact ⟨by simp [ECtxClean, h2, ih.1], ih.2⟩
+  | comp l1 l3 l2 t _ih => intro h _ _ _; simp [compTriples] at h
+  | store t1 t2 ih1 ih2 =>
+      intro h E r hf
+      have h1 : compTriples t1 = [] := by
+        have h' := h; simp only [compTriples, List.append_eq_nil] at h'; exact h'.1
+      have h2 : compTriples t2 = [] := by
+        have h' := h; simp only [compTriples, List.append_eq_nil] at h'; exact h'.2
+      by_cases hr : isRedex (.store t1 t2) = true
+      · simp only [findRedex, hr, if_true, Option.some.injEq, Prod.mk.injEq] at hf
+        obtain ⟨rfl, rfl⟩ := hf
+        exact ⟨rfl, h⟩
+      · simp only [findRedex, hr, if_false] at hf
+        by_cases hv : isValue t1 = true
+        · have hInner : findRedexInner (.store t1 t2) =
+              (findRedex t2).map fun (E, r) => (.storeR t1 E, r) := by
+            simp only [findRedexInner, findRedex, hv, if_true]
+          rw [hInner] at hf
+          obtain ⟨⟨E2, r2⟩, h2eq, hE⟩ := map_some_inv hf
+          simp only [Prod.mk.injEq] at hE
+          obtain ⟨rfl, rfl⟩ := hE
+          have ih := ih2 h2 h2eq
+          exact ⟨by simp [ECtxClean, h1, ih.1], ih.2⟩
+        · have hInner : findRedexInner (.store t1 t2) =
+              (findRedex t1).map fun (E, r) => (.storeL E t2, r) := by
+            simp only [findRedexInner, findRedex, hv, if_false]
+          rw [hInner] at hf
+          obtain ⟨⟨E1, r1⟩, h1eq, hE⟩ := map_some_inv hf
+          simp only [Prod.mk.injEq] at hE
+          obtain ⟨rfl, rfl⟩ := hE
+          have ih := ih1 h1 h1eq
+          exact ⟨by simp [ECtxClean, h2, ih.1], ih.2⟩
+  | fetch t1 t2 ih1 ih2 =>
+      intro h E r hf
+      have h1 : compTriples t1 = [] := by
+        have h' := h; simp only [compTriples, List.append_eq_nil] at h'; exact h'.1
+      have h2 : compTriples t2 = [] := by
+        have h' := h; simp only [compTriples, List.append_eq_nil] at h'; exact h'.2
+      by_cases hr : isRedex (.fetch t1 t2) = true
+      · simp only [findRedex, hr, if_true, Option.some.injEq, Prod.mk.injEq] at hf
+        obtain ⟨rfl, rfl⟩ := hf
+        exact ⟨rfl, h⟩
+      · simp only [findRedex, hr, if_false] at hf
+        by_cases hv : isValue t1 = true
+        · have hInner : findRedexInner (.fetch t1 t2) =
+              (findRedex t2).map fun (E, r) => (.fetchR t1 E, r) := by
+            simp only [findRedexInner, findRedex, hv, if_true]
+          rw [hInner] at hf
+          obtain ⟨⟨E2, r2⟩, h2eq, hE⟩ := map_some_inv hf
+          simp only [Prod.mk.injEq] at hE
+          obtain ⟨rfl, rfl⟩ := hE
+          have ih := ih2 h2 h2eq
+          exact ⟨by simp [ECtxClean, h1, ih.1], ih.2⟩
+        · have hInner : findRedexInner (.fetch t1 t2) =
+              (findRedex t1).map fun (E, r) => (.fetchL E t2, r) := by
+            simp only [findRedexInner, findRedex, hv, if_false]
+          rw [hInner] at hf
+          obtain ⟨⟨E1, r1⟩, h1eq, hE⟩ := map_some_inv hf
+          simp only [Prod.mk.injEq] at hE
+          obtain ⟨rfl, rfl⟩ := hE
+          have ih := ih1 h1 h1eq
+          exact ⟨by simp [ECtxClean, h2, ih.1], ih.2⟩
+  | labLit l => intro _ E r hf; simp [findRedex, isRedex, findRedexInner] at hf
+  | joinOp t1 t2 ih1 ih2 =>
+      intro h E r hf
+      have h1 : compTriples t1 = [] := by
+        have h' := h; simp only [compTriples, List.append_eq_nil] at h'; exact h'.1
+      have h2 : compTriples t2 = [] := by
+        have h' := h; simp only [compTriples, List.append_eq_nil] at h'; exact h'.2
+      by_cases hr : isRedex (.joinOp t1 t2) = true
+      · simp only [findRedex, hr, if_true, Option.some.injEq, Prod.mk.injEq] at hf
+        obtain ⟨rfl, rfl⟩ := hf
+        exact ⟨rfl, h⟩
+      · simp only [findRedex, hr, if_false] at hf
+        by_cases hv : isValue t1 = true
+        · have hInner : findRedexInner (.joinOp t1 t2) =
+              (findRedex t2).map fun (E, r) => (.joinR t1 E, r) := by
+            simp only [findRedexInner, findRedex, hv, if_true]
+          rw [hInner] at hf
+          obtain ⟨⟨E2, r2⟩, h2eq, hE⟩ := map_some_inv hf
+          simp only [Prod.mk.injEq] at hE
+          obtain ⟨rfl, rfl⟩ := hE
+          have ih := ih2 h2 h2eq
+          exact ⟨by simp [ECtxClean, h1, ih.1], ih.2⟩
+        · have hInner : findRedexInner (.joinOp t1 t2) =
+              (findRedex t1).map fun (E, r) => (.joinL E t2, r) := by
+            simp only [findRedexInner, findRedex, hv, if_false]
+          rw [hInner] at hf
+          obtain ⟨⟨E1, r1⟩, h1eq, hE⟩ := map_some_inv hf
+          simp only [Prod.mk.injEq] at hE
+          obtain ⟨rfl, rfl⟩ := hE
+          have ih := ih1 h1 h1eq
+          exact ⟨by simp [ECtxClean, h2, ih.1], ih.2⟩
+  | meetOp t1 t2 ih1 ih2 =>
+      intro h E r hf
+      have h1 : compTriples t1 = [] := by
+        have h' := h; simp only [compTriples, List.append_eq_nil] at h'; exact h'.1
+      have h2 : compTriples t2 = [] := by
+        have h' := h; simp only [compTriples, List.append_eq_nil] at h'; exact h'.2
+      by_cases hr : isRedex (.meetOp t1 t2) = true
+      · simp only [findRedex, hr, if_true, Option.some.injEq, Prod.mk.injEq] at hf
+        obtain ⟨rfl, rfl⟩ := hf
+        exact ⟨rfl, h⟩
+      · simp only [findRedex, hr, if_false] at hf
+        by_cases hv : isValue t1 = true
+        · have hInner : findRedexInner (.meetOp t1 t2) =
+              (findRedex t2).map fun (E, r) => (.meetR t1 E, r) := by
+            simp only [findRedexInner, findRedex, hv, if_true]
+          rw [hInner] at hf
+          obtain ⟨⟨E2, r2⟩, h1eq, hE⟩ := map_some_inv hf
+          simp only [Prod.mk.injEq] at hE
+          obtain ⟨rfl, rfl⟩ := hE
+          have ih := ih2 h2 h1eq
+          exact ⟨by simp [ECtxClean, h1, ih.1], ih.2⟩
+        · have hInner : findRedexInner (.meetOp t1 t2) =
+              (findRedex t1).map fun (E, r) => (.meetL E t2, r) := by
+            simp only [findRedexInner, findRedex, hv, if_false]
+          rw [hInner] at hf
+          obtain ⟨⟨E1, r1⟩, h1eq, hE⟩ := map_some_inv hf
+          simp only [Prod.mk.injEq] at hE
+          obtain ⟨rfl, rfl⟩ := hE
+          have ih := ih1 h1 h1eq
+          exact ⟨by simp [ECtxClean, h2, ih.1], ih.2⟩
+  | val v => intro _ E r hf; simp [findRedex, isRedex, findRedexInner] at hf
+
+/-- Cleanliness of a composed context implies cleanliness of its
+    outer part. -/
+theorem ECtxClean_comp_outer {E1 E2 : ECtx} (h : ECtxClean (ECtx.comp E1 E2) = true) :
+    ECtxClean E1 = true := by
+  induction E1 with
+  | hole => rfl
+  | appL E t2 ih =>
+      have h' := h
+      simp only [ECtx.comp, ECtxClean, Bool.and_eq_true_iff] at h'
+      exact (Bool.and_eq_true_iff _ _).mpr ⟨ih h'.1, h'.2⟩
+  | appR v E ih =>
+      have h' := h
+      simp only [ECtx.comp, ECtxClean, Bool.and_eq_true_iff] at h'
+      exact (Bool.and_eq_true_iff _ _).mpr ⟨h'.1, ih h'.2⟩
+  | ifC E t2 t3 ih =>
+      have h' := h
+      simp only [ECtx.comp, ECtxClean, Bool.and_eq_true_iff] at h'
+      simp only [ECtxClean, Bool.and_eq_true_iff]
+      exact ⟨⟨ih h'.1.1, h'.1.2⟩, h'.2⟩
+  | bindL E t2 ih =>
+      have h' := h
+      simp only [ECtx.comp, ECtxClean, Bool.and_eq_true_iff] at h'
+      exact (Bool.and_eq_true_iff _ _).mpr ⟨ih h'.1, h'.2⟩
+  | labelL E t2 ih =>
+      have h' := h
+      simp only [ECtx.comp, ECtxClean, Bool.and_eq_true_iff] at h'
+      exact (Bool.and_eq_true_iff _ _).mpr ⟨ih h'.1, h'.2⟩
+  | labelR v E ih =>
+      have h' := h
+      simp only [ECtx.comp, ECtxClean, Bool.and_eq_true_iff] at h'
+      exact (Bool.and_eq_true_iff _ _).mpr ⟨h'.1, ih h'.2⟩
+  | labelOfC E ih =>
+      have h' := h
+      simp only [ECtx.comp, ECtxClean] at h'
+      exact ih h'
+  | unlabelC E ih =>
+      have h' := h
+      simp only [ECtx.comp, ECtxClean] at h'
+      exact ih h'
+  | lowerClearanceC E ih =>
+      have h' := h
+      simp only [ECtx.comp, ECtxClean] at h'
+      exact ih h'
+  | toLabeledL E t2 ih =>
+      have h' := h
+      simp only [ECtx.comp, ECtxClean, Bool.and_eq_true_iff] at h'
+      exact (Bool.and_eq_true_iff _ _).mpr ⟨ih h'.1, h'.2⟩
+  | compC l1 l3 l2 E ih =>
+      have h' := h
+      simp only [ECtx.comp, ECtxClean] at h'
+      exact ih h'
+  | storeL E t2 ih =>
+      have h' := h
+      simp only [ECtx.comp, ECtxClean, Bool.and_eq_true_iff] at h'
+      exact (Bool.and_eq_true_iff _ _).mpr ⟨ih h'.1, h'.2⟩
+  | storeR v E ih =>
+      have h' := h
+      simp only [ECtx.comp, ECtxClean, Bool.and_eq_true_iff] at h'
+      exact (Bool.and_eq_true_iff _ _).mpr ⟨h'.1, ih h'.2⟩
+  | fetchL E t2 ih =>
+      have h' := h
+      simp only [ECtx.comp, ECtxClean, Bool.and_eq_true_iff] at h'
+      exact (Bool.and_eq_true_iff _ _).mpr ⟨ih h'.1, h'.2⟩
+  | fetchR v E ih =>
+      have h' := h
+      simp only [ECtx.comp, ECtxClean, Bool.and_eq_true_iff] at h'
+      exact (Bool.and_eq_true_iff _ _).mpr ⟨h'.1, ih h'.2⟩
+  | joinL E t2 ih =>
+      have h' := h
+      simp only [ECtx.comp, ECtxClean, Bool.and_eq_true_iff] at h'
+      exact (Bool.and_eq_true_iff _ _).mpr ⟨ih h'.1, h'.2⟩
+  | joinR v E ih =>
+      have h' := h
+      simp only [ECtx.comp, ECtxClean, Bool.and_eq_true_iff] at h'
+      exact (Bool.and_eq_true_iff _ _).mpr ⟨h'.1, ih h'.2⟩
+  | meetL E t2 ih =>
+      have h' := h
+      simp only [ECtx.comp, ECtxClean, Bool.and_eq_true_iff] at h'
+      exact (Bool.and_eq_true_iff _ _).mpr ⟨ih h'.1, h'.2⟩
+  | meetR v E ih =>
+      have h' := h
+      simp only [ECtx.comp, ECtxClean, Bool.and_eq_true_iff] at h'
+      exact (Bool.and_eq_true_iff _ _).mpr ⟨h'.1, ih h'.2⟩
+
+/-- Cleanliness of a composed context implies cleanliness of its
+    inner part. -/
+theorem ECtxClean_comp_inner {E1 E2 : ECtx} (h : ECtxClean (ECtx.comp E1 E2) = true) :
+    ECtxClean E2 = true := by
+  induction E1 with
+  | hole => exact h
+  | appL E t2 ih =>
+      have h' := h
+      simp only [ECtx.comp, ECtxClean, Bool.and_eq_true_iff] at h'
+      exact ih h'.1
+  | appR v E ih =>
+      have h' := h
+      simp only [ECtx.comp, ECtxClean, Bool.and_eq_true_iff] at h'
+      exact ih h'.2
+  | ifC E t2 t3 ih =>
+      have h' := h
+      simp only [ECtx.comp, ECtxClean, Bool.and_eq_true_iff] at h'
+      exact ih h'.1.1
+  | bindL E t2 ih =>
+      have h' := h
+      simp only [ECtx.comp, ECtxClean, Bool.and_eq_true_iff] at h'
+      exact ih h'.1
+  | labelL E t2 ih =>
+      have h' := h
+      simp only [ECtx.comp, ECtxClean, Bool.and_eq_true_iff] at h'
+      exact ih h'.1
+  | labelR v E ih =>
+      have h' := h
+      simp only [ECtx.comp, ECtxClean, Bool.and_eq_true_iff] at h'
+      exact ih h'.2
+  | labelOfC E ih =>
+      have h' := h
+      simp only [ECtx.comp, ECtxClean] at h'
+      exact ih h'
+  | unlabelC E ih =>
+      have h' := h
+      simp only [ECtx.comp, ECtxClean] at h'
+      exact ih h'
+  | lowerClearanceC E ih =>
+      have h' := h
+      simp only [ECtx.comp, ECtxClean] at h'
+      exact ih h'
+  | toLabeledL E t2 ih =>
+      have h' := h
+      simp only [ECtx.comp, ECtxClean, Bool.and_eq_true_iff] at h'
+      exact ih h'.1
+  | compC l1 l3 l2 E ih =>
+      have h' := h
+      simp only [ECtx.comp, ECtxClean] at h'
+      exact ih h'
+  | storeL E t2 ih =>
+      have h' := h
+      simp only [ECtx.comp, ECtxClean, Bool.and_eq_true_iff] at h'
+      exact ih h'.1
+  | storeR v E ih =>
+      have h' := h
+      simp only [ECtx.comp, ECtxClean, Bool.and_eq_true_iff] at h'
+      exact ih h'.2
+  | fetchL E t2 ih =>
+      have h' := h
+      simp only [ECtx.comp, ECtxClean, Bool.and_eq_true_iff] at h'
+      exact ih h'.1
+  | fetchR v E ih =>
+      have h' := h
+      simp only [ECtx.comp, ECtxClean, Bool.and_eq_true_iff] at h'
+      exact ih h'.2
+  | joinL E t2 ih =>
+      have h' := h
+      simp only [ECtx.comp, ECtxClean, Bool.and_eq_true_iff] at h'
+      exact ih h'.1
+  | joinR v E ih =>
+      have h' := h
+      simp only [ECtx.comp, ECtxClean, Bool.and_eq_true_iff] at h'
+      exact ih h'.2
+  | meetL E t2 ih =>
+      have h' := h
+      simp only [ECtx.comp, ECtxClean, Bool.and_eq_true_iff] at h'
+      exact ih h'.1
+  | meetR v E ih =>
+      have h' := h
+      simp only [ECtx.comp, ECtxClean, Bool.and_eq_true_iff] at h'
+      exact ih h'.2
+
+/-- Low-equivalent contexts have the same low-filtered frames: the
+    `compC` case of `ctxLowEquivC` requires identical triples, and
+    every other frame contributes nothing to `compFrames`. -/
+theorem compFrames_filter_low_ctxLowEquivC {ell : Label} {E E' : ECtx}
+    (h : ctxLowEquivC ell E E') :
+    (compFrames E).filter (fun x => labelLeDec x.1 ell) =
+      (compFrames E').filter (fun x => labelLeDec x.1 ell) := by
+  induction h with
+  | hole => rfl
+  | appL _ _ ih => exact ih
+  | appR _ _ ih => exact ih
+  | ifC _ _ _ ih => exact ih
+  | bindL _ _ ih => exact ih
+  | labelL _ _ ih => exact ih
+  | labelR _ _ ih => exact ih
+  | labelOfC _ ih => exact ih
+  | unlabelC _ ih => exact ih
+  | lowerClearanceC _ ih => exact ih
+  | toLabeledL _ _ ih => exact ih
+  | compC _ ih => simp only [compFrames, List.filter_cons, ih]
+  | storeL _ _ ih => exact ih
+  | storeR _ _ ih => exact ih
+  | fetchL _ _ ih => exact ih
+  | fetchR _ _ ih => exact ih
+  | joinL _ _ ih => exact ih
+  | joinR _ _ ih => exact ih
+  | meetL _ _ ih => exact ih
+  | meetR _ _ ih => exact ih
+
+/-- Low-equivalent terms have the same low-filtered compartment
+    triples: every constructor is componentwise and the `comp`
+    case requires identical labels. -/
+theorem compTriples_filter_low_termLowEquivC {ell : Label} {t t' : Term}
+    (h : termLowEquivC ell t t') :
+    (compTriples t).filter (fun x => labelLeDec x.1 ell) =
+      (compTriples t').filter (fun x => labelLeDec x.1 ell) := by
+  induction h with
+  | var => rfl
+  | lam _ ih => exact ih
+  | app _ _ ih1 ih2 => simp [compTriples, List.filter_append, ih1, ih2]
+  | fix _ ih => exact ih
+  | if_ _ _ _ ih1 ih2 ih3 => simp [compTriples, List.filter_append, ih1, ih2, ih3]
+  | ret _ ih => exact ih
+  | done _ ih => exact ih
+  | bind _ _ ih1 ih2 => simp [compTriples, List.filter_append, ih1, ih2]
+  | label _ _ ih1 ih2 => simp [compTriples, List.filter_append, ih1, ih2]
+  | labelOf _ ih => exact ih
+  | unlabel _ ih => exact ih
+  | getLabel => rfl
+  | getClearance => rfl
+  | lowerClearance _ ih => exact ih
+  | toLabeled _ _ ih1 ih2 => simp [compTriples, List.filter_append, ih1, ih2]
+  | comp _ ih => simp only [compTriples, List.filter_cons, ih]
+  | store _ _ ih1 ih2 => simp [compTriples, List.filter_append, ih1, ih2]
+  | fetch _ _ ih1 ih2 => simp [compTriples, List.filter_append, ih1, ih2]
+  | labLit => rfl
+  | joinOp _ _ ih1 ih2 => simp [compTriples, List.filter_append, ih1, ih2]
+  | meetOp _ _ ih1 ih2 => simp [compTriples, List.filter_append, ih1, ih2]
+  | val _ => rfl
+
+/-- Low-equivalent terms have the same low triples on their redex
+    paths (via `findRedex_agree` and the two filter lemmas). This
+    is what the `runAlignment` induction supplies at excursion
+    start; the same-entry claim (§25.3) takes it as a hypothesis. -/
+theorem lowPathTriples_agree {ell : Label} {t t' : Term}
+    (h : termLowEquivC ell t t') :
+    lowPathTriples ell t = lowPathTriples ell t' := by
+  have hRA := findRedex_agree h
+  cases h1 : findRedex t with
+  | none =>
+      cases h2 : findRedex t' with
+      | none => simp [lowPathTriples, pathTriples, h1, h2]
+      | some ER' => rw [h1, h2] at hRA; cases hRA
+  | some ER =>
+      obtain ⟨E, r⟩ := ER
+      cases h2 : findRedex t' with
+      | none => rw [h1, h2] at hRA; cases hRA
+      | some ER' =>
+          obtain ⟨E', r'⟩ := ER'
+          rw [h1] at hRA
+          rw [h2] at hRA
+          cases hRA with
+          | some hE hr =>
+              simp only [lowPathTriples, pathTriples, h1, h2, List.filter_append,
+                compFrames_filter_low_ctxLowEquivC hE,
+                compTriples_filter_low_termLowEquivC hr]
+
+/-! ## §25.2 (continued): the one-step stack lemma
+
+`descent_lowPath` is the core stack lemma: stepping the redex of a
+path-clean term either preserves the low compartment path (and stays
+path-clean), or the step was a low reset (its triple is the last element
+of the old low path), or the new term has no redex at all. The helpers
+below (`findRedex_suffix`, `PathClean_plug_suffix`, `compFrames_of_noComp`,
+the `isRedex_*` shape lemmas, the `findRedex_*R_value` lemmas) support it.
+Proved in the scratch mini file first, then ported verbatim. -/
+
+theorem plug_eq_lam {E : ECtx} {t : Term} {u : Term} (h : plug E t = .lam u) :
+    E = .hole ∧ t = .lam u := by
+  cases E with
+  | hole => exact ⟨rfl, h⟩
+  | appL E t2 => simp [plug] at h
+  | appR v E => simp [plug] at h
+  | ifC E t2 t3 => simp [plug] at h
+  | bindL E t2 => simp [plug] at h
+  | labelL E t2 => simp [plug] at h
+  | labelR v E => simp [plug] at h
+  | labelOfC E => simp [plug] at h
+  | unlabelC E => simp [plug] at h
+  | lowerClearanceC E => simp [plug] at h
+  | toLabeledL E t2 => simp [plug] at h
+  | compC l1 l3 l2 E => simp [plug] at h
+  | storeL E t2 => simp [plug] at h
+  | storeR v E => simp [plug] at h
+  | fetchL E t2 => simp [plug] at h
+  | fetchR v E => simp [plug] at h
+  | joinL E t2 => simp [plug] at h
+  | joinR v E => simp [plug] at h
+  | meetL E t2 => simp [plug] at h
+  | meetR v E => simp [plug] at h
+
+theorem plug_eq_done {E : ECtx} {t : Term} {u : Term} (h : plug E t = .done u) :
+    E = .hole ∧ t = .done u := by
+  cases E with
+  | hole => exact ⟨rfl, h⟩
+  | appL E t2 => simp [plug] at h
+  | appR v E => simp [plug] at h
+  | ifC E t2 t3 => simp [plug] at h
+  | bindL E t2 => simp [plug] at h
+  | labelL E t2 => simp [plug] at h
+  | labelR v E => simp [plug] at h
+  | labelOfC E => simp [plug] at h
+  | unlabelC E => simp [plug] at h
+  | lowerClearanceC E => simp [plug] at h
+  | toLabeledL E t2 => simp [plug] at h
+  | compC l1 l3 l2 E => simp [plug] at h
+  | storeL E t2 => simp [plug] at h
+  | storeR v E => simp [plug] at h
+  | fetchL E t2 => simp [plug] at h
+  | fetchR v E => simp [plug] at h
+  | joinL E t2 => simp [plug] at h
+  | joinR v E => simp [plug] at h
+  | meetL E t2 => simp [plug] at h
+  | meetR v E => simp [plug] at h
+
+theorem plug_eq_labLit {E : ECtx} {t : Term} {l : Label} (h : plug E t = .labLit l) :
+    E = .hole ∧ t = .labLit l := by
+  cases E with
+  | hole => exact ⟨rfl, h⟩
+  | appL E t2 => simp [plug] at h
+  | appR v E => simp [plug] at h
+  | ifC E t2 t3 => simp [plug] at h
+  | bindL E t2 => simp [plug] at h
+  | labelL E t2 => simp [plug] at h
+  | labelR v E => simp [plug] at h
+  | labelOfC E => simp [plug] at h
+  | unlabelC E => simp [plug] at h
+  | lowerClearanceC E => simp [plug] at h
+  | toLabeledL E t2 => simp [plug] at h
+  | compC l1 l3 l2 E => simp [plug] at h
+  | storeL E t2 => simp [plug] at h
+  | storeR v E => simp [plug] at h
+  | fetchL E t2 => simp [plug] at h
+  | fetchR v E => simp [plug] at h
+  | joinL E t2 => simp [plug] at h
+  | joinR v E => simp [plug] at h
+  | meetL E t2 => simp [plug] at h
+  | meetR v E => simp [plug] at h
+
+/-- A redex is never a value. -/
+theorem isRedex_not_value {t : Term} (h : isRedex t = true) : isValue t = false := by
+  cases t <;> simp_all [isRedex, isValue]
+
+/-- First-argument redex helpers: if the application of the redex
+    rule fires, the active subterm is a value. -/
+
+theorem isRedex_appL {t1 t2 : Term} (h : isRedex (.app t1 t2) = true) :
+    isValue t1 = true := by
+  cases t1 <;> simp_all [isRedex, isValue]
+
+theorem isRedex_appR {t1 t2 : Term} (h : isRedex (.app t1 t2) = true) :
+    isValue t2 = true := by
+  cases t1 <;> simp_all [isRedex, isValue]
+
+theorem isRedex_bind {t1 t2 : Term} (h : isRedex (.bind t1 t2) = true) :
+    isValue t1 = true := by
+  cases t1 <;> simp_all [isRedex, isValue]
+
+theorem isRedex_labelL {t1 t2 : Term} (h : isRedex (.label t1 t2) = true) :
+    isValue t1 = true := by
+  cases t1 <;> simp_all [isRedex, isValue]
+
+theorem isRedex_labelR {t1 t2 : Term} (h : isRedex (.label t1 t2) = true) :
+    isValue t2 = true := by
+  cases t2 <;> simp_all [isRedex, isValue]
+
+theorem isRedex_if {c t2 t3 : Term} (h : isRedex (.if_ c t2 t3) = true) :
+    isValue c = true := by
+  cases c <;> simp_all [isRedex, isValue]
+
+theorem isRedex_labelOf {t : Term} (h : isRedex (.labelOf t) = true) :
+    isValue t = true := by
+  cases t <;> simp_all [isRedex, isValue]
+
+theorem isRedex_unlabel {t : Term} (h : isRedex (.unlabel t) = true) :
+    isValue t = true := by
+  cases t <;> simp_all [isRedex, isValue]
+
+theorem isRedex_lowerClearance {t : Term} (h : isRedex (.lowerClearance t) = true) :
+    isValue t = true := by
+  cases t <;> simp_all [isRedex, isValue]
+
+theorem isRedex_toLabeled {t1 t2 : Term} (h : isRedex (.toLabeled t1 t2) = true) :
+    isValue t1 = true := by
+  cases t1 <;> simp_all [isRedex, isValue]
+
+theorem isRedex_comp {l1 l3 l2 : Label} {t : Term} (h : isRedex (.comp l1 l3 l2 t) = true) :
+    isValue t = true := by
+  cases t <;> simp_all [isRedex, isValue]
+
+theorem isRedex_storeL {t1 t2 : Term} (h : isRedex (.store t1 t2) = true) :
+    isValue t1 = true := by
+  cases t1 <;> simp_all [isRedex, isValue]
+
+theorem isRedex_storeR {t1 t2 : Term} (h : isRedex (.store t1 t2) = true) :
+    isValue t2 = true := by
+  cases t2 <;> simp_all [isRedex, isValue]
+
+theorem isRedex_fetchL {t1 t2 : Term} (h : isRedex (.fetch t1 t2) = true) :
+    isValue t1 = true := by
+  cases t1 <;> simp_all [isRedex, isValue]
+
+theorem isRedex_fetchR {t1 t2 : Term} (h : isRedex (.fetch t1 t2) = true) :
+    isValue t2 = true := by
+  cases t2 <;> simp_all [isRedex, isValue]
+
+theorem isRedex_joinL {t1 t2 : Term} (h : isRedex (.joinOp t1 t2) = true) :
+    isValue t1 = true := by
+  cases t1 <;> simp_all [isRedex, isValue]
+
+theorem isRedex_joinR {t1 t2 : Term} (h : isRedex (.joinOp t1 t2) = true) :
+    isValue t2 = true := by
+  cases t2 <;> simp_all [isRedex, isValue]
+
+theorem isRedex_meetL {t1 t2 : Term} (h : isRedex (.meetOp t1 t2) = true) :
+    isValue t1 = true := by
+  cases t1 <;> simp_all [isRedex, isValue]
+
+theorem isRedex_meetR {t1 t2 : Term} (h : isRedex (.meetOp t1 t2) = true) :
+    isValue t2 = true := by
+  cases t2 <;> simp_all [isRedex, isValue]
+
+
+/-- Suffix lemma: if `findRedex` locates the redex at the very end of
+    a composite context, the descent passes through the outer part and
+    the same redex is found in the suffix alone. -/
+
+theorem findRedex_suffix {E2 : ECtx} {r : Term} :
+    ∀ (E1 : ECtx) {E : ECtx},
+    findRedex (plug E r) = some (E, r) → E = ECtx.comp E1 E2 →
+    findRedex (plug E2 r) = some (E2, r) := by
+  intro E1
+  induction E1 with
+  | hole =>
+      intro E hFind hEq
+      have hE : E = E2 := by rw [hEq]; rfl
+      subst hE
+      exact hFind
+  | appL E t2 ih =>
+      intro E hFind hEq
+      subst hEq
+      simp only [ECtx.comp, plug] at hFind
+      by_cases hr : isRedex (.app (plug (ECtx.comp E E2) r) t2) = true
+      · simp only [findRedex, hr, if_true, Option.some.injEq, Prod.mk.injEq] at hFind
+        obtain ⟨hBad, -⟩ := hFind
+        exact absurd hBad (by simp)
+      · simp only [findRedex, hr, if_false] at hFind
+        by_cases hv : isValue (plug (ECtx.comp E E2) r) = true
+        · have hInner : findRedexInner (.app (plug (ECtx.comp E E2) r) t2) =
+              (findRedex t2).map fun (E', r') => (.appR (plug (ECtx.comp E E2) r) E', r') := by
+            simp only [findRedexInner, findRedex, hv, if_true]
+          rw [hInner] at hFind
+          obtain ⟨⟨E2', r2⟩, -, hE2⟩ := map_some_inv hFind
+          simp only [Prod.mk.injEq] at hE2
+          obtain ⟨hBad, -⟩ := hE2
+          exact absurd hBad (by simp)
+        · have hInner : findRedexInner (.app (plug (ECtx.comp E E2) r) t2) =
+              (findRedex (plug (ECtx.comp E E2) r)).map fun (E', r') => (.appL E' t2, r') := by
+            simp only [findRedexInner, findRedex, hv, if_false]
+          rw [hInner] at hFind
+          obtain ⟨⟨E1', r1⟩, h1eq, hE1⟩ := map_some_inv hFind
+          simp only [Prod.mk.injEq] at hE1
+          obtain ⟨hE1', hR⟩ := hE1
+          injection hE1' with hE1'' _
+          subst hE1''
+          subst hR
+          exact ih h1eq rfl
+  | labelL E t2 ih =>
+      intro E hFind hEq
+      subst hEq
+      simp only [ECtx.comp, plug] at hFind
+      by_cases hr : isRedex (.label (plug (ECtx.comp E E2) r) t2) = true
+      · simp only [findRedex, hr, if_true, Option.some.injEq, Prod.mk.injEq] at hFind
+        obtain ⟨hBad, -⟩ := hFind
+        exact absurd hBad (by simp)
+      · simp only [findRedex, hr, if_false] at hFind
+        by_cases hv : isValue (plug (ECtx.comp E E2) r) = true
+        · have hInner : findRedexInner (.label (plug (ECtx.comp E E2) r) t2) =
+              (findRedex t2).map fun (E', r') => (.labelR (plug (ECtx.comp E E2) r) E', r') := by
+            simp only [findRedexInner, findRedex, hv, if_true]
+          rw [hInner] at hFind
+          obtain ⟨⟨E2', r2⟩, -, hE2⟩ := map_some_inv hFind
+          simp only [Prod.mk.injEq] at hE2
+          obtain ⟨hBad, -⟩ := hE2
+          exact absurd hBad (by simp)
+        · have hInner : findRedexInner (.label (plug (ECtx.comp E E2) r) t2) =
+              (findRedex (plug (ECtx.comp E E2) r)).map fun (E', r') => (.labelL E' t2, r') := by
+            simp only [findRedexInner, findRedex, hv, if_false]
+          rw [hInner] at hFind
+          obtain ⟨⟨E1', r1⟩, h1eq, hE1⟩ := map_some_inv hFind
+          simp only [Prod.mk.injEq] at hE1
+          obtain ⟨hE1', hR⟩ := hE1
+          injection hE1' with hE1'' _
+          subst hE1''
+          subst hR
+          exact ih h1eq rfl
+  | storeL E t2 ih =>
+      intro E hFind hEq
+      subst hEq
+      simp only [ECtx.comp, plug] at hFind
+      by_cases hr : isRedex (.store (plug (ECtx.comp E E2) r) t2) = true
+      · simp only [findRedex, hr, if_true, Option.some.injEq, Prod.mk.injEq] at hFind
+        obtain ⟨hBad, -⟩ := hFind
+        exact absurd hBad (by simp)
+      · simp only [findRedex, hr, if_false] at hFind
+        by_cases hv : isValue (plug (ECtx.comp E E2) r) = true
+        · have hInner : findRedexInner (.store (plug (ECtx.comp E E2) r) t2) =
+              (findRedex t2).map fun (E', r') => (.storeR (plug (ECtx.comp E E2) r) E', r') := by
+            simp only [findRedexInner, findRedex, hv, if_true]
+          rw [hInner] at hFind
+          obtain ⟨⟨E2', r2⟩, -, hE2⟩ := map_some_inv hFind
+          simp only [Prod.mk.injEq] at hE2
+          obtain ⟨hBad, -⟩ := hE2
+          exact absurd hBad (by simp)
+        · have hInner : findRedexInner (.store (plug (ECtx.comp E E2) r) t2) =
+              (findRedex (plug (ECtx.comp E E2) r)).map fun (E', r') => (.storeL E' t2, r') := by
+            simp only [findRedexInner, findRedex, hv, if_false]
+          rw [hInner] at hFind
+          obtain ⟨⟨E1', r1⟩, h1eq, hE1⟩ := map_some_inv hFind
+          simp only [Prod.mk.injEq] at hE1
+          obtain ⟨hE1', hR⟩ := hE1
+          injection hE1' with hE1'' _
+          subst hE1''
+          subst hR
+          exact ih h1eq rfl
+  | fetchL E t2 ih =>
+      intro E hFind hEq
+      subst hEq
+      simp only [ECtx.comp, plug] at hFind
+      by_cases hr : isRedex (.fetch (plug (ECtx.comp E E2) r) t2) = true
+      · simp only [findRedex, hr, if_true, Option.some.injEq, Prod.mk.injEq] at hFind
+        obtain ⟨hBad, -⟩ := hFind
+        exact absurd hBad (by simp)
+      · simp only [findRedex, hr, if_false] at hFind
+        by_cases hv : isValue (plug (ECtx.comp E E2) r) = true
+        · have hInner : findRedexInner (.fetch (plug (ECtx.comp E E2) r) t2) =
+              (findRedex t2).map fun (E', r') => (.fetchR (plug (ECtx.comp E E2) r) E', r') := by
+            simp only [findRedexInner, findRedex, hv, if_true]
+          rw [hInner] at hFind
+          obtain ⟨⟨E2', r2⟩, -, hE2⟩ := map_some_inv hFind
+          simp only [Prod.mk.injEq] at hE2
+          obtain ⟨hBad, -⟩ := hE2
+          exact absurd hBad (by simp)
+        · have hInner : findRedexInner (.fetch (plug (ECtx.comp E E2) r) t2) =
+              (findRedex (plug (ECtx.comp E E2) r)).map fun (E', r') => (.fetchL E' t2, r') := by
+            simp only [findRedexInner, findRedex, hv, if_false]
+          rw [hInner] at hFind
+          obtain ⟨⟨E1', r1⟩, h1eq, hE1⟩ := map_some_inv hFind
+          simp only [Prod.mk.injEq] at hE1
+          obtain ⟨hE1', hR⟩ := hE1
+          injection hE1' with hE1'' _
+          subst hE1''
+          subst hR
+          exact ih h1eq rfl
+  | joinL E t2 ih =>
+      intro E hFind hEq
+      subst hEq
+      simp only [ECtx.comp, plug] at hFind
+      by_cases hr : isRedex (.joinOp (plug (ECtx.comp E E2) r) t2) = true
+      · simp only [findRedex, hr, if_true, Option.some.injEq, Prod.mk.injEq] at hFind
+        obtain ⟨hBad, -⟩ := hFind
+        exact absurd hBad (by simp)
+      · simp only [findRedex, hr, if_false] at hFind
+        by_cases hv : isValue (plug (ECtx.comp E E2) r) = true
+        · have hInner : findRedexInner (.joinOp (plug (ECtx.comp E E2) r) t2) =
+              (findRedex t2).map fun (E', r') => (.joinR (plug (ECtx.comp E E2) r) E', r') := by
+            simp only [findRedexInner, findRedex, hv, if_true]
+          rw [hInner] at hFind
+          obtain ⟨⟨E2', r2⟩, -, hE2⟩ := map_some_inv hFind
+          simp only [Prod.mk.injEq] at hE2
+          obtain ⟨hBad, -⟩ := hE2
+          exact absurd hBad (by simp)
+        · have hInner : findRedexInner (.joinOp (plug (ECtx.comp E E2) r) t2) =
+              (findRedex (plug (ECtx.comp E E2) r)).map fun (E', r') => (.joinL E' t2, r') := by
+            simp only [findRedexInner, findRedex, hv, if_false]
+          rw [hInner] at hFind
+          obtain ⟨⟨E1', r1⟩, h1eq, hE1⟩ := map_some_inv hFind
+          simp only [Prod.mk.injEq] at hE1
+          obtain ⟨hE1', hR⟩ := hE1
+          injection hE1' with hE1'' _
+          subst hE1''
+          subst hR
+          exact ih h1eq rfl
+  | meetL E t2 ih =>
+      intro E hFind hEq
+      subst hEq
+      simp only [ECtx.comp, plug] at hFind
+      by_cases hr : isRedex (.meetOp (plug (ECtx.comp E E2) r) t2) = true
+      · simp only [findRedex, hr, if_true, Option.some.injEq, Prod.mk.injEq] at hFind
+        obtain ⟨hBad, -⟩ := hFind
+        exact absurd hBad (by simp)
+      · simp only [findRedex, hr, if_false] at hFind
+        by_cases hv : isValue (plug (ECtx.comp E E2) r) = true
+        · have hInner : findRedexInner (.meetOp (plug (ECtx.comp E E2) r) t2) =
+              (findRedex t2).map fun (E', r') => (.meetR (plug (ECtx.comp E E2) r) E', r') := by
+            simp only [findRedexInner, findRedex, hv, if_true]
+          rw [hInner] at hFind
+          obtain ⟨⟨E2', r2⟩, -, hE2⟩ := map_some_inv hFind
+          simp only [Prod.mk.injEq] at hE2
+          obtain ⟨hBad, -⟩ := hE2
+          exact absurd hBad (by simp)
+        · have hInner : findRedexInner (.meetOp (plug (ECtx.comp E E2) r) t2) =
+              (findRedex (plug (ECtx.comp E E2) r)).map fun (E', r') => (.meetL E' t2, r') := by
+            simp only [findRedexInner, findRedex, hv, if_false]
+          rw [hInner] at hFind
+          obtain ⟨⟨E1', r1⟩, h1eq, hE1⟩ := map_some_inv hFind
+          simp only [Prod.mk.injEq] at hE1
+          obtain ⟨hE1', hR⟩ := hE1
+          injection hE1' with hE1'' _
+          subst hE1''
+          subst hR
+          exact ih h1eq rfl
+  | appR v E ih =>
+      intro E hFind hEq
+      subst hEq
+      simp only [ECtx.comp, plug] at hFind
+      by_cases hr : isRedex (.app v (plug (ECtx.comp E E2) r)) = true
+      · simp only [findRedex, hr, if_true, Option.some.injEq, Prod.mk.injEq] at hFind
+        obtain ⟨hBad, -⟩ := hFind
+        exact absurd hBad (by simp)
+      · simp only [findRedex, hr, if_false] at hFind
+        by_cases hv : isValue v = true
+        · have hInner : findRedexInner (.app v (plug (ECtx.comp E E2) r)) =
+              (findRedex (plug (ECtx.comp E E2) r)).map fun (E', r') => (.appR v E', r') := by
+            simp only [findRedexInner, findRedex, hv, if_true]
+          rw [hInner] at hFind
+          obtain ⟨⟨E1', r1⟩, h1eq, hE1⟩ := map_some_inv hFind
+          simp only [Prod.mk.injEq] at hE1
+          obtain ⟨hE1', hR⟩ := hE1
+          injection hE1' with _ hE1''
+          subst hE1''
+          subst hR
+          exact ih h1eq rfl
+        · have hInner : findRedexInner (.app v (plug (ECtx.comp E E2) r)) =
+              (findRedex v).map fun (E', r') => (.appL E' (plug (ECtx.comp E E2) r), r') := by
+            simp only [findRedexInner, findRedex, hv, if_false]
+          rw [hInner] at hFind
+          obtain ⟨⟨E2', r2⟩, -, hE2⟩ := map_some_inv hFind
+          simp only [Prod.mk.injEq] at hE2
+          obtain ⟨hBad, -⟩ := hE2
+          exact absurd hBad (by simp)
+  | labelR v E ih =>
+      intro E hFind hEq
+      subst hEq
+      simp only [ECtx.comp, plug] at hFind
+      by_cases hr : isRedex (.label v (plug (ECtx.comp E E2) r)) = true
+      · simp only [findRedex, hr, if_true, Option.some.injEq, Prod.mk.injEq] at hFind
+        obtain ⟨hBad, -⟩ := hFind
+        exact absurd hBad (by simp)
+      · simp only [findRedex, hr, if_false] at hFind
+        by_cases hv : isValue v = true
+        · have hInner : findRedexInner (.label v (plug (ECtx.comp E E2) r)) =
+              (findRedex (plug (ECtx.comp E E2) r)).map fun (E', r') => (.labelR v E', r') := by
+            simp only [findRedexInner, findRedex, hv, if_true]
+          rw [hInner] at hFind
+          obtain ⟨⟨E1', r1⟩, h1eq, hE1⟩ := map_some_inv hFind
+          simp only [Prod.mk.injEq] at hE1
+          obtain ⟨hE1', hR⟩ := hE1
+          injection hE1' with _ hE1''
+          subst hE1''
+          subst hR
+          exact ih h1eq rfl
+        · have hInner : findRedexInner (.label v (plug (ECtx.comp E E2) r)) =
+              (findRedex v).map fun (E', r') => (.labelL E' (plug (ECtx.comp E E2) r), r') := by
+            simp only [findRedexInner, findRedex, hv, if_false]
+          rw [hInner] at hFind
+          obtain ⟨⟨E2', r2⟩, -, hE2⟩ := map_some_inv hFind
+          simp only [Prod.mk.injEq] at hE2
+          obtain ⟨hBad, -⟩ := hE2
+          exact absurd hBad (by simp)
+  | storeR v E ih =>
+      intro E hFind hEq
+      subst hEq
+      simp only [ECtx.comp, plug] at hFind
+      by_cases hr : isRedex (.store v (plug (ECtx.comp E E2) r)) = true
+      · simp only [findRedex, hr, if_true, Option.some.injEq, Prod.mk.injEq] at hFind
+        obtain ⟨hBad, -⟩ := hFind
+        exact absurd hBad (by simp)
+      · simp only [findRedex, hr, if_false] at hFind
+        by_cases hv : isValue v = true
+        · have hInner : findRedexInner (.store v (plug (ECtx.comp E E2) r)) =
+              (findRedex (plug (ECtx.comp E E2) r)).map fun (E', r') => (.storeR v E', r') := by
+            simp only [findRedexInner, findRedex, hv, if_true]
+          rw [hInner] at hFind
+          obtain ⟨⟨E1', r1⟩, h1eq, hE1⟩ := map_some_inv hFind
+          simp only [Prod.mk.injEq] at hE1
+          obtain ⟨hE1', hR⟩ := hE1
+          injection hE1' with _ hE1''
+          subst hE1''
+          subst hR
+          exact ih h1eq rfl
+        · have hInner : findRedexInner (.store v (plug (ECtx.comp E E2) r)) =
+              (findRedex v).map fun (E', r') => (.storeL E' (plug (ECtx.comp E E2) r), r') := by
+            simp only [findRedexInner, findRedex, hv, if_false]
+          rw [hInner] at hFind
+          obtain ⟨⟨E2', r2⟩, -, hE2⟩ := map_some_inv hFind
+          simp only [Prod.mk.injEq] at hE2
+          obtain ⟨hBad, -⟩ := hE2
+          exact absurd hBad (by simp)
+  | fetchR v E ih =>
+      intro E hFind hEq
+      subst hEq
+      simp only [ECtx.comp, plug] at hFind
+      by_cases hr : isRedex (.fetch v (plug (ECtx.comp E E2) r)) = true
+      · simp only [findRedex, hr, if_true, Option.some.injEq, Prod.mk.injEq] at hFind
+        obtain ⟨hBad, -⟩ := hFind
+        exact absurd hBad (by simp)
+      · simp only [findRedex, hr, if_false] at hFind
+        by_cases hv : isValue v = true
+        · have hInner : findRedexInner (.fetch v (plug (ECtx.comp E E2) r)) =
+              (findRedex (plug (ECtx.comp E E2) r)).map fun (E', r') => (.fetchR v E', r') := by
+            simp only [findRedexInner, findRedex, hv, if_true]
+          rw [hInner] at hFind
+          obtain ⟨⟨E1', r1⟩, h1eq, hE1⟩ := map_some_inv hFind
+          simp only [Prod.mk.injEq] at hE1
+          obtain ⟨hE1', hR⟩ := hE1
+          injection hE1' with _ hE1''
+          subst hE1''
+          subst hR
+          exact ih h1eq rfl
+        · have hInner : findRedexInner (.fetch v (plug (ECtx.comp E E2) r)) =
+              (findRedex v).map fun (E', r') => (.fetchL E' (plug (ECtx.comp E E2) r), r') := by
+            simp only [findRedexInner, findRedex, hv, if_false]
+          rw [hInner] at hFind
+          obtain ⟨⟨E2', r2⟩, -, hE2⟩ := map_some_inv hFind
+          simp only [Prod.mk.injEq] at hE2
+          obtain ⟨hBad, -⟩ := hE2
+          exact absurd hBad (by simp)
+  | joinR v E ih =>
+      intro E hFind hEq
+      subst hEq
+      simp only [ECtx.comp, plug] at hFind
+      by_cases hr : isRedex (.joinOp v (plug (ECtx.comp E E2) r)) = true
+      · simp only [findRedex, hr, if_true, Option.some.injEq, Prod.mk.injEq] at hFind
+        obtain ⟨hBad, -⟩ := hFind
+        exact absurd hBad (by simp)
+      · simp only [findRedex, hr, if_false] at hFind
+        by_cases hv : isValue v = true
+        · have hInner : findRedexInner (.joinOp v (plug (ECtx.comp E E2) r)) =
+              (findRedex (plug (ECtx.comp E E2) r)).map fun (E', r') => (.joinR v E', r') := by
+            simp only [findRedexInner, findRedex, hv, if_true]
+          rw [hInner] at hFind
+          obtain ⟨⟨E1', r1⟩, h1eq, hE1⟩ := map_some_inv hFind
+          simp only [Prod.mk.injEq] at hE1
+          obtain ⟨hE1', hR⟩ := hE1
+          injection hE1' with _ hE1''
+          subst hE1''
+          subst hR
+          exact ih h1eq rfl
+        · have hInner : findRedexInner (.joinOp v (plug (ECtx.comp E E2) r)) =
+              (findRedex v).map fun (E', r') => (.joinL E' (plug (ECtx.comp E E2) r), r') := by
+            simp only [findRedexInner, findRedex, hv, if_false]
+          rw [hInner] at hFind
+          obtain ⟨⟨E2', r2⟩, -, hE2⟩ := map_some_inv hFind
+          simp only [Prod.mk.injEq] at hE2
+          obtain ⟨hBad, -⟩ := hE2
+          exact absurd hBad (by simp)
+  | meetR v E ih =>
+      intro E hFind hEq
+      subst hEq
+      simp only [ECtx.comp, plug] at hFind
+      by_cases hr : isRedex (.meetOp v (plug (ECtx.comp E E2) r)) = true
+      · simp only [findRedex, hr, if_true, Option.some.injEq, Prod.mk.injEq] at hFind
+        obtain ⟨hBad, -⟩ := hFind
+        exact absurd hBad (by simp)
+      · simp only [findRedex, hr, if_false] at hFind
+        by_cases hv : isValue v = true
+        · have hInner : findRedexInner (.meetOp v (plug (ECtx.comp E E2) r)) =
+              (findRedex (plug (ECtx.comp E E2) r)).map fun (E', r') => (.meetR v E', r') := by
+            simp only [findRedexInner, findRedex, hv, if_true]
+          rw [hInner] at hFind
+          obtain ⟨⟨E1', r1⟩, h1eq, hE1⟩ := map_some_inv hFind
+          simp only [Prod.mk.injEq] at hE1
+          obtain ⟨hE1', hR⟩ := hE1
+          injection hE1' with _ hE1''
+          subst hE1''
+          subst hR
+          exact ih h1eq rfl
+        · have hInner : findRedexInner (.meetOp v (plug (ECtx.comp E E2) r)) =
+              (findRedex v).map fun (E', r') => (.meetL E' (plug (ECtx.comp E E2) r), r') := by
+            simp only [findRedexInner, findRedex, hv, if_false]
+          rw [hInner] at hFind
+          obtain ⟨⟨E2', r2⟩, -, hE2⟩ := map_some_inv hFind
+          simp only [Prod.mk.injEq] at hE2
+          obtain ⟨hBad, -⟩ := hE2
+          exact absurd hBad (by simp)
+  | bindL E t2 ih =>
+      intro E hFind hEq
+      subst hEq
+      simp only [ECtx.comp, plug] at hFind
+      by_cases hr : isRedex (.bind (plug (ECtx.comp E E2) r) t2) = true
+      · simp only [findRedex, hr, if_true, Option.some.injEq, Prod.mk.injEq] at hFind
+        obtain ⟨hBad, -⟩ := hFind
+        exact absurd hBad (by simp)
+      · simp only [findRedex, hr, if_false] at hFind
+        have hInner : findRedexInner (.bind (plug (ECtx.comp E E2) r) t2) =
+            (findRedex (plug (ECtx.comp E E2) r)).map fun (E', r') => (.bindL E' t2, r') := by
+          simp only [findRedexInner, findRedex]
+        rw [hInner] at hFind
+        obtain ⟨⟨E1', r1⟩, h1eq, hE1⟩ := map_some_inv hFind
+        simp only [Prod.mk.injEq] at hE1
+        obtain ⟨hE1', hR⟩ := hE1
+        injection hE1' with hE1'' _
+        subst hE1''
+        subst hR
+        exact ih h1eq rfl
+  | ifC E t2 t3 ih =>
+      intro E hFind hEq
+      subst hEq
+      simp only [ECtx.comp, plug] at hFind
+      by_cases hr : isRedex (.if_ (plug (ECtx.comp E E2) r) t2 t3) = true
+      · simp only [findRedex, hr, if_true, Option.some.injEq, Prod.mk.injEq] at hFind
+        obtain ⟨hBad, -⟩ := hFind
+        exact absurd hBad (by simp)
+      · simp only [findRedex, hr, if_false] at hFind
+        have hInner : findRedexInner (.if_ (plug (ECtx.comp E E2) r) t2 t3) =
+            (findRedex (plug (ECtx.comp E E2) r)).map fun (E', r') => (.ifC E' t2 t3, r') := by
+          simp only [findRedexInner, findRedex]
+        rw [hInner] at hFind
+        obtain ⟨⟨E1', r1⟩, h1eq, hE1⟩ := map_some_inv hFind
+        simp only [Prod.mk.injEq] at hE1
+        obtain ⟨hE1', hR⟩ := hE1
+        injection hE1' with hE1'' _ _
+        subst hE1''
+        subst hR
+        exact ih h1eq rfl
+  | labelOfC E ih =>
+      intro E hFind hEq
+      subst hEq
+      simp only [ECtx.comp, plug] at hFind
+      by_cases hr : isRedex (.labelOf (plug (ECtx.comp E E2) r)) = true
+      · simp only [findRedex, hr, if_true, Option.some.injEq, Prod.mk.injEq] at hFind
+        obtain ⟨hBad, -⟩ := hFind
+        exact absurd hBad (by simp)
+      · simp only [findRedex, hr, if_false] at hFind
+        have hInner : findRedexInner (.labelOf (plug (ECtx.comp E E2) r)) =
+            (findRedex (plug (ECtx.comp E E2) r)).map fun (E', r') => (.labelOfC E', r') := by
+          simp only [findRedexInner, findRedex]
+        rw [hInner] at hFind
+        obtain ⟨⟨E1', r1⟩, h1eq, hE1⟩ := map_some_inv hFind
+        simp only [Prod.mk.injEq] at hE1
+        obtain ⟨hE1', hR⟩ := hE1
+        injection hE1' with hE1''
+        subst hE1''
+        subst hR
+        exact ih h1eq rfl
+  | unlabelC E ih =>
+      intro E hFind hEq
+      subst hEq
+      simp only [ECtx.comp, plug] at hFind
+      by_cases hr : isRedex (.unlabel (plug (ECtx.comp E E2) r)) = true
+      · simp only [findRedex, hr, if_true, Option.some.injEq, Prod.mk.injEq] at hFind
+        obtain ⟨hBad, -⟩ := hFind
+        exact absurd hBad (by simp)
+      · simp only [findRedex, hr, if_false] at hFind
+        have hInner : findRedexInner (.unlabel (plug (ECtx.comp E E2) r)) =
+            (findRedex (plug (ECtx.comp E E2) r)).map fun (E', r') => (.unlabelC E', r') := by
+          simp only [findRedexInner, findRedex]
+        rw [hInner] at hFind
+        obtain ⟨⟨E1', r1⟩, h1eq, hE1⟩ := map_some_inv hFind
+        simp only [Prod.mk.injEq] at hE1
+        obtain ⟨hE1', hR⟩ := hE1
+        injection hE1' with hE1''
+        subst hE1''
+        subst hR
+        exact ih h1eq rfl
+  | lowerClearanceC E ih =>
+      intro E hFind hEq
+      subst hEq
+      simp only [ECtx.comp, plug] at hFind
+      by_cases hr : isRedex (.lowerClearance (plug (ECtx.comp E E2) r)) = true
+      · simp only [findRedex, hr, if_true, Option.some.injEq, Prod.mk.injEq] at hFind
+        obtain ⟨hBad, -⟩ := hFind
+        exact absurd hBad (by simp)
+      · simp only [findRedex, hr, if_false] at hFind
+        have hInner : findRedexInner (.lowerClearance (plug (ECtx.comp E E2) r)) =
+            (findRedex (plug (ECtx.comp E E2) r)).map fun (E', r') => (.lowerClearanceC E', r') := by
+          simp only [findRedexInner, findRedex]
+        rw [hInner] at hFind
+        obtain ⟨⟨E1', r1⟩, h1eq, hE1⟩ := map_some_inv hFind
+        simp only [Prod.mk.injEq] at hE1
+        obtain ⟨hE1', hR⟩ := hE1
+        injection hE1' with hE1''
+        subst hE1''
+        subst hR
+        exact ih h1eq rfl
+  | compC l1 l3 l2 E ih =>
+      intro E hFind hEq
+      subst hEq
+      simp only [ECtx.comp, plug] at hFind
+      by_cases hr : isRedex (.comp l1 l3 l2 (plug (ECtx.comp E E2) r)) = true
+      · simp only [findRedex, hr, if_true, Option.some.injEq, Prod.mk.injEq] at hFind
+        obtain ⟨hBad, -⟩ := hFind
+        exact absurd hBad (by simp)
+      · simp only [findRedex, hr, if_false] at hFind
+        have hInner : findRedexInner (.comp l1 l3 l2 (plug (ECtx.comp E E2) r)) =
+            (findRedex (plug (ECtx.comp E E2) r)).map fun (E', r') => (.compC l1 l3 l2 E', r') := by
+          simp only [findRedexInner, findRedex]
+        rw [hInner] at hFind
+        obtain ⟨⟨E1', r1⟩, h1eq, hE1⟩ := map_some_inv hFind
+        simp only [Prod.mk.injEq] at hE1
+        obtain ⟨hE1', hR⟩ := hE1
+        injection hE1' with _ _ _ hE1''
+        subst hE1''
+        subst hR
+        exact ih h1eq rfl
+  | toLabeledL E t2 ih =>
+      intro E hFind hEq
+      subst hEq
+      simp only [ECtx.comp, plug] at hFind
+      by_cases hr : isRedex (.toLabeled (plug (ECtx.comp E E2) r) t2) = true
+      · simp only [findRedex, hr, if_true, Option.some.injEq, Prod.mk.injEq] at hFind
+        obtain ⟨hBad, -⟩ := hFind
+        exact absurd hBad (by simp)
+      · simp only [findRedex, hr, if_false] at hFind
+        have hInner : findRedexInner (.toLabeled (plug (ECtx.comp E E2) r) t2) =
+            (findRedex (plug (ECtx.comp E E2) r)).map fun (E', r') => (.toLabeledL E' t2, r') := by
+          simp only [findRedexInner, findRedex]
+        rw [hInner] at hFind
+        obtain ⟨⟨E1', r1⟩, h1eq, hE1⟩ := map_some_inv hFind
+        simp only [Prod.mk.injEq] at hE1
+        obtain ⟨hE1', hR⟩ := hE1
+        injection hE1' with hE1'' _
+        subst hE1''
+        subst hR
+        exact ih h1eq rfl
+
+theorem lowPathTriples_eq_of_findRedex {ell : Label} {t : Term} {E' : ECtx} {t' : Term}
+    (h : findRedex t = some (E', t')) :
+    lowPathTriples ell t = (compFrames E').filter (fun x => labelLeDec x.1 ell) ++
+      (compTriples t').filter (fun x => labelLeDec x.1 ell) := by
+  simp only [lowPathTriples, pathTriples, h, List.filter_append]
+
+theorem compFrames_comp_filter {E1 E2 : ECtx} {ell : Label} :
+    (compFrames (ECtx.comp E1 E2)).filter (fun x => labelLeDec x.1 ell) =
+      (compFrames E1).filter (fun x => labelLeDec x.1 ell) ++
+        (compFrames E2).filter (fun x => labelLeDec x.1 ell) := by
+  rw [compFrames_comp, List.filter_append]
+
+theorem compTriples_plug_filter {E : ECtx} {t : Term} {ell : Label}
+    (h : ECtxClean E = true) :
+    (compTriples (plug E t)).filter (fun x => labelLeDec x.1 ell) =
+      (compFrames E).filter (fun x => labelLeDec x.1 ell) ++
+        (compTriples t).filter (fun x => labelLeDec x.1 ell) := by
+  rw [compTriples_plug_eq E t h, List.filter_append]
+
+theorem PathClean_plug_suffix {E E1 E2 : ECtx} {r : Term}
+    (hFind : findRedex (plug E r) = some (E, r))
+    (hPath : PathClean (plug E r)) (hEq : E = ECtx.comp E1 E2) :
+    PathClean (plug E2 r) := by
+  intro E' r' h
+  have h1 := findRedex_suffix E1 hFind hEq
+  rw [h] at h1
+  simp only [Option.some.injEq, Prod.mk.injEq] at h1
+  obtain ⟨hE, hr'⟩ := h1
+  rw [hE, hr']
+  have hC := hPath _ _ hFind
+  have hClean2 : ECtxClean E2 = true := by
+    apply ECtxClean_comp_inner (E1 := E1) (E2 := E2)
+    rw [← hEq]
+    exact hC.1
+  exact ⟨hClean2, hC.2⟩
+
+theorem compFrames_of_noComp {t : Term} {E : ECtx} {r : Term}
+    (hC : compTriples t = []) (h : findRedex t = some (E, r)) :
+    compFrames E = [] := by
+  have hNC := findRedex_noComp hC h
+  have hPlug := findRedex_plug h
+  have hCT := compTriples_plug_eq E r hNC.1
+  rw [hPlug, hC, hNC.2] at hCT
+  exact (List.append_eq_nil.mp hCT.symm).1
+
+/-- If the old descent went right through an `appR` frame, the stored
+    left side is a value. -/
+
+theorem findRedex_appR_value {v : Term} {E1 : ECtx} {r : Term}
+    (h : findRedex (.app v (plug E1 r)) = some (.appR v E1, r)) :
+    isValue v = true := by
+  by_cases hv : isValue v = true
+  · exact hv
+  · have hInner : findRedexInner (.app v (plug E1 r)) =
+        (findRedex v).map fun (E', r') => (.appL E' (plug E1 r), r') := by
+      simp only [findRedexInner, findRedex, hv, if_false]
+    simp only [findRedex] at h
+    by_cases hr : isRedex (.app v (plug E1 r)) = true
+    · simp only [hr, if_true, Option.some.injEq, Prod.mk.injEq] at h
+      obtain ⟨hBad, -⟩ := h
+      exact absurd hBad (by simp)
+    · simp only [hr, if_false, hInner] at h
+      obtain ⟨⟨E2', r2⟩, -, hE2⟩ := map_some_inv h
+      simp only [Prod.mk.injEq] at hE2
+      obtain ⟨hBad, -⟩ := hE2
+      exact absurd hBad (by simp)
+
+theorem findRedex_labelR_value {v : Term} {E1 : ECtx} {r : Term}
+    (h : findRedex (.label v (plug E1 r)) = some (.labelR v E1, r)) :
+    isValue v = true := by
+  by_cases hv : isValue v = true
+  · exact hv
+  · have hInner : findRedexInner (.label v (plug E1 r)) =
+        (findRedex v).map fun (E', r') => (.labelL E' (plug E1 r), r') := by
+      simp only [findRedexInner, findRedex, hv, if_false]
+    simp only [findRedex] at h
+    by_cases hr : isRedex (.label v (plug E1 r)) = true
+    · simp only [hr, if_true, Option.some.injEq, Prod.mk.injEq] at h
+      obtain ⟨hBad, -⟩ := h
+      exact absurd hBad (by simp)
+    · simp only [hr, if_false, hInner] at h
+      obtain ⟨⟨E2', r2⟩, -, hE2⟩ := map_some_inv h
+      simp only [Prod.mk.injEq] at hE2
+      obtain ⟨hBad, -⟩ := hE2
+      exact absurd hBad (by simp)
+
+theorem findRedex_storeR_value {v : Term} {E1 : ECtx} {r : Term}
+    (h : findRedex (.store v (plug E1 r)) = some (.storeR v E1, r)) :
+    isValue v = true := by
+  by_cases hv : isValue v = true
+  · exact hv
+  · have hInner : findRedexInner (.store v (plug E1 r)) =
+        (findRedex v).map fun (E', r') => (.storeL E' (plug E1 r), r') := by
+      simp only [findRedexInner, findRedex, hv, if_false]
+    simp only [findRedex] at h
+    by_cases hr : isRedex (.store v (plug E1 r)) = true
+    · simp only [hr, if_true, Option.some.injEq, Prod.mk.injEq] at h
+      obtain ⟨hBad, -⟩ := h
+      exact absurd hBad (by simp)
+    · simp only [hr, if_false, hInner] at h
+      obtain ⟨⟨E2', r2⟩, -, hE2⟩ := map_some_inv h
+      simp only [Prod.mk.injEq] at hE2
+      obtain ⟨hBad, -⟩ := hE2
+      exact absurd hBad (by simp)
+
+theorem findRedex_fetchR_value {v : Term} {E1 : ECtx} {r : Term}
+    (h : findRedex (.fetch v (plug E1 r)) = some (.fetchR v E1, r)) :
+    isValue v = true := by
+  by_cases hv : isValue v = true
+  · exact hv
+  · have hInner : findRedexInner (.fetch v (plug E1 r)) =
+        (findRedex v).map fun (E', r') => (.fetchL E' (plug E1 r), r') := by
+      simp only [findRedexInner, findRedex, hv, if_false]
+    simp only [findRedex] at h
+    by_cases hr : isRedex (.fetch v (plug E1 r)) = true
+    · simp only [hr, if_true, Option.some.injEq, Prod.mk.injEq] at h
+      obtain ⟨hBad, -⟩ := h
+      exact absurd hBad (by simp)
+    · simp only [hr, if_false, hInner] at h
+      obtain ⟨⟨E2', r2⟩, -, hE2⟩ := map_some_inv h
+      simp only [Prod.mk.injEq] at hE2
+      obtain ⟨hBad, -⟩ := hE2
+      exact absurd hBad (by simp)
+
+theorem findRedex_joinR_value {v : Term} {E1 : ECtx} {r : Term}
+    (h : findRedex (.joinOp v (plug E1 r)) = some (.joinR v E1, r)) :
+    isValue v = true := by
+  by_cases hv : isValue v = true
+  · exact hv
+  · have hInner : findRedexInner (.joinOp v (plug E1 r)) =
+        (findRedex v).map fun (E', r') => (.joinL E' (plug E1 r), r') := by
+      simp only [findRedexInner, findRedex, hv, if_false]
+    simp only [findRedex] at h
+    by_cases hr : isRedex (.joinOp v (plug E1 r)) = true
+    · simp only [hr, if_true, Option.some.injEq, Prod.mk.injEq] at h
+      obtain ⟨hBad, -⟩ := h
+      exact absurd hBad (by simp)
+    · simp only [hr, if_false, hInner] at h
+      obtain ⟨⟨E2', r2⟩, -, hE2⟩ := map_some_inv h
+      simp only [Prod.mk.injEq] at hE2
+      obtain ⟨hBad, -⟩ := hE2
+      exact absurd hBad (by simp)
+
+theorem findRedex_meetR_value {v : Term} {E1 : ECtx} {r : Term}
+    (h : findRedex (.meetOp v (plug E1 r)) = some (.meetR v E1, r)) :
+    isValue v = true := by
+  by_cases hv : isValue v = true
+  · exact hv
+  · have hInner : findRedexInner (.meetOp v (plug E1 r)) =
+        (findRedex v).map fun (E', r') => (.meetL E' (plug E1 r), r') := by
+      simp only [findRedexInner, findRedex, hv, if_false]
+    simp only [findRedex] at h
+    by_cases hr : isRedex (.meetOp v (plug E1 r)) = true
+    · simp only [hr, if_true, Option.some.injEq, Prod.mk.injEq] at h
+      obtain ⟨hBad, -⟩ := h
+      exact absurd hBad (by simp)
+    · simp only [hr, if_false, hInner] at h
+      obtain ⟨⟨E2', r2⟩, -, hE2⟩ := map_some_inv h
+      simp only [Prod.mk.injEq] at hE2
+      obtain ⟨hBad, -⟩ := hE2
+      exact absurd hBad (by simp)
+
+theorem isRedex_comp_done {l1 l3 l2 : Label} {v : Term} :
+    isRedex (.comp l1 l3 l2 (.done v)) = true := rfl
+
+theorem isRedex_comp_of_done {l1 l3 l2 : Label} {t : Term}
+    (h : isRedex (.comp l1 l3 l2 t) = true) : ∃ v, t = .done v := by
+  cases t <;> simp_all [isRedex]
+
+theorem isRedex_comp_not_done {l1 l3 l2 : Label} {t : Term}
+    (h : ∀ v, t ≠ .done v) : isRedex (.comp l1 l3 l2 t) = false := by
+  cases t <;> simp_all [isRedex]
+
+theorem exists_some_of_ne_none {α : Type} {o : Option α} (h : o ≠ none) :
+    ∃ a, o = some a := by
+  cases o with
+  | none => exact absurd rfl h
+  | some a => exact ⟨a, rfl⟩
+
+/-- The one-step stack lemma: stepping the redex of a path-clean term
+    either preserves the low compartment path (and stays path-clean),
+    or the step was a low reset (the reset triple is the last element
+    of the old low path), or the new term has no redex at all. -/
+theorem descent_lowPath {E : ECtx} {r r' : Term} {ell : Label}
+    (hFind : findRedex (plug E r) = some (E, r))
+    (hClean : ECtxClean E = true)
+    (hPath : PathClean (plug E r))
+    (hr' : (∃ l1 l3 l2 v, r = .comp l1 l3 l2 (.done v) ∧ r' = .label (.labLit l2) v ∧
+              compTriples v = [] ∧ labelLe l1 ell) ∨
+           ((compTriples r' = [] ∧ (compTriples r).filter (fun x => labelLeDec x.1 ell) = []) ∨
+            (∃ l1 l3 l2 t, r' = .comp l1 l3 l2 t ∧ compTriples t = [] ∧ ¬ labelLe l1 ell ∧
+               compTriples r = []))) :
+    (lowPathTriples ell (plug E r') = lowPathTriples ell (plug E r) ∧
+       PathClean (plug E r')) ∨
+    (∃ l1 l3 l2 v, r = .comp l1 l3 l2 (.done v) ∧ compTriples v = [] ∧ labelLe l1 ell ∧
+       (∃ L, lowPathTriples ell (plug E r) = L ++ [⟨l1, l3, l2⟩])) ∨
+    (findRedex (plug E r') = none) := by
+  rcases hr' with ⟨l1, l3, l2, v, hReq, _hr'eq, hv, hLow⟩ | hRest
+  · -- Case 1: the step was a low reset.
+    right; left
+    refine ⟨l1, l3, l2, v, hReq, hv, hLow, (compFrames E).filter (fun x => labelLeDec x.1 ell), ?_⟩
+    rw [lowPathTriples_eq_of_findRedex hFind, hReq]
+    simp only [compTriples, hv]
+    have hDec : labelLeDec l1 ell = true := (labelLeDec_iff _ _).mpr hLow
+    simp [hDec]
+  · -- Cases 2-3: induction on E.
+    have hCleanR : (compTriples r).filter (fun x => labelLeDec x.1 ell) = [] := by
+      rcases hRest with ⟨-, h⟩ | ⟨l1, l3, l2, t, _hr'eq, _ht, _hHigh, h⟩
+      · exact h
+      · simp [h]
+    have hFiltR' : (compTriples r').filter (fun x => labelLeDec x.1 ell) = [] := by
+      rcases hRest with ⟨hC', -⟩ | ⟨l1, l3, l2, t, hr'eq, ht, hHigh, -⟩
+      · simp [hC']
+      · rw [hr'eq]
+        simp only [compTriples, ht]
+        have hDec : labelLeDec l1 ell = false := by
+          rw [← Bool.not_eq_true]
+          intro h
+          exact hHigh ((labelLeDec_iff _ _).mp h)
+        simp [hDec]
+    induction E with
+
+    | hole =>
+        simp only [plug] at hFind hPath ⊢
+        rcases hRest with ⟨hC', hC⟩ | ⟨l1, l3, l2, t, hr'eq, ht, hHigh, hC⟩
+        · -- clean r'
+          have hLowR : lowPathTriples ell r = [] := by
+            rw [lowPathTriples_eq_of_findRedex hFind, hC]
+            simp [compFrames]
+          by_cases hr'' : isRedex r' = true
+          · have hFind' : findRedex r' = some (.hole, r') := by simp [findRedex, hr'']
+            have hLowR' : lowPathTriples ell r' = [] := by
+              rw [lowPathTriples_eq_of_findRedex hFind', hC']
+              simp [compFrames]
+            left
+            refine ⟨by rw [hLowR', hLowR], ?_⟩
+            intro E0 r0 h0
+            rw [hFind'] at h0
+            simp only [Option.some.injEq, Prod.mk.injEq] at h0
+            obtain ⟨rfl, rfl⟩ := h0
+            exact ⟨rfl, Or.inl hC'⟩
+          · have _hStopF : isRedex r' = false := by simpa using hr''
+            by_cases hNone : findRedex r' = none
+            · right; right; exact hNone
+            · obtain ⟨⟨E0, r0⟩, h0⟩ := exists_some_of_ne_none hNone
+              have hNC := findRedex_noComp hC' h0
+              have hCF0 : compFrames E0 = [] := compFrames_of_noComp hC' h0
+              have hLowR' : lowPathTriples ell r' = [] := by
+                rw [lowPathTriples_eq_of_findRedex h0, hCF0, hNC.2]
+                simp
+              left
+              refine ⟨by rw [hLowR', hLowR], ?_⟩
+              intro E0' r0' h0'
+              have hNC' := findRedex_noComp hC' h0'
+              exact ⟨hNC'.1, Or.inl hNC'.2⟩
+        · -- fresh high comp
+          have hLowR : lowPathTriples ell r = [] := by
+            rw [lowPathTriples_eq_of_findRedex hFind, hC]
+            simp [compFrames]
+          by_cases hDone : ∃ v, t = .done v
+          · obtain ⟨v, rfl⟩ := hDone
+            have hvC : compTriples v = [] := ht
+            have hIR : isRedex (.comp l1 l3 l2 (.done v)) = true := isRedex_comp_done
+            have hFind' : findRedex r' = some (.hole, r') := by
+              rw [hr'eq]
+              simp [findRedex, hIR]
+            have hLowR' : lowPathTriples ell r' = [] := by
+              rw [lowPathTriples_eq_of_findRedex hFind', hr'eq]
+              simp only [compFrames, compTriples, hvC]
+              have hDec : labelLeDec l1 ell = false := by
+                rw [← Bool.not_eq_true]
+                intro h
+                exact hHigh ((labelLeDec_iff _ _).mp h)
+              simp [hDec]
+            left
+            refine ⟨by rw [hLowR', hLowR], ?_⟩
+            intro E0 r0 h0
+            rw [hFind'] at h0
+            simp only [Option.some.injEq, Prod.mk.injEq] at h0
+            obtain ⟨rfl, rfl⟩ := h0
+            exact ⟨rfl, Or.inr ⟨l1, l3, l2, v, hr'eq, hvC⟩⟩
+          · have hND : ∀ v, t ≠ .done v := by
+              intro v hvEq
+              exact hDone ⟨v, hvEq⟩
+            have hIR : isRedex (.comp l1 l3 l2 t) = false := isRedex_comp_not_done hND
+            have hFind' : findRedex r' = (findRedex t).map fun (E', r') => (.compC l1 l3 l2 E', r') := by
+              rw [hr'eq]
+              simp only [findRedex, hIR, if_false, findRedexInner]
+            by_cases hNone : findRedex t = none
+            · right; right
+              rw [hFind', hNone]
+              simp
+            · obtain ⟨⟨E0, r0⟩, h0⟩ := exists_some_of_ne_none hNone
+              have hNC := findRedex_noComp ht h0
+              have hCF0 : compFrames E0 = [] := compFrames_of_noComp ht h0
+              have hFind'' : findRedex r' = some (.compC l1 l3 l2 E0, r0) := by
+                rw [hFind', h0]
+                simp
+              have hLowR' : lowPathTriples ell r' = [] := by
+                rw [lowPathTriples_eq_of_findRedex hFind'']
+                simp only [compFrames, hCF0, hNC.2]
+                have hDec : labelLeDec l1 ell = false := by
+                  rw [← Bool.not_eq_true]
+                  intro h
+                  exact hHigh ((labelLeDec_iff _ _).mp h)
+                simp [hDec]
+              left
+              refine ⟨by rw [hLowR', hLowR], ?_⟩
+              intro E0' r0' h0'
+              rw [hFind''] at h0'
+              simp only [Option.some.injEq, Prod.mk.injEq] at h0'
+              obtain ⟨rfl, rfl⟩ := h0'
+              exact ⟨hNC.1, Or.inl hNC.2⟩
+
+    | appL E1 t2 ih =>
+        have hFind1 : findRedex (plug E1 r) = some (E1, r) :=
+          findRedex_suffix (.appL .hole t2) hFind rfl
+        have hClean1 : ECtxClean E1 = true :=
+          ECtxClean_comp_inner (E1 := .appL .hole t2) (E2 := E1) hClean
+        have hPath1 : PathClean (plug E1 r) :=
+          PathClean_plug_suffix (E1 := .appL .hole t2) hFind hPath rfl
+        have ht2 : compTriples t2 = [] := by
+          have h := hClean
+          simp only [ECtxClean, Bool.and_eq_true_iff] at h
+          exact list_isEmpty_eq_nil h.2
+        have hCF : compFrames (.appL E1 t2) = compFrames (.appL .hole t2) ++ compFrames E1 :=
+          compFrames_comp (.appL .hole t2) E1
+        have hCF0 : compFrames (.appL .hole t2) = [] := rfl
+        have hLowE : lowPathTriples ell (plug (.appL E1 t2) r) =
+            (compFrames (.appL .hole t2)).filter (fun x => labelLeDec x.1 ell) ++
+              lowPathTriples ell (plug E1 r) := by
+          rw [lowPathTriples_eq_of_findRedex hFind, lowPathTriples_eq_of_findRedex hFind1, hCF,
+              List.filter_append, List.append_assoc]
+        have hIH := ih hFind1 hClean1 hPath1
+        by_cases hStop : isRedex (.app (plug E1 r') t2) = true
+        · have hFind' : findRedex (plug (.appL E1 t2) r') =
+              some (.hole, .app (plug E1 r') t2) := by
+            simp [plug, findRedex, hStop]
+          have hVal : isValue (plug E1 r') = true := isRedex_appL hStop
+          obtain ⟨hE1eq, hValR'⟩ := (isValue_plug).mp hVal
+          subst hE1eq
+          have hC' : compTriples r' = [] := by
+            rcases hRest with ⟨h, -⟩ | ⟨l1, l3, l2, t, hr'eq, -, -, -⟩
+            · exact h
+            · rw [hr'eq] at hValR'
+              simp [isValue] at hValR'
+          have hLowNew : lowPathTriples ell (plug (.appL .hole t2) r') = [] := by
+            rw [lowPathTriples_eq_of_findRedex hFind']
+            simp [compFrames, plug, compTriples, hC', ht2]
+          have hLowOld : lowPathTriples ell (plug (.appL .hole t2) r) = [] := by
+            rw [hLowE, hCF0]
+            simp only [List.filter_nil, List.nil_append]
+            rw [lowPathTriples_eq_of_findRedex hFind1, hCleanR]
+            simp [compFrames]
+          left
+          refine ⟨by rw [hLowNew, hLowOld], ?_⟩
+          intro E0 r0 h0
+          rw [hFind'] at h0
+          simp only [Option.some.injEq, Prod.mk.injEq] at h0
+          obtain ⟨rfl, rfl⟩ := h0
+          have hCT : compTriples (.app (plug (.hole) r') t2) = [] := by
+            simp [plug, compTriples, hC', ht2]
+          exact ⟨rfl, Or.inl hCT⟩
+        · have hStopF : isRedex (.app (plug E1 r') t2) = false := by simpa using hStop
+          by_cases hv : isValue (plug E1 r') = true
+          · obtain ⟨hE1eq, hValR'⟩ := (isValue_plug).mp hv
+            subst hE1eq
+            simp only [plug] at hStopF hv
+            have hC' : compTriples r' = [] := by
+              rcases hRest with ⟨h, -⟩ | ⟨l1, l3, l2, t, hr'eq, -, -, -⟩
+              · exact h
+              · rw [hr'eq] at hValR'
+                simp [isValue] at hValR'
+            have hFind' : findRedex (plug (.appL .hole t2) r') =
+                (findRedex t2).map fun (E2, r2) => (.appR (plug (.hole) r') E2, r2) := by
+              simp only [plug, findRedex, hStopF, if_false, findRedexInner, findRedex, hv, if_true]
+            by_cases hNone : findRedex t2 = none
+            · right; right
+              rw [hFind', hNone]
+              simp
+            · obtain ⟨⟨E2', r2⟩, hT2⟩ := exists_some_of_ne_none hNone
+              have hNC := findRedex_noComp ht2 hT2
+              have hCF2 : compFrames E2' = [] := compFrames_of_noComp ht2 hT2
+              have hFind'' : findRedex (plug (.appL .hole t2) r') =
+                  some (.appR (plug (.hole) r') E2', r2) := by
+                rw [hFind', hT2]
+                simp
+              have hLowNew : lowPathTriples ell (plug (.appL .hole t2) r') = [] := by
+                rw [lowPathTriples_eq_of_findRedex hFind'']
+                simp only [compFrames]
+                rw [hCF2, hNC.2]
+                simp
+              have hLowOld : lowPathTriples ell (plug (.appL .hole t2) r) = [] := by
+                rw [hLowE, hCF0]
+                simp only [List.filter_nil, List.nil_append]
+                rw [lowPathTriples_eq_of_findRedex hFind1, hCleanR]
+                simp [compFrames]
+              left
+              refine ⟨by rw [hLowNew, hLowOld], ?_⟩
+              intro E0 r0 h0
+              rw [hFind''] at h0
+              simp only [Option.some.injEq, Prod.mk.injEq] at h0
+              obtain ⟨rfl, rfl⟩ := h0
+              have hCTP : compTriples (plug (.hole) r') = [] := by
+                simp [plug, compTriples_plug_eq, hC']
+              exact ⟨by rw [show ECtxClean (.appR (plug (.hole) r') E2') = ((compTriples (plug (.hole) r')).isEmpty && ECtxClean E2') from rfl, Bool.and_eq_true_iff]; exact ⟨by simp [hCTP], hNC.1⟩, Or.inl hNC.2⟩
+          · have hvF : isValue (plug E1 r') = false := by simpa using hv
+            have hFind' : findRedex (plug (.appL E1 t2) r') =
+                (findRedex (plug E1 r')).map fun (E', r') => (.appL E' t2, r') := by
+              simp only [plug, findRedex, hStopF, if_false, findRedexInner, findRedex, hvF, if_false]
+            by_cases hNone : findRedex (plug E1 r') = none
+            · right; right
+              rw [hFind', hNone]
+              simp
+            · obtain ⟨⟨E1', r''⟩, h1'⟩ := exists_some_of_ne_none hNone
+              have hFind'' : findRedex (plug (.appL E1 t2) r') = some (.appL E1' t2, r'') := by
+                rw [hFind', h1']
+                simp
+              have hEq : lowPathTriples ell (plug (.appL E1 t2) r) = lowPathTriples ell (plug E1 r) := by
+                rw [lowPathTriples_eq_of_findRedex hFind, lowPathTriples_eq_of_findRedex hFind1]
+                simp only [compFrames]
+              rcases hIH with ⟨hLow1, hPC1⟩ | ⟨l1, l3, l2, v, hReq, hv2, hLow, L, hLast⟩ | hStuck1
+              · left
+                refine ⟨?_, ?_⟩
+                · have hNew : lowPathTriples ell (plug (.appL E1 t2) r') = lowPathTriples ell (plug E1 r') := by
+                    rw [lowPathTriples_eq_of_findRedex hFind'', lowPathTriples_eq_of_findRedex h1']
+                    simp only [compFrames]
+                  rw [hNew, hLow1, hEq]
+                · intro E0 r0 h0
+                  rw [hFind''] at h0
+                  simp only [Option.some.injEq, Prod.mk.injEq] at h0
+                  obtain ⟨rfl, rfl⟩ := h0
+                  have hPC := hPC1 _ _ h1'
+                  exact ⟨by simp [ECtxClean, hPC.1, ht2], hPC.2⟩
+              · right; left
+                refine ⟨l1, l3, l2, v, hReq, hv2, hLow, L, ?_⟩
+                rw [hEq, hLast]
+              · right; right
+                rw [hFind', hStuck1]
+                simp
+    | labelL E1 t2 ih =>
+        have hFind1 : findRedex (plug E1 r) = some (E1, r) :=
+          findRedex_suffix (.labelL .hole t2) hFind rfl
+        have hClean1 : ECtxClean E1 = true :=
+          ECtxClean_comp_inner (E1 := .labelL .hole t2) (E2 := E1) hClean
+        have hPath1 : PathClean (plug E1 r) :=
+          PathClean_plug_suffix (E1 := .labelL .hole t2) hFind hPath rfl
+        have ht2 : compTriples t2 = [] := by
+          have h := hClean
+          simp only [ECtxClean, Bool.and_eq_true_iff] at h
+          exact list_isEmpty_eq_nil h.2
+        have hCF : compFrames (.labelL E1 t2) = compFrames (.labelL .hole t2) ++ compFrames E1 :=
+          compFrames_comp (.labelL .hole t2) E1
+        have hCF0 : compFrames (.labelL .hole t2) = [] := rfl
+        have hLowE : lowPathTriples ell (plug (.labelL E1 t2) r) =
+            (compFrames (.labelL .hole t2)).filter (fun x => labelLeDec x.1 ell) ++
+              lowPathTriples ell (plug E1 r) := by
+          rw [lowPathTriples_eq_of_findRedex hFind, lowPathTriples_eq_of_findRedex hFind1, hCF,
+              List.filter_append, List.append_assoc]
+        have hIH := ih hFind1 hClean1 hPath1
+        by_cases hStop : isRedex (.label (plug E1 r') t2) = true
+        · have hFind' : findRedex (plug (.labelL E1 t2) r') =
+              some (.hole, .label (plug E1 r') t2) := by
+            simp [plug, findRedex, hStop]
+          have hVal : isValue (plug E1 r') = true := isRedex_labelL hStop
+          obtain ⟨hE1eq, hValR'⟩ := (isValue_plug).mp hVal
+          subst hE1eq
+          have hC' : compTriples r' = [] := by
+            rcases hRest with ⟨h, -⟩ | ⟨l1, l3, l2, t, hr'eq, -, -, -⟩
+            · exact h
+            · rw [hr'eq] at hValR'
+              simp [isValue] at hValR'
+          have hLowNew : lowPathTriples ell (plug (.labelL .hole t2) r') = [] := by
+            rw [lowPathTriples_eq_of_findRedex hFind']
+            simp [compFrames, plug, compTriples, hC', ht2]
+          have hLowOld : lowPathTriples ell (plug (.labelL .hole t2) r) = [] := by
+            rw [hLowE, hCF0]
+            simp only [List.filter_nil, List.nil_append]
+            rw [lowPathTriples_eq_of_findRedex hFind1, hCleanR]
+            simp [compFrames]
+          left
+          refine ⟨by rw [hLowNew, hLowOld], ?_⟩
+          intro E0 r0 h0
+          rw [hFind'] at h0
+          simp only [Option.some.injEq, Prod.mk.injEq] at h0
+          obtain ⟨rfl, rfl⟩ := h0
+          have hCT : compTriples (.label (plug (.hole) r') t2) = [] := by
+            simp [plug, compTriples, hC', ht2]
+          exact ⟨rfl, Or.inl hCT⟩
+        · have hStopF : isRedex (.label (plug E1 r') t2) = false := by simpa using hStop
+          by_cases hv : isValue (plug E1 r') = true
+          · obtain ⟨hE1eq, hValR'⟩ := (isValue_plug).mp hv
+            subst hE1eq
+            simp only [plug] at hStopF hv
+            have hC' : compTriples r' = [] := by
+              rcases hRest with ⟨h, -⟩ | ⟨l1, l3, l2, t, hr'eq, -, -, -⟩
+              · exact h
+              · rw [hr'eq] at hValR'
+                simp [isValue] at hValR'
+            have hFind' : findRedex (plug (.labelL .hole t2) r') =
+                (findRedex t2).map fun (E2, r2) => (.labelR (plug (.hole) r') E2, r2) := by
+              simp only [plug, findRedex, hStopF, if_false, findRedexInner, findRedex, hv, if_true]
+            by_cases hNone : findRedex t2 = none
+            · right; right
+              rw [hFind', hNone]
+              simp
+            · obtain ⟨⟨E2', r2⟩, hT2⟩ := exists_some_of_ne_none hNone
+              have hNC := findRedex_noComp ht2 hT2
+              have hCF2 : compFrames E2' = [] := compFrames_of_noComp ht2 hT2
+              have hFind'' : findRedex (plug (.labelL .hole t2) r') =
+                  some (.labelR (plug (.hole) r') E2', r2) := by
+                rw [hFind', hT2]
+                simp
+              have hLowNew : lowPathTriples ell (plug (.labelL .hole t2) r') = [] := by
+                rw [lowPathTriples_eq_of_findRedex hFind'']
+                simp only [compFrames]
+                rw [hCF2, hNC.2]
+                simp
+              have hLowOld : lowPathTriples ell (plug (.labelL .hole t2) r) = [] := by
+                rw [hLowE, hCF0]
+                simp only [List.filter_nil, List.nil_append]
+                rw [lowPathTriples_eq_of_findRedex hFind1, hCleanR]
+                simp [compFrames]
+              left
+              refine ⟨by rw [hLowNew, hLowOld], ?_⟩
+              intro E0 r0 h0
+              rw [hFind''] at h0
+              simp only [Option.some.injEq, Prod.mk.injEq] at h0
+              obtain ⟨rfl, rfl⟩ := h0
+              have hCTP : compTriples (plug (.hole) r') = [] := by
+                simp [plug, compTriples_plug_eq, hC']
+              exact ⟨by rw [show ECtxClean (.labelR (plug (.hole) r') E2') = ((compTriples (plug (.hole) r')).isEmpty && ECtxClean E2') from rfl, Bool.and_eq_true_iff]; exact ⟨by simp [hCTP], hNC.1⟩, Or.inl hNC.2⟩
+          · have hvF : isValue (plug E1 r') = false := by simpa using hv
+            have hFind' : findRedex (plug (.labelL E1 t2) r') =
+              (findRedex (plug E1 r')).map fun (E', r') => (.labelL E' t2, r') := by
+              simp only [plug, findRedex, hStopF, if_false, findRedexInner, findRedex, hvF, if_false]
+            by_cases hNone : findRedex (plug E1 r') = none
+            · right; right
+              rw [hFind', hNone]
+              simp
+            · obtain ⟨⟨E1', r''⟩, h1'⟩ := exists_some_of_ne_none hNone
+              have hFind'' : findRedex (plug (.labelL E1 t2) r') = some (.labelL E1' t2, r'') := by
+                rw [hFind', h1']
+                simp
+              have hEq : lowPathTriples ell (plug (.labelL E1 t2) r) = lowPathTriples ell (plug E1 r) := by
+                rw [lowPathTriples_eq_of_findRedex hFind, lowPathTriples_eq_of_findRedex hFind1]
+                simp only [compFrames]
+              rcases hIH with ⟨hLow1, hPC1⟩ | ⟨l1, l3, l2, v, hReq, hv2, hLow, L, hLast⟩ | hStuck1
+              · left
+                refine ⟨?_, ?_⟩
+                · have hNew : lowPathTriples ell (plug (.labelL E1 t2) r') = lowPathTriples ell (plug E1 r') := by
+                    rw [lowPathTriples_eq_of_findRedex hFind'', lowPathTriples_eq_of_findRedex h1']
+                    simp only [compFrames]
+                  rw [hNew, hLow1, hEq]
+                · intro E0 r0 h0
+                  rw [hFind''] at h0
+                  simp only [Option.some.injEq, Prod.mk.injEq] at h0
+                  obtain ⟨rfl, rfl⟩ := h0
+                  have hPC := hPC1 _ _ h1'
+                  exact ⟨by simp [ECtxClean, hPC.1, ht2], hPC.2⟩
+              · right; left
+                refine ⟨l1, l3, l2, v, hReq, hv2, hLow, L, ?_⟩
+                rw [hEq, hLast]
+              · right; right
+                rw [hFind', hStuck1]
+                simp
+    | bindL E1 t2 ih =>
+        have hFind1 : findRedex (plug E1 r) = some (E1, r) :=
+          findRedex_suffix (.bindL .hole t2) hFind rfl
+        have hClean1 : ECtxClean E1 = true :=
+          ECtxClean_comp_inner (E1 := .bindL .hole t2) (E2 := E1) hClean
+        have hPath1 : PathClean (plug E1 r) :=
+          PathClean_plug_suffix (E1 := .bindL .hole t2) hFind hPath rfl
+        have ht2 : compTriples t2 = [] := by
+          have h := hClean
+          simp only [ECtxClean, Bool.and_eq_true_iff] at h
+          exact list_isEmpty_eq_nil h.2
+        have hCF : compFrames (.bindL E1 t2) = compFrames (.bindL .hole t2) ++ compFrames E1 :=
+          compFrames_comp (.bindL .hole t2) E1
+        have hCF0 : compFrames (.bindL .hole t2) = [] := rfl
+        have hLowE : lowPathTriples ell (plug (.bindL E1 t2) r) =
+            (compFrames (.bindL .hole t2)).filter (fun x => labelLeDec x.1 ell) ++
+              lowPathTriples ell (plug E1 r) := by
+          rw [lowPathTriples_eq_of_findRedex hFind, lowPathTriples_eq_of_findRedex hFind1, hCF,
+              List.filter_append, List.append_assoc]
+        have hIH := ih hFind1 hClean1 hPath1
+        by_cases hStop : isRedex (.bind (plug E1 r') t2) = true
+        · have hFind' : findRedex (plug (.bindL E1 t2) r') =
+              some (.hole, .bind (plug E1 r') t2) := by
+            simp [plug, findRedex, hStop]
+          have hVal : isValue (plug E1 r') = true := isRedex_bind hStop
+          obtain ⟨hE1eq, hValR'⟩ := (isValue_plug).mp hVal
+          subst hE1eq
+          have hC' : compTriples r' = [] := by
+            rcases hRest with ⟨h, -⟩ | ⟨l1, l3, l2, t, hr'eq, -, -, -⟩
+            · exact h
+            · rw [hr'eq] at hValR'
+              simp [isValue] at hValR'
+          have hLowNew : lowPathTriples ell (plug (.bindL .hole t2) r') = [] := by
+            rw [lowPathTriples_eq_of_findRedex hFind']
+            simp [compFrames, plug, compTriples, hC', ht2]
+          have hLowOld : lowPathTriples ell (plug (.bindL .hole t2) r) = [] := by
+            rw [hLowE, hCF0]
+            simp only [List.filter_nil, List.nil_append]
+            rw [lowPathTriples_eq_of_findRedex hFind1, hCleanR]
+            simp [compFrames]
+          left
+          refine ⟨by rw [hLowNew, hLowOld], ?_⟩
+          intro E0 r0 h0
+          rw [hFind'] at h0
+          simp only [Option.some.injEq, Prod.mk.injEq] at h0
+          obtain ⟨rfl, rfl⟩ := h0
+          have hCT : compTriples (.bind (plug (.hole) r') t2) = [] := by
+            simp [plug, compTriples, hC', ht2]
+          exact ⟨rfl, Or.inl hCT⟩
+        · have hStopF : isRedex (.bind (plug E1 r') t2) = false := by simpa using hStop
+          have hFind' : findRedex (plug (.bindL E1 t2) r') =
+            (findRedex (plug E1 r')).map fun (E', r') => (.bindL E' t2, r') := by
+            simp only [plug, findRedex, hStopF, if_false, findRedexInner, findRedex]
+          by_cases hNone : findRedex (plug E1 r') = none
+          · right; right
+            rw [hFind', hNone]
+            simp
+          · obtain ⟨⟨E1', r''⟩, h1'⟩ := exists_some_of_ne_none hNone
+            have hFind'' : findRedex (plug (.bindL E1 t2) r') = some (.bindL E1' t2, r'') := by
+              rw [hFind', h1']
+              simp
+            have hEq : lowPathTriples ell (plug (.bindL E1 t2) r) = lowPathTriples ell (plug E1 r) := by
+              rw [lowPathTriples_eq_of_findRedex hFind, lowPathTriples_eq_of_findRedex hFind1]
+              simp only [compFrames]
+            rcases hIH with ⟨hLow1, hPC1⟩ | ⟨l1, l3, l2, v, hReq, hv2, hLow, L, hLast⟩ | hStuck1
+            · left
+              refine ⟨?_, ?_⟩
+              · have hNew : lowPathTriples ell (plug (.bindL E1 t2) r') = lowPathTriples ell (plug E1 r') := by
+                  rw [lowPathTriples_eq_of_findRedex hFind'', lowPathTriples_eq_of_findRedex h1']
+                  simp only [compFrames]
+                rw [hNew, hLow1, hEq]
+              · intro E0 r0 h0
+                rw [hFind''] at h0
+                simp only [Option.some.injEq, Prod.mk.injEq] at h0
+                obtain ⟨rfl, rfl⟩ := h0
+                have hPC := hPC1 _ _ h1'
+                exact ⟨by simp [ECtxClean, hPC.1, ht2], hPC.2⟩
+            · right; left
+              refine ⟨l1, l3, l2, v, hReq, hv2, hLow, L, ?_⟩
+              rw [hEq, hLast]
+            · right; right
+              rw [hFind', hStuck1]
+              simp
+    | labelR v E1 ih =>
+        have hFind1 : findRedex (plug E1 r) = some (E1, r) :=
+          findRedex_suffix (.labelR v .hole) hFind rfl
+        have hClean1 : ECtxClean E1 = true :=
+          ECtxClean_comp_inner (E1 := .labelR v .hole) (E2 := E1) hClean
+        have hPath1 : PathClean (plug E1 r) :=
+          PathClean_plug_suffix (E1 := .labelR v .hole) hFind hPath rfl
+        have hvC : compTriples v = [] := by
+          have h := hClean
+          simp only [ECtxClean, Bool.and_eq_true_iff] at h
+          exact list_isEmpty_eq_nil h.1
+        have hCF : compFrames (.labelR v E1) = compFrames (.labelR v .hole) ++ compFrames E1 :=
+          compFrames_comp (.labelR v .hole) E1
+        have hCF0 : compFrames (.labelR v .hole) = [] := rfl
+        have hLowE : lowPathTriples ell (plug (.labelR v E1) r) =
+            (compFrames (.labelR v .hole)).filter (fun x => labelLeDec x.1 ell) ++
+              lowPathTriples ell (plug E1 r) := by
+          rw [lowPathTriples_eq_of_findRedex hFind, lowPathTriples_eq_of_findRedex hFind1, hCF,
+              List.filter_append, List.append_assoc]
+        have hIH := ih hFind1 hClean1 hPath1
+        by_cases hStop : isRedex (.label v (plug E1 r')) = true
+        · have hFind' : findRedex (plug (.labelR v E1) r') =
+              some (.hole, .label v (plug E1 r')) := by
+            simp [plug, findRedex, hStop]
+          have hVal : isValue (plug E1 r') = true := isRedex_labelR hStop
+          obtain ⟨hE1eq, hValR'⟩ := (isValue_plug).mp hVal
+          subst hE1eq
+          have hC' : compTriples r' = [] := by
+            rcases hRest with ⟨h, -⟩ | ⟨l1, l3, l2, t, hr'eq, -, -, -⟩
+            · exact h
+            · rw [hr'eq] at hValR'
+              simp [isValue] at hValR'
+          have hLowNew : lowPathTriples ell (plug (.labelR v .hole) r') = [] := by
+            rw [lowPathTriples_eq_of_findRedex hFind']
+            simp [compFrames, plug, compTriples, hC', hvC]
+          have hLowOld : lowPathTriples ell (plug (.labelR v .hole) r) = [] := by
+            rw [hLowE, hCF0]
+            simp only [List.filter_nil, List.nil_append]
+            rw [lowPathTriples_eq_of_findRedex hFind1, hCleanR]
+            simp [compFrames]
+          left
+          refine ⟨by rw [hLowNew, hLowOld], ?_⟩
+          intro E0 r0 h0
+          rw [hFind'] at h0
+          simp only [Option.some.injEq, Prod.mk.injEq] at h0
+          obtain ⟨rfl, rfl⟩ := h0
+          have hCT : compTriples (.label v (plug (.hole) r')) = [] := by
+            simp [plug, compTriples, hC', hvC]
+          exact ⟨rfl, Or.inl hCT⟩
+        · have hStopF : isRedex (.label v (plug E1 r')) = false := by simpa using hStop
+          have hValV : isValue v = true := findRedex_labelR_value hFind
+          have hFind' : findRedex (plug (.labelR v E1) r') =
+            (findRedex (plug E1 r')).map fun (E', r') => (.labelR v E', r') := by
+            simp only [plug, findRedex, hStopF, if_false, findRedexInner, findRedex, hValV, if_true]
+          by_cases hNone : findRedex (plug E1 r') = none
+          · right; right
+            rw [hFind', hNone]
+            simp
+          · obtain ⟨⟨E1', r''⟩, h1'⟩ := exists_some_of_ne_none hNone
+            have hFind'' : findRedex (plug (.labelR v E1) r') = some (.labelR v E1', r'') := by
+              rw [hFind', h1']
+              simp
+            have hEq : lowPathTriples ell (plug (.labelR v E1) r) = lowPathTriples ell (plug E1 r) := by
+              rw [lowPathTriples_eq_of_findRedex hFind, lowPathTriples_eq_of_findRedex hFind1]
+              simp only [compFrames]
+            rcases hIH with ⟨hLow1, hPC1⟩ | ⟨l1, l3, l2, v, hReq, hv2, hLow, L, hLast⟩ | hStuck1
+            · left
+              refine ⟨?_, ?_⟩
+              · have hNew : lowPathTriples ell (plug (.labelR v E1) r') = lowPathTriples ell (plug E1 r') := by
+                  rw [lowPathTriples_eq_of_findRedex hFind'', lowPathTriples_eq_of_findRedex h1']
+                  simp only [compFrames]
+                rw [hNew, hLow1, hEq]
+              · intro E0 r0 h0
+                rw [hFind''] at h0
+                simp only [Option.some.injEq, Prod.mk.injEq] at h0
+                obtain ⟨rfl, rfl⟩ := h0
+                have hPC := hPC1 _ _ h1'
+                exact ⟨by simp [ECtxClean, hPC.1, hvC], hPC.2⟩
+            · right; left
+              refine ⟨l1, l3, l2, v, hReq, hv2, hLow, L, ?_⟩
+              rw [hEq, hLast]
+            · right; right
+              rw [hFind', hStuck1]
+              simp
+    | labelOfC E1 ih =>
+        have hFind1 : findRedex (plug E1 r) = some (E1, r) :=
+          findRedex_suffix (.labelOfC .hole) hFind rfl
+        have hClean1 : ECtxClean E1 = true :=
+          ECtxClean_comp_inner (E1 := .labelOfC .hole) (E2 := E1) hClean
+        have hPath1 : PathClean (plug E1 r) :=
+          PathClean_plug_suffix (E1 := .labelOfC .hole) hFind hPath rfl
+        have hCF : compFrames (.labelOfC E1) = compFrames (.labelOfC .hole) ++ compFrames E1 :=
+          compFrames_comp (.labelOfC .hole) E1
+        have hCF0 : compFrames (.labelOfC .hole) = [] := rfl
+        have hLowE : lowPathTriples ell (plug (.labelOfC E1) r) =
+            (compFrames (.labelOfC .hole)).filter (fun x => labelLeDec x.1 ell) ++
+              lowPathTriples ell (plug E1 r) := by
+          rw [lowPathTriples_eq_of_findRedex hFind, lowPathTriples_eq_of_findRedex hFind1, hCF,
+              List.filter_append, List.append_assoc]
+        have hIH := ih hFind1 hClean1 hPath1
+        by_cases hStop : isRedex (.labelOf (plug E1 r')) = true
+        · have hFind' : findRedex (plug (.labelOfC E1) r') =
+              some (.hole, .labelOf (plug E1 r')) := by
+            simp [plug, findRedex, hStop]
+          have hVal : isValue (plug E1 r') = true := isRedex_labelOf hStop
+          obtain ⟨hE1eq, hValR'⟩ := (isValue_plug).mp hVal
+          subst hE1eq
+          have hC' : compTriples r' = [] := by
+            rcases hRest with ⟨h, -⟩ | ⟨l1, l3, l2, t, hr'eq, -, -, -⟩
+            · exact h
+            · rw [hr'eq] at hValR'
+              simp [isValue] at hValR'
+          have hLowNew : lowPathTriples ell (plug (.labelOfC .hole) r') = [] := by
+            rw [lowPathTriples_eq_of_findRedex hFind']
+            simp [compFrames, plug, compTriples, hC']
+          have hLowOld : lowPathTriples ell (plug (.labelOfC .hole) r) = [] := by
+            rw [hLowE, hCF0]
+            simp only [List.filter_nil, List.nil_append]
+            rw [lowPathTriples_eq_of_findRedex hFind1, hCleanR]
+            simp [compFrames]
+          left
+          refine ⟨by rw [hLowNew, hLowOld], ?_⟩
+          intro E0 r0 h0
+          rw [hFind'] at h0
+          simp only [Option.some.injEq, Prod.mk.injEq] at h0
+          obtain ⟨rfl, rfl⟩ := h0
+          have hCT : compTriples (.labelOf (plug (.hole) r')) = [] := by
+            simp [plug, compTriples, hC']
+          exact ⟨rfl, Or.inl hCT⟩
+        · have hStopF : isRedex (.labelOf (plug E1 r')) = false := by simpa using hStop
+          have hFind' : findRedex (plug (.labelOfC E1) r') =
+            (findRedex (plug E1 r')).map fun (E', r') => (.labelOfC E', r') := by
+            simp only [plug, findRedex, hStopF, if_false, findRedexInner, findRedex]
+          by_cases hNone : findRedex (plug E1 r') = none
+          · right; right
+            rw [hFind', hNone]
+            simp
+          · obtain ⟨⟨E1', r''⟩, h1'⟩ := exists_some_of_ne_none hNone
+            have hFind'' : findRedex (plug (.labelOfC E1) r') = some (.labelOfC E1', r'') := by
+              rw [hFind', h1']
+              simp
+            have hEq : lowPathTriples ell (plug (.labelOfC E1) r) = lowPathTriples ell (plug E1 r) := by
+              rw [lowPathTriples_eq_of_findRedex hFind, lowPathTriples_eq_of_findRedex hFind1]
+              simp only [compFrames]
+            rcases hIH with ⟨hLow1, hPC1⟩ | ⟨l1, l3, l2, v, hReq, hv2, hLow, L, hLast⟩ | hStuck1
+            · left
+              refine ⟨?_, ?_⟩
+              · have hNew : lowPathTriples ell (plug (.labelOfC E1) r') = lowPathTriples ell (plug E1 r') := by
+                  rw [lowPathTriples_eq_of_findRedex hFind'', lowPathTriples_eq_of_findRedex h1']
+                  simp only [compFrames]
+                rw [hNew, hLow1, hEq]
+              · intro E0 r0 h0
+                rw [hFind''] at h0
+                simp only [Option.some.injEq, Prod.mk.injEq] at h0
+                obtain ⟨rfl, rfl⟩ := h0
+                have hPC := hPC1 _ _ h1'
+                exact ⟨by simp [ECtxClean, hPC.1], hPC.2⟩
+            · right; left
+              refine ⟨l1, l3, l2, v, hReq, hv2, hLow, L, ?_⟩
+              rw [hEq, hLast]
+            · right; right
+              rw [hFind', hStuck1]
+              simp
+    | appR v E1 ih =>
+        have hFind1 : findRedex (plug E1 r) = some (E1, r) :=
+          findRedex_suffix (.appR v .hole) hFind rfl
+        have hClean1 : ECtxClean E1 = true :=
+          ECtxClean_comp_inner (E1 := .appR v .hole) (E2 := E1) hClean
+        have hPath1 : PathClean (plug E1 r) :=
+          PathClean_plug_suffix (E1 := .appR v .hole) hFind hPath rfl
+        have hvC : compTriples v = [] := by
+          have h := hClean
+          simp only [ECtxClean, Bool.and_eq_true_iff] at h
+          exact list_isEmpty_eq_nil h.1
+        have hCF : compFrames (.appR v E1) = compFrames (.appR v .hole) ++ compFrames E1 :=
+          compFrames_comp (.appR v .hole) E1
+        have hCF0 : compFrames (.appR v .hole) = [] := rfl
+        have hLowE : lowPathTriples ell (plug (.appR v E1) r) =
+            (compFrames (.appR v .hole)).filter (fun x => labelLeDec x.1 ell) ++
+              lowPathTriples ell (plug E1 r) := by
+          rw [lowPathTriples_eq_of_findRedex hFind, lowPathTriples_eq_of_findRedex hFind1, hCF,
+              List.filter_append, List.append_assoc]
+        have hIH := ih hFind1 hClean1 hPath1
+        by_cases hStop : isRedex (.app v (plug E1 r')) = true
+        · have hFind' : findRedex (plug (.appR v E1) r') =
+              some (.hole, .app v (plug E1 r')) := by
+            simp [plug, findRedex, hStop]
+          have hVal : isValue (plug E1 r') = true := isRedex_appR hStop
+          obtain ⟨hE1eq, hValR'⟩ := (isValue_plug).mp hVal
+          subst hE1eq
+          have hC' : compTriples r' = [] := by
+            rcases hRest with ⟨h, -⟩ | ⟨l1, l3, l2, t, hr'eq, -, -, -⟩
+            · exact h
+            · rw [hr'eq] at hValR'
+              simp [isValue] at hValR'
+          have hLowNew : lowPathTriples ell (plug (.appR v .hole) r') = [] := by
+            rw [lowPathTriples_eq_of_findRedex hFind']
+            simp [compFrames, plug, compTriples, hC', hvC]
+          have hLowOld : lowPathTriples ell (plug (.appR v .hole) r) = [] := by
+            rw [hLowE, hCF0]
+            simp only [List.filter_nil, List.nil_append]
+            rw [lowPathTriples_eq_of_findRedex hFind1, hCleanR]
+            simp [compFrames]
+          left
+          refine ⟨by rw [hLowNew, hLowOld], ?_⟩
+          intro E0 r0 h0
+          rw [hFind'] at h0
+          simp only [Option.some.injEq, Prod.mk.injEq] at h0
+          obtain ⟨rfl, rfl⟩ := h0
+          have hCT : compTriples (.app v (plug (.hole) r')) = [] := by
+            simp [plug, compTriples, hC', hvC]
+          exact ⟨rfl, Or.inl hCT⟩
+        · have hStopF : isRedex (.app v (plug E1 r')) = false := by simpa using hStop
+          have hValV : isValue v = true := findRedex_appR_value hFind
+          have hFind' : findRedex (plug (.appR v E1) r') =
+            (findRedex (plug E1 r')).map fun (E', r') => (.appR v E', r') := by
+            simp only [plug, findRedex, hStopF, if_false, findRedexInner, findRedex, hValV, if_true]
+          by_cases hNone : findRedex (plug E1 r') = none
+          · right; right
+            rw [hFind', hNone]
+            simp
+          · obtain ⟨⟨E1', r''⟩, h1'⟩ := exists_some_of_ne_none hNone
+            have hFind'' : findRedex (plug (.appR v E1) r') = some (.appR v E1', r'') := by
+              rw [hFind', h1']
+              simp
+            have hEq : lowPathTriples ell (plug (.appR v E1) r) = lowPathTriples ell (plug E1 r) := by
+              rw [lowPathTriples_eq_of_findRedex hFind, lowPathTriples_eq_of_findRedex hFind1]
+              simp only [compFrames]
+            rcases hIH with ⟨hLow1, hPC1⟩ | ⟨l1, l3, l2, v, hReq, hv2, hLow, L, hLast⟩ | hStuck1
+            · left
+              refine ⟨?_, ?_⟩
+              · have hNew : lowPathTriples ell (plug (.appR v E1) r') = lowPathTriples ell (plug E1 r') := by
+                  rw [lowPathTriples_eq_of_findRedex hFind'', lowPathTriples_eq_of_findRedex h1']
+                  simp only [compFrames]
+                rw [hNew, hLow1, hEq]
+              · intro E0 r0 h0
+                rw [hFind''] at h0
+                simp only [Option.some.injEq, Prod.mk.injEq] at h0
+                obtain ⟨rfl, rfl⟩ := h0
+                have hPC := hPC1 _ _ h1'
+                exact ⟨by simp [ECtxClean, hPC.1, hvC], hPC.2⟩
+            · right; left
+              refine ⟨l1, l3, l2, v, hReq, hv2, hLow, L, ?_⟩
+              rw [hEq, hLast]
+            · right; right
+              rw [hFind', hStuck1]
+              simp
+    | unlabelC E1 ih =>
+        have hFind1 : findRedex (plug E1 r) = some (E1, r) :=
+          findRedex_suffix (.unlabelC .hole) hFind rfl
+        have hClean1 : ECtxClean E1 = true :=
+          ECtxClean_comp_inner (E1 := .unlabelC .hole) (E2 := E1) hClean
+        have hPath1 : PathClean (plug E1 r) :=
+          PathClean_plug_suffix (E1 := .unlabelC .hole) hFind hPath rfl
+        have hCF : compFrames (.unlabelC E1) = compFrames (.unlabelC .hole) ++ compFrames E1 :=
+          compFrames_comp (.unlabelC .hole) E1
+        have hCF0 : compFrames (.unlabelC .hole) = [] := rfl
+        have hLowE : lowPathTriples ell (plug (.unlabelC E1) r) =
+            (compFrames (.unlabelC .hole)).filter (fun x => labelLeDec x.1 ell) ++
+              lowPathTriples ell (plug E1 r) := by
+          rw [lowPathTriples_eq_of_findRedex hFind, lowPathTriples_eq_of_findRedex hFind1, hCF,
+              List.filter_append, List.append_assoc]
+        have hIH := ih hFind1 hClean1 hPath1
+        by_cases hStop : isRedex (.unlabel (plug E1 r')) = true
+        · have hFind' : findRedex (plug (.unlabelC E1) r') =
+              some (.hole, .unlabel (plug E1 r')) := by
+            simp [plug, findRedex, hStop]
+          have hVal : isValue (plug E1 r') = true := isRedex_unlabel hStop
+          obtain ⟨hE1eq, hValR'⟩ := (isValue_plug).mp hVal
+          subst hE1eq
+          have hC' : compTriples r' = [] := by
+            rcases hRest with ⟨h, -⟩ | ⟨l1, l3, l2, t, hr'eq, -, -, -⟩
+            · exact h
+            · rw [hr'eq] at hValR'
+              simp [isValue] at hValR'
+          have hLowNew : lowPathTriples ell (plug (.unlabelC .hole) r') = [] := by
+            rw [lowPathTriples_eq_of_findRedex hFind']
+            simp [compFrames, plug, compTriples, hC']
+          have hLowOld : lowPathTriples ell (plug (.unlabelC .hole) r) = [] := by
+            rw [hLowE, hCF0]
+            simp only [List.filter_nil, List.nil_append]
+            rw [lowPathTriples_eq_of_findRedex hFind1, hCleanR]
+            simp [compFrames]
+          left
+          refine ⟨by rw [hLowNew, hLowOld], ?_⟩
+          intro E0 r0 h0
+          rw [hFind'] at h0
+          simp only [Option.some.injEq, Prod.mk.injEq] at h0
+          obtain ⟨rfl, rfl⟩ := h0
+          have hCT : compTriples (.unlabel (plug (.hole) r')) = [] := by
+            simp [plug, compTriples, hC']
+          exact ⟨rfl, Or.inl hCT⟩
+        · have hStopF : isRedex (.unlabel (plug E1 r')) = false := by simpa using hStop
+          have hFind' : findRedex (plug (.unlabelC E1) r') =
+            (findRedex (plug E1 r')).map fun (E', r') => (.unlabelC E', r') := by
+            simp only [plug, findRedex, hStopF, if_false, findRedexInner, findRedex]
+          by_cases hNone : findRedex (plug E1 r') = none
+          · right; right
+            rw [hFind', hNone]
+            simp
+          · obtain ⟨⟨E1', r''⟩, h1'⟩ := exists_some_of_ne_none hNone
+            have hFind'' : findRedex (plug (.unlabelC E1) r') = some (.unlabelC E1', r'') := by
+              rw [hFind', h1']
+              simp
+            have hEq : lowPathTriples ell (plug (.unlabelC E1) r) = lowPathTriples ell (plug E1 r) := by
+              rw [lowPathTriples_eq_of_findRedex hFind, lowPathTriples_eq_of_findRedex hFind1]
+              simp only [compFrames]
+            rcases hIH with ⟨hLow1, hPC1⟩ | ⟨l1, l3, l2, v, hReq, hv2, hLow, L, hLast⟩ | hStuck1
+            · left
+              refine ⟨?_, ?_⟩
+              · have hNew : lowPathTriples ell (plug (.unlabelC E1) r') = lowPathTriples ell (plug E1 r') := by
+                  rw [lowPathTriples_eq_of_findRedex hFind'', lowPathTriples_eq_of_findRedex h1']
+                  simp only [compFrames]
+                rw [hNew, hLow1, hEq]
+              · intro E0 r0 h0
+                rw [hFind''] at h0
+                simp only [Option.some.injEq, Prod.mk.injEq] at h0
+                obtain ⟨rfl, rfl⟩ := h0
+                have hPC := hPC1 _ _ h1'
+                exact ⟨by simp [ECtxClean, hPC.1], hPC.2⟩
+            · right; left
+              refine ⟨l1, l3, l2, v, hReq, hv2, hLow, L, ?_⟩
+              rw [hEq, hLast]
+            · right; right
+              rw [hFind', hStuck1]
+              simp
+    | lowerClearanceC E1 ih =>
+        have hFind1 : findRedex (plug E1 r) = some (E1, r) :=
+          findRedex_suffix (.lowerClearanceC .hole) hFind rfl
+        have hClean1 : ECtxClean E1 = true :=
+          ECtxClean_comp_inner (E1 := .lowerClearanceC .hole) (E2 := E1) hClean
+        have hPath1 : PathClean (plug E1 r) :=
+          PathClean_plug_suffix (E1 := .lowerClearanceC .hole) hFind hPath rfl
+        have hCF : compFrames (.lowerClearanceC E1) = compFrames (.lowerClearanceC .hole) ++ compFrames E1 :=
+          compFrames_comp (.lowerClearanceC .hole) E1
+        have hCF0 : compFrames (.lowerClearanceC .hole) = [] := rfl
+        have hLowE : lowPathTriples ell (plug (.lowerClearanceC E1) r) =
+            (compFrames (.lowerClearanceC .hole)).filter (fun x => labelLeDec x.1 ell) ++
+              lowPathTriples ell (plug E1 r) := by
+          rw [lowPathTriples_eq_of_findRedex hFind, lowPathTriples_eq_of_findRedex hFind1, hCF,
+              List.filter_append, List.append_assoc]
+        have hIH := ih hFind1 hClean1 hPath1
+        by_cases hStop : isRedex (.lowerClearance (plug E1 r')) = true
+        · have hFind' : findRedex (plug (.lowerClearanceC E1) r') =
+              some (.hole, .lowerClearance (plug E1 r')) := by
+            simp [plug, findRedex, hStop]
+          have hVal : isValue (plug E1 r') = true := isRedex_lowerClearance hStop
+          obtain ⟨hE1eq, hValR'⟩ := (isValue_plug).mp hVal
+          subst hE1eq
+          have hC' : compTriples r' = [] := by
+            rcases hRest with ⟨h, -⟩ | ⟨l1, l3, l2, t, hr'eq, -, -, -⟩
+            · exact h
+            · rw [hr'eq] at hValR'
+              simp [isValue] at hValR'
+          have hLowNew : lowPathTriples ell (plug (.lowerClearanceC .hole) r') = [] := by
+            rw [lowPathTriples_eq_of_findRedex hFind']
+            simp [compFrames, plug, compTriples, hC']
+          have hLowOld : lowPathTriples ell (plug (.lowerClearanceC .hole) r) = [] := by
+            rw [hLowE, hCF0]
+            simp only [List.filter_nil, List.nil_append]
+            rw [lowPathTriples_eq_of_findRedex hFind1, hCleanR]
+            simp [compFrames]
+          left
+          refine ⟨by rw [hLowNew, hLowOld], ?_⟩
+          intro E0 r0 h0
+          rw [hFind'] at h0
+          simp only [Option.some.injEq, Prod.mk.injEq] at h0
+          obtain ⟨rfl, rfl⟩ := h0
+          have hCT : compTriples (.lowerClearance (plug (.hole) r')) = [] := by
+            simp [plug, compTriples, hC']
+          exact ⟨rfl, Or.inl hCT⟩
+        · have hStopF : isRedex (.lowerClearance (plug E1 r')) = false := by simpa using hStop
+          have hFind' : findRedex (plug (.lowerClearanceC E1) r') =
+            (findRedex (plug E1 r')).map fun (E', r') => (.lowerClearanceC E', r') := by
+            simp only [plug, findRedex, hStopF, if_false, findRedexInner, findRedex]
+          by_cases hNone : findRedex (plug E1 r') = none
+          · right; right
+            rw [hFind', hNone]
+            simp
+          · obtain ⟨⟨E1', r''⟩, h1'⟩ := exists_some_of_ne_none hNone
+            have hFind'' : findRedex (plug (.lowerClearanceC E1) r') = some (.lowerClearanceC E1', r'') := by
+              rw [hFind', h1']
+              simp
+            have hEq : lowPathTriples ell (plug (.lowerClearanceC E1) r) = lowPathTriples ell (plug E1 r) := by
+              rw [lowPathTriples_eq_of_findRedex hFind, lowPathTriples_eq_of_findRedex hFind1]
+              simp only [compFrames]
+            rcases hIH with ⟨hLow1, hPC1⟩ | ⟨l1, l3, l2, v, hReq, hv2, hLow, L, hLast⟩ | hStuck1
+            · left
+              refine ⟨?_, ?_⟩
+              · have hNew : lowPathTriples ell (plug (.lowerClearanceC E1) r') = lowPathTriples ell (plug E1 r') := by
+                  rw [lowPathTriples_eq_of_findRedex hFind'', lowPathTriples_eq_of_findRedex h1']
+                  simp only [compFrames]
+                rw [hNew, hLow1, hEq]
+              · intro E0 r0 h0
+                rw [hFind''] at h0
+                simp only [Option.some.injEq, Prod.mk.injEq] at h0
+                obtain ⟨rfl, rfl⟩ := h0
+                have hPC := hPC1 _ _ h1'
+                exact ⟨by simp [ECtxClean, hPC.1], hPC.2⟩
+            · right; left
+              refine ⟨l1, l3, l2, v, hReq, hv2, hLow, L, ?_⟩
+              rw [hEq, hLast]
+            · right; right
+              rw [hFind', hStuck1]
+              simp
+    | toLabeledL E1 t2 ih =>
+        have hFind1 : findRedex (plug E1 r) = some (E1, r) :=
+          findRedex_suffix (.toLabeledL .hole t2) hFind rfl
+        have hClean1 : ECtxClean E1 = true :=
+          ECtxClean_comp_inner (E1 := .toLabeledL .hole t2) (E2 := E1) hClean
+        have hPath1 : PathClean (plug E1 r) :=
+          PathClean_plug_suffix (E1 := .toLabeledL .hole t2) hFind hPath rfl
+        have ht2 : compTriples t2 = [] := by
+          have h := hClean
+          simp only [ECtxClean, Bool.and_eq_true_iff] at h
+          exact list_isEmpty_eq_nil h.2
+        have hCF : compFrames (.toLabeledL E1 t2) = compFrames (.toLabeledL .hole t2) ++ compFrames E1 :=
+          compFrames_comp (.toLabeledL .hole t2) E1
+        have hCF0 : compFrames (.toLabeledL .hole t2) = [] := rfl
+        have hLowE : lowPathTriples ell (plug (.toLabeledL E1 t2) r) =
+            (compFrames (.toLabeledL .hole t2)).filter (fun x => labelLeDec x.1 ell) ++
+              lowPathTriples ell (plug E1 r) := by
+          rw [lowPathTriples_eq_of_findRedex hFind, lowPathTriples_eq_of_findRedex hFind1, hCF,
+              List.filter_append, List.append_assoc]
+        have hIH := ih hFind1 hClean1 hPath1
+        by_cases hStop : isRedex (.toLabeled (plug E1 r') t2) = true
+        · have hFind' : findRedex (plug (.toLabeledL E1 t2) r') =
+              some (.hole, .toLabeled (plug E1 r') t2) := by
+            simp [plug, findRedex, hStop]
+          have hVal : isValue (plug E1 r') = true := isRedex_toLabeled hStop
+          obtain ⟨hE1eq, hValR'⟩ := (isValue_plug).mp hVal
+          subst hE1eq
+          have hC' : compTriples r' = [] := by
+            rcases hRest with ⟨h, -⟩ | ⟨l1, l3, l2, t, hr'eq, -, -, -⟩
+            · exact h
+            · rw [hr'eq] at hValR'
+              simp [isValue] at hValR'
+          have hLowNew : lowPathTriples ell (plug (.toLabeledL .hole t2) r') = [] := by
+            rw [lowPathTriples_eq_of_findRedex hFind']
+            simp [compFrames, plug, compTriples, hC', ht2]
+          have hLowOld : lowPathTriples ell (plug (.toLabeledL .hole t2) r) = [] := by
+            rw [hLowE, hCF0]
+            simp only [List.filter_nil, List.nil_append]
+            rw [lowPathTriples_eq_of_findRedex hFind1, hCleanR]
+            simp [compFrames]
+          left
+          refine ⟨by rw [hLowNew, hLowOld], ?_⟩
+          intro E0 r0 h0
+          rw [hFind'] at h0
+          simp only [Option.some.injEq, Prod.mk.injEq] at h0
+          obtain ⟨rfl, rfl⟩ := h0
+          have hCT : compTriples (.toLabeled (plug (.hole) r') t2) = [] := by
+            simp [plug, compTriples, hC', ht2]
+          exact ⟨rfl, Or.inl hCT⟩
+        · have hStopF : isRedex (.toLabeled (plug E1 r') t2) = false := by simpa using hStop
+          have hFind' : findRedex (plug (.toLabeledL E1 t2) r') =
+            (findRedex (plug E1 r')).map fun (E', r') => (.toLabeledL E' t2, r') := by
+            simp only [plug, findRedex, hStopF, if_false, findRedexInner, findRedex]
+          by_cases hNone : findRedex (plug E1 r') = none
+          · right; right
+            rw [hFind', hNone]
+            simp
+          · obtain ⟨⟨E1', r''⟩, h1'⟩ := exists_some_of_ne_none hNone
+            have hFind'' : findRedex (plug (.toLabeledL E1 t2) r') = some (.toLabeledL E1' t2, r'') := by
+              rw [hFind', h1']
+              simp
+            have hEq : lowPathTriples ell (plug (.toLabeledL E1 t2) r) = lowPathTriples ell (plug E1 r) := by
+              rw [lowPathTriples_eq_of_findRedex hFind, lowPathTriples_eq_of_findRedex hFind1]
+              simp only [compFrames]
+            rcases hIH with ⟨hLow1, hPC1⟩ | ⟨l1, l3, l2, v, hReq, hv2, hLow, L, hLast⟩ | hStuck1
+            · left
+              refine ⟨?_, ?_⟩
+              · have hNew : lowPathTriples ell (plug (.toLabeledL E1 t2) r') = lowPathTriples ell (plug E1 r') := by
+                  rw [lowPathTriples_eq_of_findRedex hFind'', lowPathTriples_eq_of_findRedex h1']
+                  simp only [compFrames]
+                rw [hNew, hLow1, hEq]
+              · intro E0 r0 h0
+                rw [hFind''] at h0
+                simp only [Option.some.injEq, Prod.mk.injEq] at h0
+                obtain ⟨rfl, rfl⟩ := h0
+                have hPC := hPC1 _ _ h1'
+                exact ⟨by simp [ECtxClean, hPC.1, ht2], hPC.2⟩
+            · right; left
+              refine ⟨l1, l3, l2, v, hReq, hv2, hLow, L, ?_⟩
+              rw [hEq, hLast]
+            · right; right
+              rw [hFind', hStuck1]
+              simp
+    | compC l1 l3 l2 E1 ih =>
+        have hFind1 : findRedex (plug E1 r) = some (E1, r) :=
+          findRedex_suffix (.compC l1 l3 l2 .hole) hFind rfl
+        have hClean1 : ECtxClean E1 = true :=
+          ECtxClean_comp_inner (E1 := .compC l1 l3 l2 .hole) (E2 := E1) hClean
+        have hPath1 : PathClean (plug E1 r) :=
+          PathClean_plug_suffix (E1 := .compC l1 l3 l2 .hole) hFind hPath rfl
+        have hCF : compFrames (.compC l1 l3 l2 E1) = compFrames (.compC l1 l3 l2 .hole) ++ compFrames E1 :=
+          compFrames_comp (.compC l1 l3 l2 .hole) E1
+        have _hCF0 : compFrames (.compC l1 l3 l2 .hole) = [(l1, l3, l2)] := rfl
+        have hLowE : lowPathTriples ell (plug (.compC l1 l3 l2 E1) r) =
+            (compFrames (.compC l1 l3 l2 .hole)).filter (fun x => labelLeDec x.1 ell) ++
+              lowPathTriples ell (plug E1 r) := by
+          rw [lowPathTriples_eq_of_findRedex hFind, lowPathTriples_eq_of_findRedex hFind1, hCF,
+              List.filter_append, List.append_assoc]
+        have hIH := ih hFind1 hClean1 hPath1
+        by_cases hStop : isRedex (.comp l1 l3 l2 (plug E1 r')) = true
+        · have hDone : ∃ v, plug E1 r' = .done v := isRedex_comp_of_done hStop
+          obtain ⟨v, hDoneV⟩ := hDone
+          obtain ⟨hE1eq, hR'eq⟩ := plug_eq_done hDoneV
+          subst hE1eq
+          subst hR'eq
+          have hC' : compTriples (.done v) = [] := by
+            rcases hRest with ⟨h, -⟩ | ⟨l1', l3', l2', t, hr'eq, -, -, -⟩
+            · exact h
+            · simp at hr'eq
+          have hCv : compTriples v = [] := by simpa [compTriples] using hC'
+          have hFind' : findRedex (plug (.compC l1 l3 l2 .hole) (.done v)) =
+              some (.hole, .comp l1 l3 l2 (.done v)) := by
+            simp [plug, findRedex, isRedex_comp_done]
+          have hLowNew : lowPathTriples ell (plug (.compC l1 l3 l2 .hole) (.done v)) =
+              (compFrames (.compC l1 l3 l2 .hole)).filter (fun x => labelLeDec x.1 ell) := by
+            rw [lowPathTriples_eq_of_findRedex hFind']
+            simp [compFrames, compTriples, hCv]
+          have hLowOld : lowPathTriples ell (plug (.compC l1 l3 l2 .hole) r) =
+              (compFrames (.compC l1 l3 l2 .hole)).filter (fun x => labelLeDec x.1 ell) := by
+            rw [hLowE]
+            rw [lowPathTriples_eq_of_findRedex hFind1, hCleanR]
+            simp [compFrames]
+          left
+          refine ⟨by rw [hLowNew, hLowOld], ?_⟩
+          intro E0 r0 h0
+          rw [hFind'] at h0
+          simp only [Option.some.injEq, Prod.mk.injEq] at h0
+          obtain ⟨rfl, rfl⟩ := h0
+          exact ⟨rfl, Or.inr ⟨l1, l3, l2, v, rfl, hCv⟩⟩
+        · have hStopF : isRedex (.comp l1 l3 l2 (plug E1 r')) = false := by simpa using hStop
+          have hFind' : findRedex (plug (.compC l1 l3 l2 E1) r') =
+            (findRedex (plug E1 r')).map fun (E', r') => (.compC l1 l3 l2 E', r') := by
+            simp only [plug, findRedex, hStopF, if_false, findRedexInner, findRedex]
+          by_cases hNone : findRedex (plug E1 r') = none
+          · right; right
+            rw [hFind', hNone]
+            simp
+          · obtain ⟨⟨E1', r''⟩, h1'⟩ := exists_some_of_ne_none hNone
+            have hFind'' : findRedex (plug (.compC l1 l3 l2 E1) r') = some (.compC l1 l3 l2 E1', r'') := by
+              rw [hFind', h1']
+              simp
+            have hCF' : compFrames (.compC l1 l3 l2 E1') = compFrames (.compC l1 l3 l2 .hole) ++ compFrames E1' :=
+              compFrames_comp (.compC l1 l3 l2 .hole) E1'
+            have hNew : lowPathTriples ell (plug (.compC l1 l3 l2 E1) r') =
+              (compFrames (.compC l1 l3 l2 .hole)).filter (fun x => labelLeDec x.1 ell) ++ lowPathTriples ell (plug E1 r') := by
+              rw [lowPathTriples_eq_of_findRedex hFind'', lowPathTriples_eq_of_findRedex h1', hCF',
+                List.filter_append, List.append_assoc]
+            rcases hIH with ⟨hLow1, hPC1⟩ | ⟨l1', l3', l2', v, hReq, hv2, hLow, L, hLast⟩ | hStuck1
+            · left
+              refine ⟨?_, ?_⟩
+              · rw [hNew, hLow1, hLowE]
+              · intro E0 r0 h0
+                rw [hFind''] at h0
+                simp only [Option.some.injEq, Prod.mk.injEq] at h0
+                obtain ⟨rfl, rfl⟩ := h0
+                have hPC := hPC1 _ _ h1'
+                exact ⟨by simp [ECtxClean, hPC.1], hPC.2⟩
+            · right; left
+              refine ⟨l1', l3', l2', v, hReq, hv2, hLow, (compFrames (.compC l1 l3 l2 .hole)).filter (fun x => labelLeDec x.1 ell) ++ L, ?_⟩
+              rw [hLowE, hLast, List.append_assoc]
+            · right; right
+              rw [hFind', hStuck1]
+              simp
+    | storeL E1 t2 ih =>
+        have hFind1 : findRedex (plug E1 r) = some (E1, r) :=
+          findRedex_suffix (.storeL .hole t2) hFind rfl
+        have hClean1 : ECtxClean E1 = true :=
+          ECtxClean_comp_inner (E1 := .storeL .hole t2) (E2 := E1) hClean
+        have hPath1 : PathClean (plug E1 r) :=
+          PathClean_plug_suffix (E1 := .storeL .hole t2) hFind hPath rfl
+        have ht2 : compTriples t2 = [] := by
+          have h := hClean
+          simp only [ECtxClean, Bool.and_eq_true_iff] at h
+          exact list_isEmpty_eq_nil h.2
+        have hCF : compFrames (.storeL E1 t2) = compFrames (.storeL .hole t2) ++ compFrames E1 :=
+          compFrames_comp (.storeL .hole t2) E1
+        have hCF0 : compFrames (.storeL .hole t2) = [] := rfl
+        have hLowE : lowPathTriples ell (plug (.storeL E1 t2) r) =
+            (compFrames (.storeL .hole t2)).filter (fun x => labelLeDec x.1 ell) ++
+              lowPathTriples ell (plug E1 r) := by
+          rw [lowPathTriples_eq_of_findRedex hFind, lowPathTriples_eq_of_findRedex hFind1, hCF,
+              List.filter_append, List.append_assoc]
+        have hIH := ih hFind1 hClean1 hPath1
+        by_cases hStop : isRedex (.store (plug E1 r') t2) = true
+        · have hFind' : findRedex (plug (.storeL E1 t2) r') =
+              some (.hole, .store (plug E1 r') t2) := by
+            simp [plug, findRedex, hStop]
+          have hVal : isValue (plug E1 r') = true := isRedex_storeL hStop
+          obtain ⟨hE1eq, hValR'⟩ := (isValue_plug).mp hVal
+          subst hE1eq
+          have hC' : compTriples r' = [] := by
+            rcases hRest with ⟨h, -⟩ | ⟨l1, l3, l2, t, hr'eq, -, -, -⟩
+            · exact h
+            · rw [hr'eq] at hValR'
+              simp [isValue] at hValR'
+          have hLowNew : lowPathTriples ell (plug (.storeL .hole t2) r') = [] := by
+            rw [lowPathTriples_eq_of_findRedex hFind']
+            simp [compFrames, plug, compTriples, hC', ht2]
+          have hLowOld : lowPathTriples ell (plug (.storeL .hole t2) r) = [] := by
+            rw [hLowE, hCF0]
+            simp only [List.filter_nil, List.nil_append]
+            rw [lowPathTriples_eq_of_findRedex hFind1, hCleanR]
+            simp [compFrames]
+          left
+          refine ⟨by rw [hLowNew, hLowOld], ?_⟩
+          intro E0 r0 h0
+          rw [hFind'] at h0
+          simp only [Option.some.injEq, Prod.mk.injEq] at h0
+          obtain ⟨rfl, rfl⟩ := h0
+          have hCT : compTriples (.store (plug (.hole) r') t2) = [] := by
+            simp [plug, compTriples, hC', ht2]
+          exact ⟨rfl, Or.inl hCT⟩
+        · have hStopF : isRedex (.store (plug E1 r') t2) = false := by simpa using hStop
+          by_cases hv : isValue (plug E1 r') = true
+          · obtain ⟨hE1eq, hValR'⟩ := (isValue_plug).mp hv
+            subst hE1eq
+            simp only [plug] at hStopF hv
+            have hC' : compTriples r' = [] := by
+              rcases hRest with ⟨h, -⟩ | ⟨l1, l3, l2, t, hr'eq, -, -, -⟩
+              · exact h
+              · rw [hr'eq] at hValR'
+                simp [isValue] at hValR'
+            have hFind' : findRedex (plug (.storeL .hole t2) r') =
+                (findRedex t2).map fun (E2, r2) => (.storeR (plug (.hole) r') E2, r2) := by
+              simp only [plug, findRedex, hStopF, if_false, findRedexInner, findRedex, hv, if_true]
+            by_cases hNone : findRedex t2 = none
+            · right; right
+              rw [hFind', hNone]
+              simp
+            · obtain ⟨⟨E2', r2⟩, hT2⟩ := exists_some_of_ne_none hNone
+              have hNC := findRedex_noComp ht2 hT2
+              have hCF2 : compFrames E2' = [] := compFrames_of_noComp ht2 hT2
+              have hFind'' : findRedex (plug (.storeL .hole t2) r') =
+                  some (.storeR (plug (.hole) r') E2', r2) := by
+                rw [hFind', hT2]
+                simp
+              have hLowNew : lowPathTriples ell (plug (.storeL .hole t2) r') = [] := by
+                rw [lowPathTriples_eq_of_findRedex hFind'']
+                simp only [compFrames]
+                rw [hCF2, hNC.2]
+                simp
+              have hLowOld : lowPathTriples ell (plug (.storeL .hole t2) r) = [] := by
+                rw [hLowE, hCF0]
+                simp only [List.filter_nil, List.nil_append]
+                rw [lowPathTriples_eq_of_findRedex hFind1, hCleanR]
+                simp [compFrames]
+              left
+              refine ⟨by rw [hLowNew, hLowOld], ?_⟩
+              intro E0 r0 h0
+              rw [hFind''] at h0
+              simp only [Option.some.injEq, Prod.mk.injEq] at h0
+              obtain ⟨rfl, rfl⟩ := h0
+              have hCTP : compTriples (plug (.hole) r') = [] := by
+                simp [plug, compTriples_plug_eq, hC']
+              exact ⟨by rw [show ECtxClean (.storeR (plug (.hole) r') E2') = ((compTriples (plug (.hole) r')).isEmpty && ECtxClean E2') from rfl, Bool.and_eq_true_iff]; exact ⟨by simp [hCTP], hNC.1⟩, Or.inl hNC.2⟩
+          · have hvF : isValue (plug E1 r') = false := by simpa using hv
+            have hFind' : findRedex (plug (.storeL E1 t2) r') =
+              (findRedex (plug E1 r')).map fun (E', r') => (.storeL E' t2, r') := by
+              simp only [plug, findRedex, hStopF, if_false, findRedexInner, findRedex, hvF, if_false]
+            by_cases hNone : findRedex (plug E1 r') = none
+            · right; right
+              rw [hFind', hNone]
+              simp
+            · obtain ⟨⟨E1', r''⟩, h1'⟩ := exists_some_of_ne_none hNone
+              have hFind'' : findRedex (plug (.storeL E1 t2) r') = some (.storeL E1' t2, r'') := by
+                rw [hFind', h1']
+                simp
+              have hEq : lowPathTriples ell (plug (.storeL E1 t2) r) = lowPathTriples ell (plug E1 r) := by
+                rw [lowPathTriples_eq_of_findRedex hFind, lowPathTriples_eq_of_findRedex hFind1]
+                simp only [compFrames]
+              rcases hIH with ⟨hLow1, hPC1⟩ | ⟨l1, l3, l2, v, hReq, hv2, hLow, L, hLast⟩ | hStuck1
+              · left
+                refine ⟨?_, ?_⟩
+                · have hNew : lowPathTriples ell (plug (.storeL E1 t2) r') = lowPathTriples ell (plug E1 r') := by
+                    rw [lowPathTriples_eq_of_findRedex hFind'', lowPathTriples_eq_of_findRedex h1']
+                    simp only [compFrames]
+                  rw [hNew, hLow1, hEq]
+                · intro E0 r0 h0
+                  rw [hFind''] at h0
+                  simp only [Option.some.injEq, Prod.mk.injEq] at h0
+                  obtain ⟨rfl, rfl⟩ := h0
+                  have hPC := hPC1 _ _ h1'
+                  exact ⟨by simp [ECtxClean, hPC.1, ht2], hPC.2⟩
+              · right; left
+                refine ⟨l1, l3, l2, v, hReq, hv2, hLow, L, ?_⟩
+                rw [hEq, hLast]
+              · right; right
+                rw [hFind', hStuck1]
+                simp
+    | storeR v E1 ih =>
+        have hFind1 : findRedex (plug E1 r) = some (E1, r) :=
+          findRedex_suffix (.storeR v .hole) hFind rfl
+        have hClean1 : ECtxClean E1 = true :=
+          ECtxClean_comp_inner (E1 := .storeR v .hole) (E2 := E1) hClean
+        have hPath1 : PathClean (plug E1 r) :=
+          PathClean_plug_suffix (E1 := .storeR v .hole) hFind hPath rfl
+        have hvC : compTriples v = [] := by
+          have h := hClean
+          simp only [ECtxClean, Bool.and_eq_true_iff] at h
+          exact list_isEmpty_eq_nil h.1
+        have hCF : compFrames (.storeR v E1) = compFrames (.storeR v .hole) ++ compFrames E1 :=
+          compFrames_comp (.storeR v .hole) E1
+        have hCF0 : compFrames (.storeR v .hole) = [] := rfl
+        have hLowE : lowPathTriples ell (plug (.storeR v E1) r) =
+            (compFrames (.storeR v .hole)).filter (fun x => labelLeDec x.1 ell) ++
+              lowPathTriples ell (plug E1 r) := by
+          rw [lowPathTriples_eq_of_findRedex hFind, lowPathTriples_eq_of_findRedex hFind1, hCF,
+              List.filter_append, List.append_assoc]
+        have hIH := ih hFind1 hClean1 hPath1
+        by_cases hStop : isRedex (.store v (plug E1 r')) = true
+        · have hFind' : findRedex (plug (.storeR v E1) r') =
+              some (.hole, .store v (plug E1 r')) := by
+            simp [plug, findRedex, hStop]
+          have hVal : isValue (plug E1 r') = true := isRedex_storeR hStop
+          obtain ⟨hE1eq, hValR'⟩ := (isValue_plug).mp hVal
+          subst hE1eq
+          have hC' : compTriples r' = [] := by
+            rcases hRest with ⟨h, -⟩ | ⟨l1, l3, l2, t, hr'eq, -, -, -⟩
+            · exact h
+            · rw [hr'eq] at hValR'
+              simp [isValue] at hValR'
+          have hLowNew : lowPathTriples ell (plug (.storeR v .hole) r') = [] := by
+            rw [lowPathTriples_eq_of_findRedex hFind']
+            simp [compFrames, plug, compTriples, hC', hvC]
+          have hLowOld : lowPathTriples ell (plug (.storeR v .hole) r) = [] := by
+            rw [hLowE, hCF0]
+            simp only [List.filter_nil, List.nil_append]
+            rw [lowPathTriples_eq_of_findRedex hFind1, hCleanR]
+            simp [compFrames]
+          left
+          refine ⟨by rw [hLowNew, hLowOld], ?_⟩
+          intro E0 r0 h0
+          rw [hFind'] at h0
+          simp only [Option.some.injEq, Prod.mk.injEq] at h0
+          obtain ⟨rfl, rfl⟩ := h0
+          have hCT : compTriples (.store v (plug (.hole) r')) = [] := by
+            simp [plug, compTriples, hC', hvC]
+          exact ⟨rfl, Or.inl hCT⟩
+        · have hStopF : isRedex (.store v (plug E1 r')) = false := by simpa using hStop
+          have hValV : isValue v = true := findRedex_storeR_value hFind
+          have hFind' : findRedex (plug (.storeR v E1) r') =
+            (findRedex (plug E1 r')).map fun (E', r') => (.storeR v E', r') := by
+            simp only [plug, findRedex, hStopF, if_false, findRedexInner, findRedex, hValV, if_true]
+          by_cases hNone : findRedex (plug E1 r') = none
+          · right; right
+            rw [hFind', hNone]
+            simp
+          · obtain ⟨⟨E1', r''⟩, h1'⟩ := exists_some_of_ne_none hNone
+            have hFind'' : findRedex (plug (.storeR v E1) r') = some (.storeR v E1', r'') := by
+              rw [hFind', h1']
+              simp
+            have hEq : lowPathTriples ell (plug (.storeR v E1) r) = lowPathTriples ell (plug E1 r) := by
+              rw [lowPathTriples_eq_of_findRedex hFind, lowPathTriples_eq_of_findRedex hFind1]
+              simp only [compFrames]
+            rcases hIH with ⟨hLow1, hPC1⟩ | ⟨l1, l3, l2, v, hReq, hv2, hLow, L, hLast⟩ | hStuck1
+            · left
+              refine ⟨?_, ?_⟩
+              · have hNew : lowPathTriples ell (plug (.storeR v E1) r') = lowPathTriples ell (plug E1 r') := by
+                  rw [lowPathTriples_eq_of_findRedex hFind'', lowPathTriples_eq_of_findRedex h1']
+                  simp only [compFrames]
+                rw [hNew, hLow1, hEq]
+              · intro E0 r0 h0
+                rw [hFind''] at h0
+                simp only [Option.some.injEq, Prod.mk.injEq] at h0
+                obtain ⟨rfl, rfl⟩ := h0
+                have hPC := hPC1 _ _ h1'
+                exact ⟨by simp [ECtxClean, hPC.1, hvC], hPC.2⟩
+            · right; left
+              refine ⟨l1, l3, l2, v, hReq, hv2, hLow, L, ?_⟩
+              rw [hEq, hLast]
+            · right; right
+              rw [hFind', hStuck1]
+              simp
+    | fetchL E1 t2 ih =>
+        have hFind1 : findRedex (plug E1 r) = some (E1, r) :=
+          findRedex_suffix (.fetchL .hole t2) hFind rfl
+        have hClean1 : ECtxClean E1 = true :=
+          ECtxClean_comp_inner (E1 := .fetchL .hole t2) (E2 := E1) hClean
+        have hPath1 : PathClean (plug E1 r) :=
+          PathClean_plug_suffix (E1 := .fetchL .hole t2) hFind hPath rfl
+        have ht2 : compTriples t2 = [] := by
+          have h := hClean
+          simp only [ECtxClean, Bool.and_eq_true_iff] at h
+          exact list_isEmpty_eq_nil h.2
+        have hCF : compFrames (.fetchL E1 t2) = compFrames (.fetchL .hole t2) ++ compFrames E1 :=
+          compFrames_comp (.fetchL .hole t2) E1
+        have hCF0 : compFrames (.fetchL .hole t2) = [] := rfl
+        have hLowE : lowPathTriples ell (plug (.fetchL E1 t2) r) =
+            (compFrames (.fetchL .hole t2)).filter (fun x => labelLeDec x.1 ell) ++
+              lowPathTriples ell (plug E1 r) := by
+          rw [lowPathTriples_eq_of_findRedex hFind, lowPathTriples_eq_of_findRedex hFind1, hCF,
+              List.filter_append, List.append_assoc]
+        have hIH := ih hFind1 hClean1 hPath1
+        by_cases hStop : isRedex (.fetch (plug E1 r') t2) = true
+        · have hFind' : findRedex (plug (.fetchL E1 t2) r') =
+              some (.hole, .fetch (plug E1 r') t2) := by
+            simp [plug, findRedex, hStop]
+          have hVal : isValue (plug E1 r') = true := isRedex_fetchL hStop
+          obtain ⟨hE1eq, hValR'⟩ := (isValue_plug).mp hVal
+          subst hE1eq
+          have hC' : compTriples r' = [] := by
+            rcases hRest with ⟨h, -⟩ | ⟨l1, l3, l2, t, hr'eq, -, -, -⟩
+            · exact h
+            · rw [hr'eq] at hValR'
+              simp [isValue] at hValR'
+          have hLowNew : lowPathTriples ell (plug (.fetchL .hole t2) r') = [] := by
+            rw [lowPathTriples_eq_of_findRedex hFind']
+            simp [compFrames, plug, compTriples, hC', ht2]
+          have hLowOld : lowPathTriples ell (plug (.fetchL .hole t2) r) = [] := by
+            rw [hLowE, hCF0]
+            simp only [List.filter_nil, List.nil_append]
+            rw [lowPathTriples_eq_of_findRedex hFind1, hCleanR]
+            simp [compFrames]
+          left
+          refine ⟨by rw [hLowNew, hLowOld], ?_⟩
+          intro E0 r0 h0
+          rw [hFind'] at h0
+          simp only [Option.some.injEq, Prod.mk.injEq] at h0
+          obtain ⟨rfl, rfl⟩ := h0
+          have hCT : compTriples (.fetch (plug (.hole) r') t2) = [] := by
+            simp [plug, compTriples, hC', ht2]
+          exact ⟨rfl, Or.inl hCT⟩
+        · have hStopF : isRedex (.fetch (plug E1 r') t2) = false := by simpa using hStop
+          by_cases hv : isValue (plug E1 r') = true
+          · obtain ⟨hE1eq, hValR'⟩ := (isValue_plug).mp hv
+            subst hE1eq
+            simp only [plug] at hStopF hv
+            have hC' : compTriples r' = [] := by
+              rcases hRest with ⟨h, -⟩ | ⟨l1, l3, l2, t, hr'eq, -, -, -⟩
+              · exact h
+              · rw [hr'eq] at hValR'
+                simp [isValue] at hValR'
+            have hFind' : findRedex (plug (.fetchL .hole t2) r') =
+                (findRedex t2).map fun (E2, r2) => (.fetchR (plug (.hole) r') E2, r2) := by
+              simp only [plug, findRedex, hStopF, if_false, findRedexInner, findRedex, hv, if_true]
+            by_cases hNone : findRedex t2 = none
+            · right; right
+              rw [hFind', hNone]
+              simp
+            · obtain ⟨⟨E2', r2⟩, hT2⟩ := exists_some_of_ne_none hNone
+              have hNC := findRedex_noComp ht2 hT2
+              have hCF2 : compFrames E2' = [] := compFrames_of_noComp ht2 hT2
+              have hFind'' : findRedex (plug (.fetchL .hole t2) r') =
+                  some (.fetchR (plug (.hole) r') E2', r2) := by
+                rw [hFind', hT2]
+                simp
+              have hLowNew : lowPathTriples ell (plug (.fetchL .hole t2) r') = [] := by
+                rw [lowPathTriples_eq_of_findRedex hFind'']
+                simp only [compFrames]
+                rw [hCF2, hNC.2]
+                simp
+              have hLowOld : lowPathTriples ell (plug (.fetchL .hole t2) r) = [] := by
+                rw [hLowE, hCF0]
+                simp only [List.filter_nil, List.nil_append]
+                rw [lowPathTriples_eq_of_findRedex hFind1, hCleanR]
+                simp [compFrames]
+              left
+              refine ⟨by rw [hLowNew, hLowOld], ?_⟩
+              intro E0 r0 h0
+              rw [hFind''] at h0
+              simp only [Option.some.injEq, Prod.mk.injEq] at h0
+              obtain ⟨rfl, rfl⟩ := h0
+              have hCTP : compTriples (plug (.hole) r') = [] := by
+                simp [plug, compTriples_plug_eq, hC']
+              exact ⟨by rw [show ECtxClean (.fetchR (plug (.hole) r') E2') = ((compTriples (plug (.hole) r')).isEmpty && ECtxClean E2') from rfl, Bool.and_eq_true_iff]; exact ⟨by simp [hCTP], hNC.1⟩, Or.inl hNC.2⟩
+          · have hvF : isValue (plug E1 r') = false := by simpa using hv
+            have hFind' : findRedex (plug (.fetchL E1 t2) r') =
+              (findRedex (plug E1 r')).map fun (E', r') => (.fetchL E' t2, r') := by
+              simp only [plug, findRedex, hStopF, if_false, findRedexInner, findRedex, hvF, if_false]
+            by_cases hNone : findRedex (plug E1 r') = none
+            · right; right
+              rw [hFind', hNone]
+              simp
+            · obtain ⟨⟨E1', r''⟩, h1'⟩ := exists_some_of_ne_none hNone
+              have hFind'' : findRedex (plug (.fetchL E1 t2) r') = some (.fetchL E1' t2, r'') := by
+                rw [hFind', h1']
+                simp
+              have hEq : lowPathTriples ell (plug (.fetchL E1 t2) r) = lowPathTriples ell (plug E1 r) := by
+                rw [lowPathTriples_eq_of_findRedex hFind, lowPathTriples_eq_of_findRedex hFind1]
+                simp only [compFrames]
+              rcases hIH with ⟨hLow1, hPC1⟩ | ⟨l1, l3, l2, v, hReq, hv2, hLow, L, hLast⟩ | hStuck1
+              · left
+                refine ⟨?_, ?_⟩
+                · have hNew : lowPathTriples ell (plug (.fetchL E1 t2) r') = lowPathTriples ell (plug E1 r') := by
+                    rw [lowPathTriples_eq_of_findRedex hFind'', lowPathTriples_eq_of_findRedex h1']
+                    simp only [compFrames]
+                  rw [hNew, hLow1, hEq]
+                · intro E0 r0 h0
+                  rw [hFind''] at h0
+                  simp only [Option.some.injEq, Prod.mk.injEq] at h0
+                  obtain ⟨rfl, rfl⟩ := h0
+                  have hPC := hPC1 _ _ h1'
+                  exact ⟨by simp [ECtxClean, hPC.1, ht2], hPC.2⟩
+              · right; left
+                refine ⟨l1, l3, l2, v, hReq, hv2, hLow, L, ?_⟩
+                rw [hEq, hLast]
+              · right; right
+                rw [hFind', hStuck1]
+                simp
+    | fetchR v E1 ih =>
+        have hFind1 : findRedex (plug E1 r) = some (E1, r) :=
+          findRedex_suffix (.fetchR v .hole) hFind rfl
+        have hClean1 : ECtxClean E1 = true :=
+          ECtxClean_comp_inner (E1 := .fetchR v .hole) (E2 := E1) hClean
+        have hPath1 : PathClean (plug E1 r) :=
+          PathClean_plug_suffix (E1 := .fetchR v .hole) hFind hPath rfl
+        have hvC : compTriples v = [] := by
+          have h := hClean
+          simp only [ECtxClean, Bool.and_eq_true_iff] at h
+          exact list_isEmpty_eq_nil h.1
+        have hCF : compFrames (.fetchR v E1) = compFrames (.fetchR v .hole) ++ compFrames E1 :=
+          compFrames_comp (.fetchR v .hole) E1
+        have hCF0 : compFrames (.fetchR v .hole) = [] := rfl
+        have hLowE : lowPathTriples ell (plug (.fetchR v E1) r) =
+            (compFrames (.fetchR v .hole)).filter (fun x => labelLeDec x.1 ell) ++
+              lowPathTriples ell (plug E1 r) := by
+          rw [lowPathTriples_eq_of_findRedex hFind, lowPathTriples_eq_of_findRedex hFind1, hCF,
+              List.filter_append, List.append_assoc]
+        have hIH := ih hFind1 hClean1 hPath1
+        by_cases hStop : isRedex (.fetch v (plug E1 r')) = true
+        · have hFind' : findRedex (plug (.fetchR v E1) r') =
+              some (.hole, .fetch v (plug E1 r')) := by
+            simp [plug, findRedex, hStop]
+          have hVal : isValue (plug E1 r') = true := isRedex_fetchR hStop
+          obtain ⟨hE1eq, hValR'⟩ := (isValue_plug).mp hVal
+          subst hE1eq
+          have hC' : compTriples r' = [] := by
+            rcases hRest with ⟨h, -⟩ | ⟨l1, l3, l2, t, hr'eq, -, -, -⟩
+            · exact h
+            · rw [hr'eq] at hValR'
+              simp [isValue] at hValR'
+          have hLowNew : lowPathTriples ell (plug (.fetchR v .hole) r') = [] := by
+            rw [lowPathTriples_eq_of_findRedex hFind']
+            simp [compFrames, plug, compTriples, hC', hvC]
+          have hLowOld : lowPathTriples ell (plug (.fetchR v .hole) r) = [] := by
+            rw [hLowE, hCF0]
+            simp only [List.filter_nil, List.nil_append]
+            rw [lowPathTriples_eq_of_findRedex hFind1, hCleanR]
+            simp [compFrames]
+          left
+          refine ⟨by rw [hLowNew, hLowOld], ?_⟩
+          intro E0 r0 h0
+          rw [hFind'] at h0
+          simp only [Option.some.injEq, Prod.mk.injEq] at h0
+          obtain ⟨rfl, rfl⟩ := h0
+          have hCT : compTriples (.fetch v (plug (.hole) r')) = [] := by
+            simp [plug, compTriples, hC', hvC]
+          exact ⟨rfl, Or.inl hCT⟩
+        · have hStopF : isRedex (.fetch v (plug E1 r')) = false := by simpa using hStop
+          have hValV : isValue v = true := findRedex_fetchR_value hFind
+          have hFind' : findRedex (plug (.fetchR v E1) r') =
+            (findRedex (plug E1 r')).map fun (E', r') => (.fetchR v E', r') := by
+            simp only [plug, findRedex, hStopF, if_false, findRedexInner, findRedex, hValV, if_true]
+          by_cases hNone : findRedex (plug E1 r') = none
+          · right; right
+            rw [hFind', hNone]
+            simp
+          · obtain ⟨⟨E1', r''⟩, h1'⟩ := exists_some_of_ne_none hNone
+            have hFind'' : findRedex (plug (.fetchR v E1) r') = some (.fetchR v E1', r'') := by
+              rw [hFind', h1']
+              simp
+            have hEq : lowPathTriples ell (plug (.fetchR v E1) r) = lowPathTriples ell (plug E1 r) := by
+              rw [lowPathTriples_eq_of_findRedex hFind, lowPathTriples_eq_of_findRedex hFind1]
+              simp only [compFrames]
+            rcases hIH with ⟨hLow1, hPC1⟩ | ⟨l1, l3, l2, v, hReq, hv2, hLow, L, hLast⟩ | hStuck1
+            · left
+              refine ⟨?_, ?_⟩
+              · have hNew : lowPathTriples ell (plug (.fetchR v E1) r') = lowPathTriples ell (plug E1 r') := by
+                  rw [lowPathTriples_eq_of_findRedex hFind'', lowPathTriples_eq_of_findRedex h1']
+                  simp only [compFrames]
+                rw [hNew, hLow1, hEq]
+              · intro E0 r0 h0
+                rw [hFind''] at h0
+                simp only [Option.some.injEq, Prod.mk.injEq] at h0
+                obtain ⟨rfl, rfl⟩ := h0
+                have hPC := hPC1 _ _ h1'
+                exact ⟨by simp [ECtxClean, hPC.1, hvC], hPC.2⟩
+            · right; left
+              refine ⟨l1, l3, l2, v, hReq, hv2, hLow, L, ?_⟩
+              rw [hEq, hLast]
+            · right; right
+              rw [hFind', hStuck1]
+              simp
+    | joinL E1 t2 ih =>
+        have hFind1 : findRedex (plug E1 r) = some (E1, r) :=
+          findRedex_suffix (.joinL .hole t2) hFind rfl
+        have hClean1 : ECtxClean E1 = true :=
+          ECtxClean_comp_inner (E1 := .joinL .hole t2) (E2 := E1) hClean
+        have hPath1 : PathClean (plug E1 r) :=
+          PathClean_plug_suffix (E1 := .joinL .hole t2) hFind hPath rfl
+        have ht2 : compTriples t2 = [] := by
+          have h := hClean
+          simp only [ECtxClean, Bool.and_eq_true_iff] at h
+          exact list_isEmpty_eq_nil h.2
+        have hCF : compFrames (.joinL E1 t2) = compFrames (.joinL .hole t2) ++ compFrames E1 :=
+          compFrames_comp (.joinL .hole t2) E1
+        have hCF0 : compFrames (.joinL .hole t2) = [] := rfl
+        have hLowE : lowPathTriples ell (plug (.joinL E1 t2) r) =
+            (compFrames (.joinL .hole t2)).filter (fun x => labelLeDec x.1 ell) ++
+              lowPathTriples ell (plug E1 r) := by
+          rw [lowPathTriples_eq_of_findRedex hFind, lowPathTriples_eq_of_findRedex hFind1, hCF,
+              List.filter_append, List.append_assoc]
+        have hIH := ih hFind1 hClean1 hPath1
+        by_cases hStop : isRedex (.joinOp (plug E1 r') t2) = true
+        · have hFind' : findRedex (plug (.joinL E1 t2) r') =
+              some (.hole, .joinOp (plug E1 r') t2) := by
+            simp [plug, findRedex, hStop]
+          have hVal : isValue (plug E1 r') = true := isRedex_joinL hStop
+          obtain ⟨hE1eq, hValR'⟩ := (isValue_plug).mp hVal
+          subst hE1eq
+          have hC' : compTriples r' = [] := by
+            rcases hRest with ⟨h, -⟩ | ⟨l1, l3, l2, t, hr'eq, -, -, -⟩
+            · exact h
+            · rw [hr'eq] at hValR'
+              simp [isValue] at hValR'
+          have hLowNew : lowPathTriples ell (plug (.joinL .hole t2) r') = [] := by
+            rw [lowPathTriples_eq_of_findRedex hFind']
+            simp [compFrames, plug, compTriples, hC', ht2]
+          have hLowOld : lowPathTriples ell (plug (.joinL .hole t2) r) = [] := by
+            rw [hLowE, hCF0]
+            simp only [List.filter_nil, List.nil_append]
+            rw [lowPathTriples_eq_of_findRedex hFind1, hCleanR]
+            simp [compFrames]
+          left
+          refine ⟨by rw [hLowNew, hLowOld], ?_⟩
+          intro E0 r0 h0
+          rw [hFind'] at h0
+          simp only [Option.some.injEq, Prod.mk.injEq] at h0
+          obtain ⟨rfl, rfl⟩ := h0
+          have hCT : compTriples (.joinOp (plug (.hole) r') t2) = [] := by
+            simp [plug, compTriples, hC', ht2]
+          exact ⟨rfl, Or.inl hCT⟩
+        · have hStopF : isRedex (.joinOp (plug E1 r') t2) = false := by simpa using hStop
+          by_cases hv : isValue (plug E1 r') = true
+          · obtain ⟨hE1eq, hValR'⟩ := (isValue_plug).mp hv
+            subst hE1eq
+            simp only [plug] at hStopF hv
+            have hC' : compTriples r' = [] := by
+              rcases hRest with ⟨h, -⟩ | ⟨l1, l3, l2, t, hr'eq, -, -, -⟩
+              · exact h
+              · rw [hr'eq] at hValR'
+                simp [isValue] at hValR'
+            have hFind' : findRedex (plug (.joinL .hole t2) r') =
+                (findRedex t2).map fun (E2, r2) => (.joinR (plug (.hole) r') E2, r2) := by
+              simp only [plug, findRedex, hStopF, if_false, findRedexInner, findRedex, hv, if_true]
+            by_cases hNone : findRedex t2 = none
+            · right; right
+              rw [hFind', hNone]
+              simp
+            · obtain ⟨⟨E2', r2⟩, hT2⟩ := exists_some_of_ne_none hNone
+              have hNC := findRedex_noComp ht2 hT2
+              have hCF2 : compFrames E2' = [] := compFrames_of_noComp ht2 hT2
+              have hFind'' : findRedex (plug (.joinL .hole t2) r') =
+                  some (.joinR (plug (.hole) r') E2', r2) := by
+                rw [hFind', hT2]
+                simp
+              have hLowNew : lowPathTriples ell (plug (.joinL .hole t2) r') = [] := by
+                rw [lowPathTriples_eq_of_findRedex hFind'']
+                simp only [compFrames]
+                rw [hCF2, hNC.2]
+                simp
+              have hLowOld : lowPathTriples ell (plug (.joinL .hole t2) r) = [] := by
+                rw [hLowE, hCF0]
+                simp only [List.filter_nil, List.nil_append]
+                rw [lowPathTriples_eq_of_findRedex hFind1, hCleanR]
+                simp [compFrames]
+              left
+              refine ⟨by rw [hLowNew, hLowOld], ?_⟩
+              intro E0 r0 h0
+              rw [hFind''] at h0
+              simp only [Option.some.injEq, Prod.mk.injEq] at h0
+              obtain ⟨rfl, rfl⟩ := h0
+              have hCTP : compTriples (plug (.hole) r') = [] := by
+                simp [plug, compTriples_plug_eq, hC']
+              exact ⟨by rw [show ECtxClean (.joinR (plug (.hole) r') E2') = ((compTriples (plug (.hole) r')).isEmpty && ECtxClean E2') from rfl, Bool.and_eq_true_iff]; exact ⟨by simp [hCTP], hNC.1⟩, Or.inl hNC.2⟩
+          · have hvF : isValue (plug E1 r') = false := by simpa using hv
+            have hFind' : findRedex (plug (.joinL E1 t2) r') =
+              (findRedex (plug E1 r')).map fun (E', r') => (.joinL E' t2, r') := by
+              simp only [plug, findRedex, hStopF, if_false, findRedexInner, findRedex, hvF, if_false]
+            by_cases hNone : findRedex (plug E1 r') = none
+            · right; right
+              rw [hFind', hNone]
+              simp
+            · obtain ⟨⟨E1', r''⟩, h1'⟩ := exists_some_of_ne_none hNone
+              have hFind'' : findRedex (plug (.joinL E1 t2) r') = some (.joinL E1' t2, r'') := by
+                rw [hFind', h1']
+                simp
+              have hEq : lowPathTriples ell (plug (.joinL E1 t2) r) = lowPathTriples ell (plug E1 r) := by
+                rw [lowPathTriples_eq_of_findRedex hFind, lowPathTriples_eq_of_findRedex hFind1]
+                simp only [compFrames]
+              rcases hIH with ⟨hLow1, hPC1⟩ | ⟨l1, l3, l2, v, hReq, hv2, hLow, L, hLast⟩ | hStuck1
+              · left
+                refine ⟨?_, ?_⟩
+                · have hNew : lowPathTriples ell (plug (.joinL E1 t2) r') = lowPathTriples ell (plug E1 r') := by
+                    rw [lowPathTriples_eq_of_findRedex hFind'', lowPathTriples_eq_of_findRedex h1']
+                    simp only [compFrames]
+                  rw [hNew, hLow1, hEq]
+                · intro E0 r0 h0
+                  rw [hFind''] at h0
+                  simp only [Option.some.injEq, Prod.mk.injEq] at h0
+                  obtain ⟨rfl, rfl⟩ := h0
+                  have hPC := hPC1 _ _ h1'
+                  exact ⟨by simp [ECtxClean, hPC.1, ht2], hPC.2⟩
+              · right; left
+                refine ⟨l1, l3, l2, v, hReq, hv2, hLow, L, ?_⟩
+                rw [hEq, hLast]
+              · right; right
+                rw [hFind', hStuck1]
+                simp
+    | joinR v E1 ih =>
+        have hFind1 : findRedex (plug E1 r) = some (E1, r) :=
+          findRedex_suffix (.joinR v .hole) hFind rfl
+        have hClean1 : ECtxClean E1 = true :=
+          ECtxClean_comp_inner (E1 := .joinR v .hole) (E2 := E1) hClean
+        have hPath1 : PathClean (plug E1 r) :=
+          PathClean_plug_suffix (E1 := .joinR v .hole) hFind hPath rfl
+        have hvC : compTriples v = [] := by
+          have h := hClean
+          simp only [ECtxClean, Bool.and_eq_true_iff] at h
+          exact list_isEmpty_eq_nil h.1
+        have hCF : compFrames (.joinR v E1) = compFrames (.joinR v .hole) ++ compFrames E1 :=
+          compFrames_comp (.joinR v .hole) E1
+        have hCF0 : compFrames (.joinR v .hole) = [] := rfl
+        have hLowE : lowPathTriples ell (plug (.joinR v E1) r) =
+            (compFrames (.joinR v .hole)).filter (fun x => labelLeDec x.1 ell) ++
+              lowPathTriples ell (plug E1 r) := by
+          rw [lowPathTriples_eq_of_findRedex hFind, lowPathTriples_eq_of_findRedex hFind1, hCF,
+              List.filter_append, List.append_assoc]
+        have hIH := ih hFind1 hClean1 hPath1
+        by_cases hStop : isRedex (.joinOp v (plug E1 r')) = true
+        · have hFind' : findRedex (plug (.joinR v E1) r') =
+              some (.hole, .joinOp v (plug E1 r')) := by
+            simp [plug, findRedex, hStop]
+          have hVal : isValue (plug E1 r') = true := isRedex_joinR hStop
+          obtain ⟨hE1eq, hValR'⟩ := (isValue_plug).mp hVal
+          subst hE1eq
+          have hC' : compTriples r' = [] := by
+            rcases hRest with ⟨h, -⟩ | ⟨l1, l3, l2, t, hr'eq, -, -, -⟩
+            · exact h
+            · rw [hr'eq] at hValR'
+              simp [isValue] at hValR'
+          have hLowNew : lowPathTriples ell (plug (.joinR v .hole) r') = [] := by
+            rw [lowPathTriples_eq_of_findRedex hFind']
+            simp [compFrames, plug, compTriples, hC', hvC]
+          have hLowOld : lowPathTriples ell (plug (.joinR v .hole) r) = [] := by
+            rw [hLowE, hCF0]
+            simp only [List.filter_nil, List.nil_append]
+            rw [lowPathTriples_eq_of_findRedex hFind1, hCleanR]
+            simp [compFrames]
+          left
+          refine ⟨by rw [hLowNew, hLowOld], ?_⟩
+          intro E0 r0 h0
+          rw [hFind'] at h0
+          simp only [Option.some.injEq, Prod.mk.injEq] at h0
+          obtain ⟨rfl, rfl⟩ := h0
+          have hCT : compTriples (.joinOp v (plug (.hole) r')) = [] := by
+            simp [plug, compTriples, hC', hvC]
+          exact ⟨rfl, Or.inl hCT⟩
+        · have hStopF : isRedex (.joinOp v (plug E1 r')) = false := by simpa using hStop
+          have hValV : isValue v = true := findRedex_joinR_value hFind
+          have hFind' : findRedex (plug (.joinR v E1) r') =
+            (findRedex (plug E1 r')).map fun (E', r') => (.joinR v E', r') := by
+            simp only [plug, findRedex, hStopF, if_false, findRedexInner, findRedex, hValV, if_true]
+          by_cases hNone : findRedex (plug E1 r') = none
+          · right; right
+            rw [hFind', hNone]
+            simp
+          · obtain ⟨⟨E1', r''⟩, h1'⟩ := exists_some_of_ne_none hNone
+            have hFind'' : findRedex (plug (.joinR v E1) r') = some (.joinR v E1', r'') := by
+              rw [hFind', h1']
+              simp
+            have hEq : lowPathTriples ell (plug (.joinR v E1) r) = lowPathTriples ell (plug E1 r) := by
+              rw [lowPathTriples_eq_of_findRedex hFind, lowPathTriples_eq_of_findRedex hFind1]
+              simp only [compFrames]
+            rcases hIH with ⟨hLow1, hPC1⟩ | ⟨l1, l3, l2, v, hReq, hv2, hLow, L, hLast⟩ | hStuck1
+            · left
+              refine ⟨?_, ?_⟩
+              · have hNew : lowPathTriples ell (plug (.joinR v E1) r') = lowPathTriples ell (plug E1 r') := by
+                  rw [lowPathTriples_eq_of_findRedex hFind'', lowPathTriples_eq_of_findRedex h1']
+                  simp only [compFrames]
+                rw [hNew, hLow1, hEq]
+              · intro E0 r0 h0
+                rw [hFind''] at h0
+                simp only [Option.some.injEq, Prod.mk.injEq] at h0
+                obtain ⟨rfl, rfl⟩ := h0
+                have hPC := hPC1 _ _ h1'
+                exact ⟨by simp [ECtxClean, hPC.1, hvC], hPC.2⟩
+            · right; left
+              refine ⟨l1, l3, l2, v, hReq, hv2, hLow, L, ?_⟩
+              rw [hEq, hLast]
+            · right; right
+              rw [hFind', hStuck1]
+              simp
+    | meetL E1 t2 ih =>
+        have hFind1 : findRedex (plug E1 r) = some (E1, r) :=
+          findRedex_suffix (.meetL .hole t2) hFind rfl
+        have hClean1 : ECtxClean E1 = true :=
+          ECtxClean_comp_inner (E1 := .meetL .hole t2) (E2 := E1) hClean
+        have hPath1 : PathClean (plug E1 r) :=
+          PathClean_plug_suffix (E1 := .meetL .hole t2) hFind hPath rfl
+        have ht2 : compTriples t2 = [] := by
+          have h := hClean
+          simp only [ECtxClean, Bool.and_eq_true_iff] at h
+          exact list_isEmpty_eq_nil h.2
+        have hCF : compFrames (.meetL E1 t2) = compFrames (.meetL .hole t2) ++ compFrames E1 :=
+          compFrames_comp (.meetL .hole t2) E1
+        have hCF0 : compFrames (.meetL .hole t2) = [] := rfl
+        have hLowE : lowPathTriples ell (plug (.meetL E1 t2) r) =
+            (compFrames (.meetL .hole t2)).filter (fun x => labelLeDec x.1 ell) ++
+              lowPathTriples ell (plug E1 r) := by
+          rw [lowPathTriples_eq_of_findRedex hFind, lowPathTriples_eq_of_findRedex hFind1, hCF,
+              List.filter_append, List.append_assoc]
+        have hIH := ih hFind1 hClean1 hPath1
+        by_cases hStop : isRedex (.meetOp (plug E1 r') t2) = true
+        · have hFind' : findRedex (plug (.meetL E1 t2) r') =
+              some (.hole, .meetOp (plug E1 r') t2) := by
+            simp [plug, findRedex, hStop]
+          have hVal : isValue (plug E1 r') = true := isRedex_meetL hStop
+          obtain ⟨hE1eq, hValR'⟩ := (isValue_plug).mp hVal
+          subst hE1eq
+          have hC' : compTriples r' = [] := by
+            rcases hRest with ⟨h, -⟩ | ⟨l1, l3, l2, t, hr'eq, -, -, -⟩
+            · exact h
+            · rw [hr'eq] at hValR'
+              simp [isValue] at hValR'
+          have hLowNew : lowPathTriples ell (plug (.meetL .hole t2) r') = [] := by
+            rw [lowPathTriples_eq_of_findRedex hFind']
+            simp [compFrames, plug, compTriples, hC', ht2]
+          have hLowOld : lowPathTriples ell (plug (.meetL .hole t2) r) = [] := by
+            rw [hLowE, hCF0]
+            simp only [List.filter_nil, List.nil_append]
+            rw [lowPathTriples_eq_of_findRedex hFind1, hCleanR]
+            simp [compFrames]
+          left
+          refine ⟨by rw [hLowNew, hLowOld], ?_⟩
+          intro E0 r0 h0
+          rw [hFind'] at h0
+          simp only [Option.some.injEq, Prod.mk.injEq] at h0
+          obtain ⟨rfl, rfl⟩ := h0
+          have hCT : compTriples (.meetOp (plug (.hole) r') t2) = [] := by
+            simp [plug, compTriples, hC', ht2]
+          exact ⟨rfl, Or.inl hCT⟩
+        · have hStopF : isRedex (.meetOp (plug E1 r') t2) = false := by simpa using hStop
+          by_cases hv : isValue (plug E1 r') = true
+          · obtain ⟨hE1eq, hValR'⟩ := (isValue_plug).mp hv
+            subst hE1eq
+            simp only [plug] at hStopF hv
+            have hC' : compTriples r' = [] := by
+              rcases hRest with ⟨h, -⟩ | ⟨l1, l3, l2, t, hr'eq, -, -, -⟩
+              · exact h
+              · rw [hr'eq] at hValR'
+                simp [isValue] at hValR'
+            have hFind' : findRedex (plug (.meetL .hole t2) r') =
+                (findRedex t2).map fun (E2, r2) => (.meetR (plug (.hole) r') E2, r2) := by
+              simp only [plug, findRedex, hStopF, if_false, findRedexInner, findRedex, hv, if_true]
+            by_cases hNone : findRedex t2 = none
+            · right; right
+              rw [hFind', hNone]
+              simp
+            · obtain ⟨⟨E2', r2⟩, hT2⟩ := exists_some_of_ne_none hNone
+              have hNC := findRedex_noComp ht2 hT2
+              have hCF2 : compFrames E2' = [] := compFrames_of_noComp ht2 hT2
+              have hFind'' : findRedex (plug (.meetL .hole t2) r') =
+                  some (.meetR (plug (.hole) r') E2', r2) := by
+                rw [hFind', hT2]
+                simp
+              have hLowNew : lowPathTriples ell (plug (.meetL .hole t2) r') = [] := by
+                rw [lowPathTriples_eq_of_findRedex hFind'']
+                simp only [compFrames]
+                rw [hCF2, hNC.2]
+                simp
+              have hLowOld : lowPathTriples ell (plug (.meetL .hole t2) r) = [] := by
+                rw [hLowE, hCF0]
+                simp only [List.filter_nil, List.nil_append]
+                rw [lowPathTriples_eq_of_findRedex hFind1, hCleanR]
+                simp [compFrames]
+              left
+              refine ⟨by rw [hLowNew, hLowOld], ?_⟩
+              intro E0 r0 h0
+              rw [hFind''] at h0
+              simp only [Option.some.injEq, Prod.mk.injEq] at h0
+              obtain ⟨rfl, rfl⟩ := h0
+              have hCTP : compTriples (plug (.hole) r') = [] := by
+                simp [plug, compTriples_plug_eq, hC']
+              exact ⟨by rw [show ECtxClean (.meetR (plug (.hole) r') E2') = ((compTriples (plug (.hole) r')).isEmpty && ECtxClean E2') from rfl, Bool.and_eq_true_iff]; exact ⟨by simp [hCTP], hNC.1⟩, Or.inl hNC.2⟩
+          · have hvF : isValue (plug E1 r') = false := by simpa using hv
+            have hFind' : findRedex (plug (.meetL E1 t2) r') =
+              (findRedex (plug E1 r')).map fun (E', r') => (.meetL E' t2, r') := by
+              simp only [plug, findRedex, hStopF, if_false, findRedexInner, findRedex, hvF, if_false]
+            by_cases hNone : findRedex (plug E1 r') = none
+            · right; right
+              rw [hFind', hNone]
+              simp
+            · obtain ⟨⟨E1', r''⟩, h1'⟩ := exists_some_of_ne_none hNone
+              have hFind'' : findRedex (plug (.meetL E1 t2) r') = some (.meetL E1' t2, r'') := by
+                rw [hFind', h1']
+                simp
+              have hEq : lowPathTriples ell (plug (.meetL E1 t2) r) = lowPathTriples ell (plug E1 r) := by
+                rw [lowPathTriples_eq_of_findRedex hFind, lowPathTriples_eq_of_findRedex hFind1]
+                simp only [compFrames]
+              rcases hIH with ⟨hLow1, hPC1⟩ | ⟨l1, l3, l2, v, hReq, hv2, hLow, L, hLast⟩ | hStuck1
+              · left
+                refine ⟨?_, ?_⟩
+                · have hNew : lowPathTriples ell (plug (.meetL E1 t2) r') = lowPathTriples ell (plug E1 r') := by
+                    rw [lowPathTriples_eq_of_findRedex hFind'', lowPathTriples_eq_of_findRedex h1']
+                    simp only [compFrames]
+                  rw [hNew, hLow1, hEq]
+                · intro E0 r0 h0
+                  rw [hFind''] at h0
+                  simp only [Option.some.injEq, Prod.mk.injEq] at h0
+                  obtain ⟨rfl, rfl⟩ := h0
+                  have hPC := hPC1 _ _ h1'
+                  exact ⟨by simp [ECtxClean, hPC.1, ht2], hPC.2⟩
+              · right; left
+                refine ⟨l1, l3, l2, v, hReq, hv2, hLow, L, ?_⟩
+                rw [hEq, hLast]
+              · right; right
+                rw [hFind', hStuck1]
+                simp
+    | meetR v E1 ih =>
+        have hFind1 : findRedex (plug E1 r) = some (E1, r) :=
+          findRedex_suffix (.meetR v .hole) hFind rfl
+        have hClean1 : ECtxClean E1 = true :=
+          ECtxClean_comp_inner (E1 := .meetR v .hole) (E2 := E1) hClean
+        have hPath1 : PathClean (plug E1 r) :=
+          PathClean_plug_suffix (E1 := .meetR v .hole) hFind hPath rfl
+        have hvC : compTriples v = [] := by
+          have h := hClean
+          simp only [ECtxClean, Bool.and_eq_true_iff] at h
+          exact list_isEmpty_eq_nil h.1
+        have hCF : compFrames (.meetR v E1) = compFrames (.meetR v .hole) ++ compFrames E1 :=
+          compFrames_comp (.meetR v .hole) E1
+        have hCF0 : compFrames (.meetR v .hole) = [] := rfl
+        have hLowE : lowPathTriples ell (plug (.meetR v E1) r) =
+            (compFrames (.meetR v .hole)).filter (fun x => labelLeDec x.1 ell) ++
+              lowPathTriples ell (plug E1 r) := by
+          rw [lowPathTriples_eq_of_findRedex hFind, lowPathTriples_eq_of_findRedex hFind1, hCF,
+              List.filter_append, List.append_assoc]
+        have hIH := ih hFind1 hClean1 hPath1
+        by_cases hStop : isRedex (.meetOp v (plug E1 r')) = true
+        · have hFind' : findRedex (plug (.meetR v E1) r') =
+              some (.hole, .meetOp v (plug E1 r')) := by
+            simp [plug, findRedex, hStop]
+          have hVal : isValue (plug E1 r') = true := isRedex_meetR hStop
+          obtain ⟨hE1eq, hValR'⟩ := (isValue_plug).mp hVal
+          subst hE1eq
+          have hC' : compTriples r' = [] := by
+            rcases hRest with ⟨h, -⟩ | ⟨l1, l3, l2, t, hr'eq, -, -, -⟩
+            · exact h
+            · rw [hr'eq] at hValR'
+              simp [isValue] at hValR'
+          have hLowNew : lowPathTriples ell (plug (.meetR v .hole) r') = [] := by
+            rw [lowPathTriples_eq_of_findRedex hFind']
+            simp [compFrames, plug, compTriples, hC', hvC]
+          have hLowOld : lowPathTriples ell (plug (.meetR v .hole) r) = [] := by
+            rw [hLowE, hCF0]
+            simp only [List.filter_nil, List.nil_append]
+            rw [lowPathTriples_eq_of_findRedex hFind1, hCleanR]
+            simp [compFrames]
+          left
+          refine ⟨by rw [hLowNew, hLowOld], ?_⟩
+          intro E0 r0 h0
+          rw [hFind'] at h0
+          simp only [Option.some.injEq, Prod.mk.injEq] at h0
+          obtain ⟨rfl, rfl⟩ := h0
+          have hCT : compTriples (.meetOp v (plug (.hole) r')) = [] := by
+            simp [plug, compTriples, hC', hvC]
+          exact ⟨rfl, Or.inl hCT⟩
+        · have hStopF : isRedex (.meetOp v (plug E1 r')) = false := by simpa using hStop
+          have hValV : isValue v = true := findRedex_meetR_value hFind
+          have hFind' : findRedex (plug (.meetR v E1) r') =
+            (findRedex (plug E1 r')).map fun (E', r') => (.meetR v E', r') := by
+            simp only [plug, findRedex, hStopF, if_false, findRedexInner, findRedex, hValV, if_true]
+          by_cases hNone : findRedex (plug E1 r') = none
+          · right; right
+            rw [hFind', hNone]
+            simp
+          · obtain ⟨⟨E1', r''⟩, h1'⟩ := exists_some_of_ne_none hNone
+            have hFind'' : findRedex (plug (.meetR v E1) r') = some (.meetR v E1', r'') := by
+              rw [hFind', h1']
+              simp
+            have hEq : lowPathTriples ell (plug (.meetR v E1) r) = lowPathTriples ell (plug E1 r) := by
+              rw [lowPathTriples_eq_of_findRedex hFind, lowPathTriples_eq_of_findRedex hFind1]
+              simp only [compFrames]
+            rcases hIH with ⟨hLow1, hPC1⟩ | ⟨l1, l3, l2, v, hReq, hv2, hLow, L, hLast⟩ | hStuck1
+            · left
+              refine ⟨?_, ?_⟩
+              · have hNew : lowPathTriples ell (plug (.meetR v E1) r') = lowPathTriples ell (plug E1 r') := by
+                  rw [lowPathTriples_eq_of_findRedex hFind'', lowPathTriples_eq_of_findRedex h1']
+                  simp only [compFrames]
+                rw [hNew, hLow1, hEq]
+              · intro E0 r0 h0
+                rw [hFind''] at h0
+                simp only [Option.some.injEq, Prod.mk.injEq] at h0
+                obtain ⟨rfl, rfl⟩ := h0
+                have hPC := hPC1 _ _ h1'
+                exact ⟨by simp [ECtxClean, hPC.1, hvC], hPC.2⟩
+            · right; left
+              refine ⟨l1, l3, l2, v, hReq, hv2, hLow, L, ?_⟩
+              rw [hEq, hLast]
+            · right; right
+              rw [hFind', hStuck1]
+              simp
+    | ifC E1 t2 t3 ih =>
+        have hFind1 : findRedex (plug E1 r) = some (E1, r) :=
+          findRedex_suffix (.ifC .hole t2 t3) hFind rfl
+        have hClean1 : ECtxClean E1 = true :=
+          ECtxClean_comp_inner (E1 := .ifC .hole t2 t3) (E2 := E1) hClean
+        have hPath1 : PathClean (plug E1 r) :=
+          PathClean_plug_suffix (E1 := .ifC .hole t2 t3) hFind hPath rfl
+        have ht2 : compTriples t2 = [] := by
+          have h := hClean
+          simp only [ECtxClean, Bool.and_eq_true_iff] at h
+          exact list_isEmpty_eq_nil h.1.2
+        have ht3 : compTriples t3 = [] := by
+          have h := hClean
+          simp only [ECtxClean, Bool.and_eq_true_iff] at h
+          exact list_isEmpty_eq_nil h.2
+        have hCF : compFrames (.ifC E1 t2 t3) = compFrames (.ifC .hole t2 t3) ++ compFrames E1 :=
+          compFrames_comp (.ifC .hole t2 t3) E1
+        have hCF0 : compFrames (.ifC .hole t2 t3) = [] := rfl
+        have hLowE : lowPathTriples ell (plug (.ifC E1 t2 t3) r) =
+            (compFrames (.ifC .hole t2 t3)).filter (fun x => labelLeDec x.1 ell) ++
+              lowPathTriples ell (plug E1 r) := by
+          rw [lowPathTriples_eq_of_findRedex hFind, lowPathTriples_eq_of_findRedex hFind1, hCF,
+              List.filter_append, List.append_assoc]
+        have hIH := ih hFind1 hClean1 hPath1
+        by_cases hStop : isRedex (.if_ (plug E1 r') t2 t3) = true
+        · have hFind' : findRedex (plug (.ifC E1 t2 t3) r') =
+              some (.hole, .if_ (plug E1 r') t2 t3) := by
+            simp [plug, findRedex, hStop]
+          have hVal : isValue (plug E1 r') = true := isRedex_if hStop
+          obtain ⟨hE1eq, hValR'⟩ := (isValue_plug).mp hVal
+          subst hE1eq
+          have hC' : compTriples r' = [] := by
+            rcases hRest with ⟨h, -⟩ | ⟨l1, l3, l2, t, hr'eq, -, -, -⟩
+            · exact h
+            · rw [hr'eq] at hValR'
+              simp [isValue] at hValR'
+          have hLowNew : lowPathTriples ell (plug (.ifC .hole t2 t3) r') = [] := by
+            rw [lowPathTriples_eq_of_findRedex hFind']
+            simp [compFrames, plug, compTriples, hC', ht2, ht3]
+          have hLowOld : lowPathTriples ell (plug (.ifC .hole t2 t3) r) = [] := by
+            rw [hLowE, hCF0]
+            simp only [List.filter_nil, List.nil_append]
+            rw [lowPathTriples_eq_of_findRedex hFind1, hCleanR]
+            simp [compFrames]
+          left
+          refine ⟨by rw [hLowNew, hLowOld], ?_⟩
+          intro E0 r0 h0
+          rw [hFind'] at h0
+          simp only [Option.some.injEq, Prod.mk.injEq] at h0
+          obtain ⟨rfl, rfl⟩ := h0
+          have hCT : compTriples (.if_ (plug (.hole) r') t2 t3) = [] := by
+            simp [plug, compTriples, hC', ht2, ht3]
+          exact ⟨rfl, Or.inl hCT⟩
+        · have hStopF : isRedex (.if_ (plug E1 r') t2 t3) = false := by simpa using hStop
+          have hFind' : findRedex (plug (.ifC E1 t2 t3) r') =
+            (findRedex (plug E1 r')).map fun (E', r') => (.ifC E' t2 t3, r') := by
+            simp only [plug, findRedex, hStopF, if_false, findRedexInner, findRedex]
+          by_cases hNone : findRedex (plug E1 r') = none
+          · right; right
+            rw [hFind', hNone]
+            simp
+          · obtain ⟨⟨E1', r''⟩, h1'⟩ := exists_some_of_ne_none hNone
+            have hFind'' : findRedex (plug (.ifC E1 t2 t3) r') = some (.ifC E1' t2 t3, r'') := by
+              rw [hFind', h1']
+              simp
+            have hEq : lowPathTriples ell (plug (.ifC E1 t2 t3) r) = lowPathTriples ell (plug E1 r) := by
+              rw [lowPathTriples_eq_of_findRedex hFind, lowPathTriples_eq_of_findRedex hFind1]
+              simp only [compFrames]
+            rcases hIH with ⟨hLow1, hPC1⟩ | ⟨l1, l3, l2, v, hReq, hv2, hLow, L, hLast⟩ | hStuck1
+            · left
+              refine ⟨?_, ?_⟩
+              · have hNew : lowPathTriples ell (plug (.ifC E1 t2 t3) r') = lowPathTriples ell (plug E1 r') := by
+                  rw [lowPathTriples_eq_of_findRedex hFind'', lowPathTriples_eq_of_findRedex h1']
+                  simp only [compFrames]
+                rw [hNew, hLow1, hEq]
+              · intro E0 r0 h0
+                rw [hFind''] at h0
+                simp only [Option.some.injEq, Prod.mk.injEq] at h0
+                obtain ⟨rfl, rfl⟩ := h0
+                have hPC := hPC1 _ _ h1'
+                exact ⟨by simp [ECtxClean, hPC.1, ht2, ht3], hPC.2⟩
+            · right; left
+              refine ⟨l1, l3, l2, v, hReq, hv2, hLow, L, ?_⟩
+              rw [hEq, hLast]
+            · right; right
+              rw [hFind', hStuck1]
+              simp
+
+/-! ## §25.3: from `DirectStep` facts to `descent_lowPath`
+
+The descent lemma takes its facts about the redex step as the
+hypothesis `hr'`. Here those facts are derived from a `DirectStep`:
+substitution introduces no new triples, a step at a compartment-free
+redex stays compartment-free or creates a fresh `.comp` (only
+`toLabeled` does), and a step at a `.comp` redex is necessarily
+`reset`. Together with `descent_lowPath` they give `stack_oneStep`. -/
+
+/-- Substitution introduces no new compartment triples (nil version
+    of `compTriples_subst_mem`). -/
+theorem compTriples_subst_nil {t : Term} {n : Nat} {s : Term}
+    (ht : compTriples t = []) (hs : compTriples s = []) :
+    compTriples (Term.subst t n s) = [] := by
+  cases h : compTriples (Term.subst t n s) with
+  | nil => rfl
+  | cons x xs =>
+    have hx : x ∈ compTriples (Term.subst t n s) := by
+      rw [h]; exact List.mem_cons_self x xs
+    rcases compTriples_subst_mem t n s x hx with h1 | h2
+    · rw [ht] at h1; simp at h1
+    · rw [hs] at h2; simp at h2
+
+/-- A direct step at a compartment-free redex either stays
+    compartment-free or creates a fresh `.comp` from `toLabeled`
+    (the only constructor that introduces a compartment). The `reset`
+    case is vacuous: a `.comp` redex is never compartment-free. -/
+theorem compTriples_directStep_nil {ell lcur lclr lcur' lclr' : Label}
+    {r r' : Term} {α : Event}
+    (h : DirectStep ell ⟨lcur, lclr, r⟩ α ⟨lcur', lclr', r'⟩)
+    (hC : compTriples r = []) :
+    compTriples r' = [] ∨ ∃ l1 t, r' = .comp lcur lclr l1 t ∧ compTriples t = [] := by
+  cases h with
+  | beta hv =>
+    left
+    simp only [compTriples, List.append_eq_nil] at hC
+    exact compTriples_subst_nil hC.1 hC.2
+  | fix =>
+    left
+    simp only [compTriples] at hC
+    exact compTriples_subst_nil hC (by simpa [compTriples] using hC)
+  | ifTrue =>
+    left
+    simp only [compTriples, List.append_eq_nil] at hC
+    exact hC.1.2
+  | ifFalse =>
+    left
+    simp only [compTriples, List.append_eq_nil] at hC
+    exact hC.2
+  | retStep hv =>
+    left
+    simp only [compTriples] at hC ⊢
+    exact hC
+  | bind =>
+    left
+    simp only [compTriples, List.append_eq_nil] at hC
+    simp [compTriples, hC.1, hC.2]
+  | label h1 h2 => left; simp [compTriples]
+  | labelOf => left; simp [compTriples]
+  | unlabel h => left; simp [compTriples]
+  | getLabel => left; simp [compTriples]
+  | getClearance => left; simp [compTriples]
+  | lowerClearance h1 h2 => left; simp [compTriples]
+  | labelJoinOp => left; simp [compTriples]
+  | labelMeetOp => left; simp [compTriples]
+  | toLabeled h1 h2 =>
+    right
+    simp only [compTriples, List.append_eq_nil] at hC
+    exact ⟨_, _, rfl, hC.2⟩
+  | reset h => simp [compTriples] at hC
+  | store h1 h2 => left; simp [compTriples]
+  | fetchValid hA h => left; simp [compTriples]
+  | fetchInvalidNothing hA => left; simp [compTriples]
+  | fetchInvalidLabel hA h => left; simp [compTriples]
+
+/-- A direct step at a `.comp` redex is necessarily `reset`. -/
+theorem directStep_reset_eq {ell lcur lclr : Label} {l1 l3 l2 : Label} {v : Term}
+    {α : Event} {c' : LIOCfg}
+    (h : DirectStep ell ⟨lcur, lclr, .comp l1 l3 l2 (.done v)⟩ α c') :
+    c' = ⟨l1, l3, .label (.labLit l2) v⟩ := by
+  cases h with
+  | reset h => rfl
+
+/-- One step of a high excursion, at the `findRedex` redex of a
+    path-clean term: either the low compartment path is preserved
+    (and the new term stays path-clean), or the step was a low reset
+    (its triple is the last element of the old low path, and the new
+    config is the reset target), or the new term has no redex.
+    The high current label is essential: it rules out a fresh *low*
+    compartment from `toLabeled` (whose fresh triple starts at the
+    current label), so the only way the low path changes is a low
+    reset; a *high* reset is covered by the descent lemma's
+    generalised second case (the old redex has no low triples). -/
+theorem stack_oneStep {ell : Label} {c c' : LIOCfg} {α : Event}
+    (hhigh : ¬ labelLe c.lcur ell)
+    (hPath : PathClean c.term)
+    (h : FRStep ell c α c') :
+    (lowPathTriples ell c'.term = lowPathTriples ell c.term ∧ PathClean c'.term) ∨
+    (∃ E l1 l3 l2 v L, findRedex c.term = some (E, .comp l1 l3 l2 (.done v)) ∧
+      compTriples v = [] ∧ labelLe l1 ell ∧
+      lowPathTriples ell c.term = L ++ [(l1, l3, l2)] ∧
+      c'.term = plug E (.label (.labLit l2) v) ∧ c'.lcur = l1 ∧ c'.lclr = l3) ∨
+    (findRedex c'.term = none) := by
+  obtain ⟨E, r, r', hFind, hStep, hTerm⟩ := h
+  have hPlug : plug E r = c.term := findRedex_plug hFind
+  have hFind' : findRedex (plug E r) = some (E, r) := by
+    rw [hPlug]; exact hFind
+  have hPath' : PathClean (plug E r) := by
+    rw [hPlug]; exact hPath
+  have hPC := hPath' E r hFind'
+  have hCleanE : ECtxClean E = true := hPC.1
+  rcases hPC.2 with hCr | ⟨l1, l3, l2, v, hReq, hCv⟩
+  · -- Case B: the redex is compartment-free.
+    rcases compTriples_directStep_nil hStep hCr with hNil' | ⟨l1', t, hr'eq, ht⟩
+    · -- The result is compartment-free: descent case 2.
+      have hr' : (∃ l1 l3 l2 v, r = .comp l1 l3 l2 (.done v) ∧ r' = .label (.labLit l2) v ∧
+              compTriples v = [] ∧ labelLe l1 ell) ∨
+           ((compTriples r' = [] ∧ (compTriples r).filter (fun x => labelLeDec x.1 ell) = []) ∨
+            (∃ l1 l3 l2 t, r' = .comp l1 l3 l2 t ∧ compTriples t = [] ∧ ¬ labelLe l1 ell ∧
+               compTriples r = [])) := by
+        right; left
+        exact ⟨hNil', by simp [hCr]⟩
+      rcases descent_lowPath hFind' hCleanE hPath' hr' with hPres | hReset | hStuck
+      · left; rw [hTerm, ← hPlug]; exact hPres
+      · obtain ⟨l1, l3, l2, v, hReq2, -, -⟩ := hReset
+        rw [hReq2] at hCr; simp [compTriples] at hCr
+      · right; right; rw [hTerm]; exact hStuck
+    · -- A fresh compartment from `toLabeled`: its first label is the
+      -- (high) current label, so descent case 3 applies.
+      have hr' : (∃ l1 l3 l2 v, r = .comp l1 l3 l2 (.done v) ∧ r' = .label (.labLit l2) v ∧
+              compTriples v = [] ∧ labelLe l1 ell) ∨
+           ((compTriples r' = [] ∧ (compTriples r).filter (fun x => labelLeDec x.1 ell) = []) ∨
+            (∃ l1 l3 l2 t, r' = .comp l1 l3 l2 t ∧ compTriples t = [] ∧ ¬ labelLe l1 ell ∧
+               compTriples r = [])) := by
+        right; right
+        exact ⟨c.lcur, c.lclr, l1', t, hr'eq, ht, hhigh, hCr⟩
+      rcases descent_lowPath hFind' hCleanE hPath' hr' with hPres | hReset | hStuck
+      · left; rw [hTerm, ← hPlug]; exact hPres
+      · obtain ⟨l1, l3, l2, v, hReq2, -, -⟩ := hReset
+        rw [hReq2] at hCr; simp [compTriples] at hCr
+      · right; right; rw [hTerm]; exact hStuck
+  · -- Case A: the redex is a compartment over `.done`.
+    rw [hReq] at hStep
+    have hRes := directStep_reset_eq hStep
+    simp only [LIOCfg.mk.injEq] at hRes
+    obtain ⟨hLcur, hLclr, hR'⟩ := hRes
+    by_cases hLow : labelLe l1 ell
+    · -- Low reset: the reset disjunct, proved directly.
+      right; left
+      refine ⟨E, l1, l3, l2, v, (compFrames E).filter (fun x => labelLeDec x.1 ell), ?_, hCv, hLow, ?_, ?_, hLcur, hLclr⟩
+      · rw [hReq] at hFind; exact hFind
+      · rw [lowPathTriples_eq_of_findRedex hFind, hReq]
+        have hDec : labelLeDec l1 ell = true := (labelLeDec_iff _ _).mpr hLow
+        simp [compTriples, hCv, hDec]
+      · rw [hTerm, hR']
+    · -- High reset: descent case 2 (the old redex has no low triples).
+      have hDec : labelLeDec l1 ell = false := by
+        rw [← Bool.not_eq_true]
+        intro hcon
+        exact hLow ((labelLeDec_iff _ _).mp hcon)
+      have hr' : (∃ l1 l3 l2 v, r = .comp l1 l3 l2 (.done v) ∧ r' = .label (.labLit l2) v ∧
+              compTriples v = [] ∧ labelLe l1 ell) ∨
+           ((compTriples r' = [] ∧ (compTriples r).filter (fun x => labelLeDec x.1 ell) = []) ∨
+            (∃ l1 l3 l2 t, r' = .comp l1 l3 l2 t ∧ compTriples t = [] ∧ ¬ labelLe l1 ell ∧
+               compTriples r = [])) := by
+        right; left
+        refine ⟨?_, ?_⟩
+        · rw [hR']; simp [compTriples, hCv]
+        · rw [hReq]; simp [compTriples, hCv, hDec]
+      rcases descent_lowPath hFind' hCleanE hPath' hr' with hPres | hReset | hStuck
+      · left; rw [hTerm, ← hPlug]; exact hPres
+      · obtain ⟨l1', l3', l2', v', hReq2, -, hLow2, -, -⟩ := hReset
+        have hId : l1 = l1' := by
+          have h := hReq.symm.trans hReq2
+          simp only [Term.comp.injEq] at h
+          exact h.1
+        rw [← hId] at hLow2
+        exact absurd hLow2 hLow
+      · right; right; rw [hTerm]; exact hStuck
+
+/-! ## §25.4: the same-entry claim
+
+A step from a high current label to a low one is necessarily a
+`reset` of a low compartment: every other direct step either keeps
+the current label (so it stays high) or raises it (`unlabel`
+joins it upward). Hence the step that ends a high excursion — the
+only step that can restore a low label — is a low reset, and the
+low compartment path is preserved through all earlier steps of the
+excursion, so the two runs of a both-high excursion end by
+resetting the *same* compartment: the last element of their (equal)
+low paths. -/
+
+/-- A direct step from a high current label to a low one is
+    necessarily a `reset` of a low compartment. -/
+theorem frStep_high_to_low_is_reset {ell lcur lclr lcur' lclr' : Label}
+    {r r' : Term} {α : Event}
+    (hhigh : ¬ labelLe lcur ell) (hlow : labelLe lcur' ell)
+    (h : DirectStep ell ⟨lcur, lclr, r⟩ α ⟨lcur', lclr', r'⟩) :
+    ∃ l1 l3 l2 v, r = .comp l1 l3 l2 (.done v) ∧
+      r' = .label (.labLit l2) v ∧ lcur' = l1 ∧ lclr' = l3 ∧ labelLe l1 ell := by
+  cases h with
+  | beta hv => exact absurd hlow hhigh
+  | fix => exact absurd hlow hhigh
+  | ifTrue => exact absurd hlow hhigh
+  | ifFalse => exact absurd hlow hhigh
+  | retStep hv => exact absurd hlow hhigh
+  | bind => exact absurd hlow hhigh
+  | label h1 h2 => exact absurd hlow hhigh
+  | labelOf => exact absurd hlow hhigh
+  | unlabel h => exact absurd (labelLe_trans (labelLe_join_left _ _) hlow) hhigh
+  | getLabel => exact absurd hlow hhigh
+  | getClearance => exact absurd hlow hhigh
+  | lowerClearance h1 h2 => exact absurd hlow hhigh
+  | labelJoinOp => exact absurd hlow hhigh
+  | labelMeetOp => exact absurd hlow hhigh
+  | toLabeled h1 h2 => exact absurd hlow hhigh
+  | reset h => exact ⟨_, _, _, _, rfl, rfl, rfl, rfl, hlow⟩
+  | store h1 h2 => exact absurd hlow hhigh
+  | fetchValid hA h => exact absurd hlow hhigh
+  | fetchInvalidNothing hA => exact absurd hlow hhigh
+  | fetchInvalidLabel hA h => exact absurd hlow hhigh
+
+/-- A high excursion ends by resetting the compartment whose triple
+    is the last element of the excursion's (preserved) low path, and
+    restores that triple's saved labels as the new current label and
+    clearance. -/
+theorem highFRExcursion_reset {ell : Label} {c c' : LIOCfg}
+    (h : HighFRExcursion ell c c') :
+    PathClean c.term →
+    ∃ l1 l3 l2 L, lowPathTriples ell c.term = L ++ [(l1, l3, l2)] ∧
+      c'.lcur = l1 ∧ c'.lclr = l3 := by
+  induction h with
+  | last hhigh hlow hStep =>
+    intro hP
+    obtain ⟨E, r, r', hFind, hDStep, _hTerm⟩ := hStep
+    obtain ⟨l1, l3, l2, v, hReq, _hR', hLcur, hLclr, hLow1⟩ :=
+      frStep_high_to_low_is_reset hhigh hlow hDStep
+    have hPC := hP E r hFind
+    have hCv : compTriples v = [] := by
+      rcases hPC.2 with hC | ⟨l1', l3', l2', v', hReq2, hCv2⟩
+      · rw [hReq] at hC; simp [compTriples] at hC
+      · have hId : v = v' := by
+          have h := hReq.symm.trans hReq2
+          simp only [Term.comp.injEq, Term.done.injEq] at h
+          exact h.2.2.2
+        rw [hId]; exact hCv2
+    refine ⟨l1, l3, l2, (compFrames E).filter (fun x => labelLeDec x.1 ell), ?_, hLcur, hLclr⟩
+    rw [lowPathTriples_eq_of_findRedex hFind, hReq]
+    have hDec : labelLeDec l1 ell = true := (labelLeDec_iff _ _).mpr hLow1
+    simp [compTriples, hCv, hDec]
+  | cons hhigh hStep h2 ih =>
+    intro hP
+    rcases stack_oneStep hhigh hP hStep with hPres | hReset | hStuck
+    · obtain ⟨hLowEq, hP'⟩ := hPres
+      obtain ⟨l1, l3, l2, L, hLast, hLcur, hLclr⟩ := ih hP'
+      exact ⟨l1, l3, l2, L, by rw [← hLowEq]; exact hLast, hLcur, hLclr⟩
+    · obtain ⟨E, l1, l3, l2, v, L, _hFind, _hCv, hLow, _hLast, _hTerm, hLcur, _hLclr⟩ := hReset
+      have hhigh' : ¬ labelLe l1 ell := by
+        rw [← hLcur]
+        cases h2 with
+        | last hh _ _ => exact hh
+        | cons hh _ _ => exact hh
+      exact absurd hLow hhigh'
+    · cases h2 with
+      | last _ _ hS =>
+        obtain ⟨E, r, r', hFind, _, _⟩ := hS
+        rw [hStuck] at hFind
+        simp at hFind
+      | cons _ hS _ =>
+        obtain ⟨E, r, r', hFind, _, _⟩ := hS
+        rw [hStuck] at hFind
+        simp at hFind
+
+/-- The same-entry claim: two high excursions from starts with equal
+    low compartment paths and path-clean terms end by resetting the
+    *same* compartment — the last element of their (equal) low paths
+    — restoring the same saved labels. -/
+theorem sameEntry_highFR {ell : Label} {c1 c2 c1' c2' : LIOCfg}
+    (h1 : HighFRExcursion ell c1 c1')
+    (h2 : HighFRExcursion ell c2 c2')
+    (hLow : lowPathTriples ell c1.term = lowPathTriples ell c2.term)
+    (hP1 : PathClean c1.term) (hP2 : PathClean c2.term) :
+    ∃ l1 l3 l2,
+      c1'.lcur = l1 ∧ c2'.lcur = l1 ∧ c1'.lclr = l3 ∧ c2'.lclr = l3 ∧
+      (∃ L, lowPathTriples ell c1.term = L ++ [(l1, l3, l2)]) := by
+  obtain ⟨l1, l3, l2, L1, hLast1, hLcur1, hLclr1⟩ := highFRExcursion_reset h1 hP1
+  obtain ⟨l1', l3', l2', L2, hLast2, hLcur2, hLclr2⟩ := highFRExcursion_reset h2 hP2
+  have hEq : L1 ++ [(l1, l3, l2)] = L2 ++ [(l1', l3', l2')] := by
+    rw [← hLast1, ← hLast2, hLow]
+  have hTrip : (l1, l3, l2) = (l1', l3', l2') := by
+    have hLen : L1.length = L2.length := by
+      have hL := congrArg List.length hEq
+      simp [List.length_append] at hL
+      omega
+    have hInj := List.append_inj hEq hLen
+    have hCons : [(l1, l3, l2)] = [(l1', l3', l2')] := hInj.2
+    simp only [List.cons.injEq] at hCons
+    exact hCons.1
+  obtain ⟨h1eq, h3eq, _h2eq⟩ : l1 = l1' ∧ l3 = l3' ∧ l2 = l2' := by
+    simp only [Prod.mk.injEq] at hTrip
+    exact hTrip
+  exact ⟨l1, l3, l2, hLcur1, by rw [hLcur2, h1eq], hLclr1, by rw [hLclr2, h3eq], ⟨L1, hLast1⟩⟩
+
+/-- As `highFRExcursion_reset`, but also returning the final step's
+    context `E`: its low-filtered compartment frames are exactly the
+    prefix `L` of the low path above the reset triple. -/
+theorem highFRExcursion_reset_ctx {ell : Label} {c c' : LIOCfg}
+    (h : HighFRExcursion ell c c') :
+    PathClean c.term →
+    ∃ E l1 l3 l2 L, (compFrames E).filter (fun x => labelLeDec x.1 ell) = L ∧
+      lowPathTriples ell c.term = L ++ [(l1, l3, l2)] ∧
+      c'.lcur = l1 ∧ c'.lclr = l3 := by
+  induction h with
+  | last hhigh hlow hStep =>
+    intro hP
+    obtain ⟨E, r, r', hFind, hDStep, _hTerm⟩ := hStep
+    obtain ⟨l1, l3, l2, v, hReq, _hR', hLcur, hLclr, hLow1⟩ :=
+      frStep_high_to_low_is_reset hhigh hlow hDStep
+    have hPC := hP E r hFind
+    have hCv : compTriples v = [] := by
+      rcases hPC.2 with hC | ⟨l1', l3', l2', v', hReq2, hCv2⟩
+      · rw [hReq] at hC; simp [compTriples] at hC
+      · have hId : v = v' := by
+          have h := hReq.symm.trans hReq2
+          simp only [Term.comp.injEq, Term.done.injEq] at h
+          exact h.2.2.2
+        rw [hId]; exact hCv2
+    have hDec : labelLeDec l1 ell = true := (labelLeDec_iff _ _).mpr hLow1
+    refine ⟨E, l1, l3, l2, (compFrames E).filter (fun x => labelLeDec x.1 ell), rfl, ?_, hLcur, hLclr⟩
+    rw [lowPathTriples_eq_of_findRedex hFind, hReq]
+    simp [compTriples, hCv, hDec]
+  | cons hhigh hStep h2 ih =>
+    intro hP
+    rcases stack_oneStep hhigh hP hStep with hPres | hReset | hStuck
+    · obtain ⟨hLowEq, hP'⟩ := hPres
+      obtain ⟨E, l1, l3, l2, L, hFilt, hLast, hLcur, hLclr⟩ := ih hP'
+      exact ⟨E, l1, l3, l2, L, hFilt, by rw [← hLowEq]; exact hLast, hLcur, hLclr⟩
+    · obtain ⟨E, l1, l3, l2, v, L, _hFind, _hCv, hLow, _hLast, _hTerm, hLcur, _hLclr⟩ := hReset
+      have hhigh' : ¬ labelLe l1 ell := by
+        rw [← hLcur]
+        cases h2 with
+        | last hh _ _ => exact hh
+        | cons hh _ _ => exact hh
+      exact absurd hLow hhigh'
+    · cases h2 with
+      | last _ _ hS =>
+        obtain ⟨E, r, r', hFind, _, _⟩ := hS
+        rw [hStuck] at hFind
+        simp at hFind
+      | cons _ hS _ =>
+        obtain ⟨E, r, r', hFind, _, _⟩ := hS
+        rw [hStuck] at hFind
+        simp at hFind
+
+/-- Context agreement, low-frame form: the two excursions' final
+    reset contexts agree on their low-filtered compartment frames
+    (and reset the same triple, the last element of the equal low
+    paths). The full `ctxLowEquivC` of the final contexts — same
+    shape and identical triples — is `ctxAgree_highFR` below; it
+    needs the context-tracking form of the stack discipline (the
+    context above the innermost low compartment is invariant through
+    the excursion), which is not yet formalised. -/
+theorem ctxAgree_lowFrames {ell : Label} {c1 c2 c1' c2' : LIOCfg}
+    (h1 : HighFRExcursion ell c1 c1')
+    (h2 : HighFRExcursion ell c2 c2')
+    (hLow : lowPathTriples ell c1.term = lowPathTriples ell c2.term)
+    (hP1 : PathClean c1.term) (hP2 : PathClean c2.term) :
+    ∃ E1 E2 l1 l3 l2,
+      (compFrames E1).filter (fun x => labelLeDec x.1 ell) =
+        (compFrames E2).filter (fun x => labelLeDec x.1 ell) ∧
+      (∃ L, lowPathTriples ell c1.term = L ++ [(l1, l3, l2)]) := by
+  obtain ⟨E1, l1, l3, l2, L1, hFilt1, hLast1, _, _⟩ := highFRExcursion_reset_ctx h1 hP1
+  obtain ⟨E2, l1', l3', l2', L2, hFilt2, hLast2, _, _⟩ := highFRExcursion_reset_ctx h2 hP2
+  have hEq : L1 ++ [(l1, l3, l2)] = L2 ++ [(l1', l3', l2')] := by
+    rw [← hLast1, ← hLast2, hLow]
+  have hLen : L1.length = L2.length := by
+    have hL := congrArg List.length hEq
+    simp [List.length_append] at hL
+    omega
+  have hInj := List.append_inj hEq hLen
+  exact ⟨E1, E2, l1, l3, l2, by rw [hFilt1, hInj.1, ← hFilt2], ⟨L1, hLast1⟩⟩
+
+/-- The full context-agreement claim (NOT proved): the two
+    excursions' final reset contexts are low-equivalent
+    (`ctxLowEquivC`), so that `resetSaved_agree_of_sameEntry`
+    applies and the both-high clause of `runAlignment` closes (modulo
+    the type-tag hypothesis of `reset_label_lowEquiv`). Stated as a
+    `def` (a `Prop`), not a theorem. What is proved is the low-frame
+    form (`ctxAgree_lowFrames`): the final contexts agree on their
+    low-filtered compartment frames — the part of `ctxLowEquivC`
+    that the low path determines. What resists is the rest of
+    `ctxLowEquivC`: same frame shape and identical (including high)
+    compartment triples. The missing piece is the context-tracking
+    form of the stack discipline: the context above the innermost
+    low compartment must be shown invariant through the excursion,
+    so the final reset context is the same-depth prefix of the start
+    context in both runs. The descent lemma tracks the low *path*,
+    not the context; its stop/turn cases show the new context only
+    when the old one is a single frame, and the descent case
+    preserves the outer frame — but turning that into a
+    context-invariance statement needs the frame analysis redone
+    with the context as the conclusion (a context-tracking descent
+    lemma), plus the prefix lemma for `ctxLowEquivC` (same-depth
+    prefixes of low-equivalent contexts are low-equivalent). -/
+def ctxAgree_highFR (ell : Label) : Prop :=
+  ∀ {c1 c2 c1' c2' : LIOCfg} {E1s E2s : ECtx} {r1 r2 : Term},
+    findRedex c1.term = some (E1s, r1) → findRedex c2.term = some (E2s, r2) →
+    ctxLowEquivC ell E1s E2s →
+    HighFRExcursion ell c1 c1' → HighFRExcursion ell c2 c2' →
+    lowPathTriples ell c1.term = lowPathTriples ell c2.term →
+    PathClean c1.term → PathClean c2.term →
+    ∃ E1 E2 l1 l3 l2 v1 v2,
+      (∃ α1 cMid1, FRStep ell cMid1 α1 c1' ∧
+        findRedex cMid1.term = some (E1, .comp l1 l3 l2 (.done v1))) ∧
+      (∃ α2 cMid2, FRStep ell cMid2 α2 c2' ∧
+        findRedex cMid2.term = some (E2, .comp l1 l3 l2 (.done v2))) ∧
+      ctxLowEquivC ell E1 E2
+/-- Context depth (number of frames). -/
+def ECtx.depth : ECtx → Nat
+  | .hole => 0
+  | .appL E _ => ECtx.depth E + 1
+  | .appR _ E => ECtx.depth E + 1
+  | .ifC E _ _ => ECtx.depth E + 1
+  | .bindL E _ => ECtx.depth E + 1
+  | .labelL E _ => ECtx.depth E + 1
+  | .labelR _ E => ECtx.depth E + 1
+  | .labelOfC E => ECtx.depth E + 1
+  | .unlabelC E => ECtx.depth E + 1
+  | .lowerClearanceC E => ECtx.depth E + 1
+  | .toLabeledL E _ => ECtx.depth E + 1
+  | .compC _ _ _ E => ECtx.depth E + 1
+  | .storeL E _ => ECtx.depth E + 1
+  | .storeR _ E => ECtx.depth E + 1
+  | .fetchL E _ => ECtx.depth E + 1
+  | .fetchR _ E => ECtx.depth E + 1
+  | .joinL E _ => ECtx.depth E + 1
+  | .joinR _ E => ECtx.depth E + 1
+  | .meetL E _ => ECtx.depth E + 1
+  | .meetR _ E => ECtx.depth E + 1
+
+/-- Same-depth prefixes of low-equivalent composed contexts are
+    low-equivalent. (A building block for the full context agreement
+    `ctxAgree_highFR`: the split above the innermost low compartment
+    is at the same depth in both runs, since `ctxLowEquivC` forces
+    identical context shape.) -/
+theorem ctxLowEquivC_prefix {ell : Label} {E1 E2 E1' E2' : ECtx}
+    (h : ctxLowEquivC ell (ECtx.comp E1 E2) (ECtx.comp E1' E2'))
+    (hd : ECtx.depth E1 = ECtx.depth E1') :
+    ctxLowEquivC ell E1 E1' := by
+  induction E1 generalizing E1' E2' with
+  | hole =>
+    cases E1' with
+    | hole => exact ctxLowEquivC.hole
+    | appL _ _ => simp [ECtx.depth] at hd
+    | appR _ _ => simp [ECtx.depth] at hd
+    | ifC _ _ _ => simp [ECtx.depth] at hd
+    | bindL _ _ => simp [ECtx.depth] at hd
+    | labelL _ _ => simp [ECtx.depth] at hd
+    | labelR _ _ => simp [ECtx.depth] at hd
+    | labelOfC _ => simp [ECtx.depth] at hd
+    | unlabelC _ => simp [ECtx.depth] at hd
+    | lowerClearanceC _ => simp [ECtx.depth] at hd
+    | toLabeledL _ _ => simp [ECtx.depth] at hd
+    | compC _ _ _ _ => simp [ECtx.depth] at hd
+    | storeL _ _ => simp [ECtx.depth] at hd
+    | storeR _ _ => simp [ECtx.depth] at hd
+    | fetchL _ _ => simp [ECtx.depth] at hd
+    | fetchR _ _ => simp [ECtx.depth] at hd
+    | joinL _ _ => simp [ECtx.depth] at hd
+    | joinR _ _ => simp [ECtx.depth] at hd
+    | meetL _ _ => simp [ECtx.depth] at hd
+    | meetR _ _ => simp [ECtx.depth] at hd
+  | appL E t2 ih =>
+    cases E1' with
+    | appL E' t2' =>
+      simp only [ECtx.comp] at h
+      cases h with
+      | appL hE ht =>
+        have hd' : ECtx.depth E = ECtx.depth E' := by
+          have hdd := hd
+          simp only [ECtx.depth] at hdd
+          omega
+        exact ctxLowEquivC.appL (ih hE hd') ht
+    | hole => simp [ECtx.depth] at hd
+    | appR _ _ => simp only [ECtx.comp] at h; cases h
+    | ifC _ _ _ => simp only [ECtx.comp] at h; cases h
+    | bindL _ _ => simp only [ECtx.comp] at h; cases h
+    | labelL _ _ => simp only [ECtx.comp] at h; cases h
+    | labelR _ _ => simp only [ECtx.comp] at h; cases h
+    | labelOfC _ => simp only [ECtx.comp] at h; cases h
+    | unlabelC _ => simp only [ECtx.comp] at h; cases h
+    | lowerClearanceC _ => simp only [ECtx.comp] at h; cases h
+    | toLabeledL _ _ => simp only [ECtx.comp] at h; cases h
+    | compC _ _ _ _ => simp only [ECtx.comp] at h; cases h
+    | storeL _ _ => simp only [ECtx.comp] at h; cases h
+    | storeR _ _ => simp only [ECtx.comp] at h; cases h
+    | fetchL _ _ => simp only [ECtx.comp] at h; cases h
+    | fetchR _ _ => simp only [ECtx.comp] at h; cases h
+    | joinL _ _ => simp only [ECtx.comp] at h; cases h
+    | joinR _ _ => simp only [ECtx.comp] at h; cases h
+    | meetL _ _ => simp only [ECtx.comp] at h; cases h
+    | meetR _ _ => simp only [ECtx.comp] at h; cases h
+  | appR v E ih =>
+    cases E1' with
+    | appR v' E' =>
+      simp only [ECtx.comp] at h
+      cases h with
+      | appR hv hE =>
+        have hd' : ECtx.depth E = ECtx.depth E' := by
+          have hdd := hd
+          simp only [ECtx.depth] at hdd
+          omega
+        exact ctxLowEquivC.appR hv (ih hE hd')
+    | hole => simp [ECtx.depth] at hd
+    | appL _ _ => simp only [ECtx.comp] at h; cases h
+    | ifC _ _ _ => simp only [ECtx.comp] at h; cases h
+    | bindL _ _ => simp only [ECtx.comp] at h; cases h
+    | labelL _ _ => simp only [ECtx.comp] at h; cases h
+    | labelR _ _ => simp only [ECtx.comp] at h; cases h
+    | labelOfC _ => simp only [ECtx.comp] at h; cases h
+    | unlabelC _ => simp only [ECtx.comp] at h; cases h
+    | lowerClearanceC _ => simp only [ECtx.comp] at h; cases h
+    | toLabeledL _ _ => simp only [ECtx.comp] at h; cases h
+    | compC _ _ _ _ => simp only [ECtx.comp] at h; cases h
+    | storeL _ _ => simp only [ECtx.comp] at h; cases h
+    | storeR _ _ => simp only [ECtx.comp] at h; cases h
+    | fetchL _ _ => simp only [ECtx.comp] at h; cases h
+    | fetchR _ _ => simp only [ECtx.comp] at h; cases h
+    | joinL _ _ => simp only [ECtx.comp] at h; cases h
+    | joinR _ _ => simp only [ECtx.comp] at h; cases h
+    | meetL _ _ => simp only [ECtx.comp] at h; cases h
+    | meetR _ _ => simp only [ECtx.comp] at h; cases h
+  | ifC E t2 t3 ih =>
+    cases E1' with
+    | ifC E' t2' t3' =>
+      simp only [ECtx.comp] at h
+      cases h with
+      | ifC hE h2 h3 =>
+        have hd' : ECtx.depth E = ECtx.depth E' := by
+          have hdd := hd
+          simp only [ECtx.depth] at hdd
+          omega
+        exact ctxLowEquivC.ifC (ih hE hd') h2 h3
+    | hole => simp [ECtx.depth] at hd
+    | appL _ _ => simp only [ECtx.comp] at h; cases h
+    | appR _ _ => simp only [ECtx.comp] at h; cases h
+    | bindL _ _ => simp only [ECtx.comp] at h; cases h
+    | labelL _ _ => simp only [ECtx.comp] at h; cases h
+    | labelR _ _ => simp only [ECtx.comp] at h; cases h
+    | labelOfC _ => simp only [ECtx.comp] at h; cases h
+    | unlabelC _ => simp only [ECtx.comp] at h; cases h
+    | lowerClearanceC _ => simp only [ECtx.comp] at h; cases h
+    | toLabeledL _ _ => simp only [ECtx.comp] at h; cases h
+    | compC _ _ _ _ => simp only [ECtx.comp] at h; cases h
+    | storeL _ _ => simp only [ECtx.comp] at h; cases h
+    | storeR _ _ => simp only [ECtx.comp] at h; cases h
+    | fetchL _ _ => simp only [ECtx.comp] at h; cases h
+    | fetchR _ _ => simp only [ECtx.comp] at h; cases h
+    | joinL _ _ => simp only [ECtx.comp] at h; cases h
+    | joinR _ _ => simp only [ECtx.comp] at h; cases h
+    | meetL _ _ => simp only [ECtx.comp] at h; cases h
+    | meetR _ _ => simp only [ECtx.comp] at h; cases h
+  | bindL E t2 ih =>
+    cases E1' with
+    | bindL E' t2' =>
+      simp only [ECtx.comp] at h
+      cases h with
+      | bindL hE ht =>
+        have hd' : ECtx.depth E = ECtx.depth E' := by
+          have hdd := hd
+          simp only [ECtx.depth] at hdd
+          omega
+        exact ctxLowEquivC.bindL (ih hE hd') ht
+    | hole => simp [ECtx.depth] at hd
+    | appL _ _ => simp only [ECtx.comp] at h; cases h
+    | appR _ _ => simp only [ECtx.comp] at h; cases h
+    | ifC _ _ _ => simp only [ECtx.comp] at h; cases h
+    | labelL _ _ => simp only [ECtx.comp] at h; cases h
+    | labelR _ _ => simp only [ECtx.comp] at h; cases h
+    | labelOfC _ => simp only [ECtx.comp] at h; cases h
+    | unlabelC _ => simp only [ECtx.comp] at h; cases h
+    | lowerClearanceC _ => simp only [ECtx.comp] at h; cases h
+    | toLabeledL _ _ => simp only [ECtx.comp] at h; cases h
+    | compC _ _ _ _ => simp only [ECtx.comp] at h; cases h
+    | storeL _ _ => simp only [ECtx.comp] at h; cases h
+    | storeR _ _ => simp only [ECtx.comp] at h; cases h
+    | fetchL _ _ => simp only [ECtx.comp] at h; cases h
+    | fetchR _ _ => simp only [ECtx.comp] at h; cases h
+    | joinL _ _ => simp only [ECtx.comp] at h; cases h
+    | joinR _ _ => simp only [ECtx.comp] at h; cases h
+    | meetL _ _ => simp only [ECtx.comp] at h; cases h
+    | meetR _ _ => simp only [ECtx.comp] at h; cases h
+  | labelL E t2 ih =>
+    cases E1' with
+    | labelL E' t2' =>
+      simp only [ECtx.comp] at h
+      cases h with
+      | labelL hE ht =>
+        have hd' : ECtx.depth E = ECtx.depth E' := by
+          have hdd := hd
+          simp only [ECtx.depth] at hdd
+          omega
+        exact ctxLowEquivC.labelL (ih hE hd') ht
+    | hole => simp [ECtx.depth] at hd
+    | appL _ _ => simp only [ECtx.comp] at h; cases h
+    | appR _ _ => simp only [ECtx.comp] at h; cases h
+    | ifC _ _ _ => simp only [ECtx.comp] at h; cases h
+    | bindL _ _ => simp only [ECtx.comp] at h; cases h
+    | labelR _ _ => simp only [ECtx.comp] at h; cases h
+    | labelOfC _ => simp only [ECtx.comp] at h; cases h
+    | unlabelC _ => simp only [ECtx.comp] at h; cases h
+    | lowerClearanceC _ => simp only [ECtx.comp] at h; cases h
+    | toLabeledL _ _ => simp only [ECtx.comp] at h; cases h
+    | compC _ _ _ _ => simp only [ECtx.comp] at h; cases h
+    | storeL _ _ => simp only [ECtx.comp] at h; cases h
+    | storeR _ _ => simp only [ECtx.comp] at h; cases h
+    | fetchL _ _ => simp only [ECtx.comp] at h; cases h
+    | fetchR _ _ => simp only [ECtx.comp] at h; cases h
+    | joinL _ _ => simp only [ECtx.comp] at h; cases h
+    | joinR _ _ => simp only [ECtx.comp] at h; cases h
+    | meetL _ _ => simp only [ECtx.comp] at h; cases h
+    | meetR _ _ => simp only [ECtx.comp] at h; cases h
+  | labelR v E ih =>
+    cases E1' with
+    | labelR v' E' =>
+      simp only [ECtx.comp] at h
+      cases h with
+      | labelR hv hE =>
+        have hd' : ECtx.depth E = ECtx.depth E' := by
+          have hdd := hd
+          simp only [ECtx.depth] at hdd
+          omega
+        exact ctxLowEquivC.labelR hv (ih hE hd')
+    | hole => simp [ECtx.depth] at hd
+    | appL _ _ => simp only [ECtx.comp] at h; cases h
+    | appR _ _ => simp only [ECtx.comp] at h; cases h
+    | ifC _ _ _ => simp only [ECtx.comp] at h; cases h
+    | bindL _ _ => simp only [ECtx.comp] at h; cases h
+    | labelL _ _ => simp only [ECtx.comp] at h; cases h
+    | labelOfC _ => simp only [ECtx.comp] at h; cases h
+    | unlabelC _ => simp only [ECtx.comp] at h; cases h
+    | lowerClearanceC _ => simp only [ECtx.comp] at h; cases h
+    | toLabeledL _ _ => simp only [ECtx.comp] at h; cases h
+    | compC _ _ _ _ => simp only [ECtx.comp] at h; cases h
+    | storeL _ _ => simp only [ECtx.comp] at h; cases h
+    | storeR _ _ => simp only [ECtx.comp] at h; cases h
+    | fetchL _ _ => simp only [ECtx.comp] at h; cases h
+    | fetchR _ _ => simp only [ECtx.comp] at h; cases h
+    | joinL _ _ => simp only [ECtx.comp] at h; cases h
+    | joinR _ _ => simp only [ECtx.comp] at h; cases h
+    | meetL _ _ => simp only [ECtx.comp] at h; cases h
+    | meetR _ _ => simp only [ECtx.comp] at h; cases h
+  | labelOfC E ih =>
+    cases E1' with
+    | labelOfC E' =>
+      simp only [ECtx.comp] at h
+      cases h with
+      | labelOfC hE =>
+        have hd' : ECtx.depth E = ECtx.depth E' := by
+          have hdd := hd
+          simp only [ECtx.depth] at hdd
+          omega
+        exact ctxLowEquivC.labelOfC (ih hE hd')
+    | hole => simp [ECtx.depth] at hd
+    | appL _ _ => simp only [ECtx.comp] at h; cases h
+    | appR _ _ => simp only [ECtx.comp] at h; cases h
+    | ifC _ _ _ => simp only [ECtx.comp] at h; cases h
+    | bindL _ _ => simp only [ECtx.comp] at h; cases h
+    | labelL _ _ => simp only [ECtx.comp] at h; cases h
+    | labelR _ _ => simp only [ECtx.comp] at h; cases h
+    | unlabelC _ => simp only [ECtx.comp] at h; cases h
+    | lowerClearanceC _ => simp only [ECtx.comp] at h; cases h
+    | toLabeledL _ _ => simp only [ECtx.comp] at h; cases h
+    | compC _ _ _ _ => simp only [ECtx.comp] at h; cases h
+    | storeL _ _ => simp only [ECtx.comp] at h; cases h
+    | storeR _ _ => simp only [ECtx.comp] at h; cases h
+    | fetchL _ _ => simp only [ECtx.comp] at h; cases h
+    | fetchR _ _ => simp only [ECtx.comp] at h; cases h
+    | joinL _ _ => simp only [ECtx.comp] at h; cases h
+    | joinR _ _ => simp only [ECtx.comp] at h; cases h
+    | meetL _ _ => simp only [ECtx.comp] at h; cases h
+    | meetR _ _ => simp only [ECtx.comp] at h; cases h
+  | unlabelC E ih =>
+    cases E1' with
+    | unlabelC E' =>
+      simp only [ECtx.comp] at h
+      cases h with
+      | unlabelC hE =>
+        have hd' : ECtx.depth E = ECtx.depth E' := by
+          have hdd := hd
+          simp only [ECtx.depth] at hdd
+          omega
+        exact ctxLowEquivC.unlabelC (ih hE hd')
+    | hole => simp [ECtx.depth] at hd
+    | appL _ _ => simp only [ECtx.comp] at h; cases h
+    | appR _ _ => simp only [ECtx.comp] at h; cases h
+    | ifC _ _ _ => simp only [ECtx.comp] at h; cases h
+    | bindL _ _ => simp only [ECtx.comp] at h; cases h
+    | labelL _ _ => simp only [ECtx.comp] at h; cases h
+    | labelR _ _ => simp only [ECtx.comp] at h; cases h
+    | labelOfC _ => simp only [ECtx.comp] at h; cases h
+    | lowerClearanceC _ => simp only [ECtx.comp] at h; cases h
+    | toLabeledL _ _ => simp only [ECtx.comp] at h; cases h
+    | compC _ _ _ _ => simp only [ECtx.comp] at h; cases h
+    | storeL _ _ => simp only [ECtx.comp] at h; cases h
+    | storeR _ _ => simp only [ECtx.comp] at h; cases h
+    | fetchL _ _ => simp only [ECtx.comp] at h; cases h
+    | fetchR _ _ => simp only [ECtx.comp] at h; cases h
+    | joinL _ _ => simp only [ECtx.comp] at h; cases h
+    | joinR _ _ => simp only [ECtx.comp] at h; cases h
+    | meetL _ _ => simp only [ECtx.comp] at h; cases h
+    | meetR _ _ => simp only [ECtx.comp] at h; cases h
+  | lowerClearanceC E ih =>
+    cases E1' with
+    | lowerClearanceC E' =>
+      simp only [ECtx.comp] at h
+      cases h with
+      | lowerClearanceC hE =>
+        have hd' : ECtx.depth E = ECtx.depth E' := by
+          have hdd := hd
+          simp only [ECtx.depth] at hdd
+          omega
+        exact ctxLowEquivC.lowerClearanceC (ih hE hd')
+    | hole => simp [ECtx.depth] at hd
+    | appL _ _ => simp only [ECtx.comp] at h; cases h
+    | appR _ _ => simp only [ECtx.comp] at h; cases h
+    | ifC _ _ _ => simp only [ECtx.comp] at h; cases h
+    | bindL _ _ => simp only [ECtx.comp] at h; cases h
+    | labelL _ _ => simp only [ECtx.comp] at h; cases h
+    | labelR _ _ => simp only [ECtx.comp] at h; cases h
+    | labelOfC _ => simp only [ECtx.comp] at h; cases h
+    | unlabelC _ => simp only [ECtx.comp] at h; cases h
+    | toLabeledL _ _ => simp only [ECtx.comp] at h; cases h
+    | compC _ _ _ _ => simp only [ECtx.comp] at h; cases h
+    | storeL _ _ => simp only [ECtx.comp] at h; cases h
+    | storeR _ _ => simp only [ECtx.comp] at h; cases h
+    | fetchL _ _ => simp only [ECtx.comp] at h; cases h
+    | fetchR _ _ => simp only [ECtx.comp] at h; cases h
+    | joinL _ _ => simp only [ECtx.comp] at h; cases h
+    | joinR _ _ => simp only [ECtx.comp] at h; cases h
+    | meetL _ _ => simp only [ECtx.comp] at h; cases h
+    | meetR _ _ => simp only [ECtx.comp] at h; cases h
+  | toLabeledL E t2 ih =>
+    cases E1' with
+    | toLabeledL E' t2' =>
+      simp only [ECtx.comp] at h
+      cases h with
+      | toLabeledL hE ht =>
+        have hd' : ECtx.depth E = ECtx.depth E' := by
+          have hdd := hd
+          simp only [ECtx.depth] at hdd
+          omega
+        exact ctxLowEquivC.toLabeledL (ih hE hd') ht
+    | hole => simp [ECtx.depth] at hd
+    | appL _ _ => simp only [ECtx.comp] at h; cases h
+    | appR _ _ => simp only [ECtx.comp] at h; cases h
+    | ifC _ _ _ => simp only [ECtx.comp] at h; cases h
+    | bindL _ _ => simp only [ECtx.comp] at h; cases h
+    | labelL _ _ => simp only [ECtx.comp] at h; cases h
+    | labelR _ _ => simp only [ECtx.comp] at h; cases h
+    | labelOfC _ => simp only [ECtx.comp] at h; cases h
+    | unlabelC _ => simp only [ECtx.comp] at h; cases h
+    | lowerClearanceC _ => simp only [ECtx.comp] at h; cases h
+    | compC _ _ _ _ => simp only [ECtx.comp] at h; cases h
+    | storeL _ _ => simp only [ECtx.comp] at h; cases h
+    | storeR _ _ => simp only [ECtx.comp] at h; cases h
+    | fetchL _ _ => simp only [ECtx.comp] at h; cases h
+    | fetchR _ _ => simp only [ECtx.comp] at h; cases h
+    | joinL _ _ => simp only [ECtx.comp] at h; cases h
+    | joinR _ _ => simp only [ECtx.comp] at h; cases h
+    | meetL _ _ => simp only [ECtx.comp] at h; cases h
+    | meetR _ _ => simp only [ECtx.comp] at h; cases h
+  | compC l1 l3 l2 E ih =>
+    cases E1' with
+    | compC l1' l3' l2' E' =>
+      simp only [ECtx.comp] at h
+      cases h with
+      | compC hE =>
+        have hd' : ECtx.depth E = ECtx.depth E' := by
+          have hdd := hd
+          simp only [ECtx.depth] at hdd
+          omega
+        exact ctxLowEquivC.compC (ih hE hd')
+    | hole => simp [ECtx.depth] at hd
+    | appL _ _ => simp only [ECtx.comp] at h; cases h
+    | appR _ _ => simp only [ECtx.comp] at h; cases h
+    | ifC _ _ _ => simp only [ECtx.comp] at h; cases h
+    | bindL _ _ => simp only [ECtx.comp] at h; cases h
+    | labelL _ _ => simp only [ECtx.comp] at h; cases h
+    | labelR _ _ => simp only [ECtx.comp] at h; cases h
+    | labelOfC _ => simp only [ECtx.comp] at h; cases h
+    | unlabelC _ => simp only [ECtx.comp] at h; cases h
+    | lowerClearanceC _ => simp only [ECtx.comp] at h; cases h
+    | toLabeledL _ _ => simp only [ECtx.comp] at h; cases h
+    | storeL _ _ => simp only [ECtx.comp] at h; cases h
+    | storeR _ _ => simp only [ECtx.comp] at h; cases h
+    | fetchL _ _ => simp only [ECtx.comp] at h; cases h
+    | fetchR _ _ => simp only [ECtx.comp] at h; cases h
+    | joinL _ _ => simp only [ECtx.comp] at h; cases h
+    | joinR _ _ => simp only [ECtx.comp] at h; cases h
+    | meetL _ _ => simp only [ECtx.comp] at h; cases h
+    | meetR _ _ => simp only [ECtx.comp] at h; cases h
+  | storeL E t2 ih =>
+    cases E1' with
+    | storeL E' t2' =>
+      simp only [ECtx.comp] at h
+      cases h with
+      | storeL hE ht =>
+        have hd' : ECtx.depth E = ECtx.depth E' := by
+          have hdd := hd
+          simp only [ECtx.depth] at hdd
+          omega
+        exact ctxLowEquivC.storeL (ih hE hd') ht
+    | hole => simp [ECtx.depth] at hd
+    | appL _ _ => simp only [ECtx.comp] at h; cases h
+    | appR _ _ => simp only [ECtx.comp] at h; cases h
+    | ifC _ _ _ => simp only [ECtx.comp] at h; cases h
+    | bindL _ _ => simp only [ECtx.comp] at h; cases h
+    | labelL _ _ => simp only [ECtx.comp] at h; cases h
+    | labelR _ _ => simp only [ECtx.comp] at h; cases h
+    | labelOfC _ => simp only [ECtx.comp] at h; cases h
+    | unlabelC _ => simp only [ECtx.comp] at h; cases h
+    | lowerClearanceC _ => simp only [ECtx.comp] at h; cases h
+    | toLabeledL _ _ => simp only [ECtx.comp] at h; cases h
+    | compC _ _ _ _ => simp only [ECtx.comp] at h; cases h
+    | storeR _ _ => simp only [ECtx.comp] at h; cases h
+    | fetchL _ _ => simp only [ECtx.comp] at h; cases h
+    | fetchR _ _ => simp only [ECtx.comp] at h; cases h
+    | joinL _ _ => simp only [ECtx.comp] at h; cases h
+    | joinR _ _ => simp only [ECtx.comp] at h; cases h
+    | meetL _ _ => simp only [ECtx.comp] at h; cases h
+    | meetR _ _ => simp only [ECtx.comp] at h; cases h
+  | storeR v E ih =>
+    cases E1' with
+    | storeR v' E' =>
+      simp only [ECtx.comp] at h
+      cases h with
+      | storeR hv hE =>
+        have hd' : ECtx.depth E = ECtx.depth E' := by
+          have hdd := hd
+          simp only [ECtx.depth] at hdd
+          omega
+        exact ctxLowEquivC.storeR hv (ih hE hd')
+    | hole => simp [ECtx.depth] at hd
+    | appL _ _ => simp only [ECtx.comp] at h; cases h
+    | appR _ _ => simp only [ECtx.comp] at h; cases h
+    | ifC _ _ _ => simp only [ECtx.comp] at h; cases h
+    | bindL _ _ => simp only [ECtx.comp] at h; cases h
+    | labelL _ _ => simp only [ECtx.comp] at h; cases h
+    | labelR _ _ => simp only [ECtx.comp] at h; cases h
+    | labelOfC _ => simp only [ECtx.comp] at h; cases h
+    | unlabelC _ => simp only [ECtx.comp] at h; cases h
+    | lowerClearanceC _ => simp only [ECtx.comp] at h; cases h
+    | toLabeledL _ _ => simp only [ECtx.comp] at h; cases h
+    | compC _ _ _ _ => simp only [ECtx.comp] at h; cases h
+    | storeL _ _ => simp only [ECtx.comp] at h; cases h
+    | fetchL _ _ => simp only [ECtx.comp] at h; cases h
+    | fetchR _ _ => simp only [ECtx.comp] at h; cases h
+    | joinL _ _ => simp only [ECtx.comp] at h; cases h
+    | joinR _ _ => simp only [ECtx.comp] at h; cases h
+    | meetL _ _ => simp only [ECtx.comp] at h; cases h
+    | meetR _ _ => simp only [ECtx.comp] at h; cases h
+  | fetchL E t2 ih =>
+    cases E1' with
+    | fetchL E' t2' =>
+      simp only [ECtx.comp] at h
+      cases h with
+      | fetchL hE ht =>
+        have hd' : ECtx.depth E = ECtx.depth E' := by
+          have hdd := hd
+          simp only [ECtx.depth] at hdd
+          omega
+        exact ctxLowEquivC.fetchL (ih hE hd') ht
+    | hole => simp [ECtx.depth] at hd
+    | appL _ _ => simp only [ECtx.comp] at h; cases h
+    | appR _ _ => simp only [ECtx.comp] at h; cases h
+    | ifC _ _ _ => simp only [ECtx.comp] at h; cases h
+    | bindL _ _ => simp only [ECtx.comp] at h; cases h
+    | labelL _ _ => simp only [ECtx.comp] at h; cases h
+    | labelR _ _ => simp only [ECtx.comp] at h; cases h
+    | labelOfC _ => simp only [ECtx.comp] at h; cases h
+    | unlabelC _ => simp only [ECtx.comp] at h; cases h
+    | lowerClearanceC _ => simp only [ECtx.comp] at h; cases h
+    | toLabeledL _ _ => simp only [ECtx.comp] at h; cases h
+    | compC _ _ _ _ => simp only [ECtx.comp] at h; cases h
+    | storeL _ _ => simp only [ECtx.comp] at h; cases h
+    | storeR _ _ => simp only [ECtx.comp] at h; cases h
+    | fetchR _ _ => simp only [ECtx.comp] at h; cases h
+    | joinL _ _ => simp only [ECtx.comp] at h; cases h
+    | joinR _ _ => simp only [ECtx.comp] at h; cases h
+    | meetL _ _ => simp only [ECtx.comp] at h; cases h
+    | meetR _ _ => simp only [ECtx.comp] at h; cases h
+  | fetchR v E ih =>
+    cases E1' with
+    | fetchR v' E' =>
+      simp only [ECtx.comp] at h
+      cases h with
+      | fetchR hv hE =>
+        have hd' : ECtx.depth E = ECtx.depth E' := by
+          have hdd := hd
+          simp only [ECtx.depth] at hdd
+          omega
+        exact ctxLowEquivC.fetchR hv (ih hE hd')
+    | hole => simp [ECtx.depth] at hd
+    | appL _ _ => simp only [ECtx.comp] at h; cases h
+    | appR _ _ => simp only [ECtx.comp] at h; cases h
+    | ifC _ _ _ => simp only [ECtx.comp] at h; cases h
+    | bindL _ _ => simp only [ECtx.comp] at h; cases h
+    | labelL _ _ => simp only [ECtx.comp] at h; cases h
+    | labelR _ _ => simp only [ECtx.comp] at h; cases h
+    | labelOfC _ => simp only [ECtx.comp] at h; cases h
+    | unlabelC _ => simp only [ECtx.comp] at h; cases h
+    | lowerClearanceC _ => simp only [ECtx.comp] at h; cases h
+    | toLabeledL _ _ => simp only [ECtx.comp] at h; cases h
+    | compC _ _ _ _ => simp only [ECtx.comp] at h; cases h
+    | storeL _ _ => simp only [ECtx.comp] at h; cases h
+    | storeR _ _ => simp only [ECtx.comp] at h; cases h
+    | fetchL _ _ => simp only [ECtx.comp] at h; cases h
+    | joinL _ _ => simp only [ECtx.comp] at h; cases h
+    | joinR _ _ => simp only [ECtx.comp] at h; cases h
+    | meetL _ _ => simp only [ECtx.comp] at h; cases h
+    | meetR _ _ => simp only [ECtx.comp] at h; cases h
+  | joinL E t2 ih =>
+    cases E1' with
+    | joinL E' t2' =>
+      simp only [ECtx.comp] at h
+      cases h with
+      | joinL hE ht =>
+        have hd' : ECtx.depth E = ECtx.depth E' := by
+          have hdd := hd
+          simp only [ECtx.depth] at hdd
+          omega
+        exact ctxLowEquivC.joinL (ih hE hd') ht
+    | hole => simp [ECtx.depth] at hd
+    | appL _ _ => simp only [ECtx.comp] at h; cases h
+    | appR _ _ => simp only [ECtx.comp] at h; cases h
+    | ifC _ _ _ => simp only [ECtx.comp] at h; cases h
+    | bindL _ _ => simp only [ECtx.comp] at h; cases h
+    | labelL _ _ => simp only [ECtx.comp] at h; cases h
+    | labelR _ _ => simp only [ECtx.comp] at h; cases h
+    | labelOfC _ => simp only [ECtx.comp] at h; cases h
+    | unlabelC _ => simp only [ECtx.comp] at h; cases h
+    | lowerClearanceC _ => simp only [ECtx.comp] at h; cases h
+    | toLabeledL _ _ => simp only [ECtx.comp] at h; cases h
+    | compC _ _ _ _ => simp only [ECtx.comp] at h; cases h
+    | storeL _ _ => simp only [ECtx.comp] at h; cases h
+    | storeR _ _ => simp only [ECtx.comp] at h; cases h
+    | fetchL _ _ => simp only [ECtx.comp] at h; cases h
+    | fetchR _ _ => simp only [ECtx.comp] at h; cases h
+    | joinR _ _ => simp only [ECtx.comp] at h; cases h
+    | meetL _ _ => simp only [ECtx.comp] at h; cases h
+    | meetR _ _ => simp only [ECtx.comp] at h; cases h
+  | joinR v E ih =>
+    cases E1' with
+    | joinR v' E' =>
+      simp only [ECtx.comp] at h
+      cases h with
+      | joinR hv hE =>
+        have hd' : ECtx.depth E = ECtx.depth E' := by
+          have hdd := hd
+          simp only [ECtx.depth] at hdd
+          omega
+        exact ctxLowEquivC.joinR hv (ih hE hd')
+    | hole => simp [ECtx.depth] at hd
+    | appL _ _ => simp only [ECtx.comp] at h; cases h
+    | appR _ _ => simp only [ECtx.comp] at h; cases h
+    | ifC _ _ _ => simp only [ECtx.comp] at h; cases h
+    | bindL _ _ => simp only [ECtx.comp] at h; cases h
+    | labelL _ _ => simp only [ECtx.comp] at h; cases h
+    | labelR _ _ => simp only [ECtx.comp] at h; cases h
+    | labelOfC _ => simp only [ECtx.comp] at h; cases h
+    | unlabelC _ => simp only [ECtx.comp] at h; cases h
+    | lowerClearanceC _ => simp only [ECtx.comp] at h; cases h
+    | toLabeledL _ _ => simp only [ECtx.comp] at h; cases h
+    | compC _ _ _ _ => simp only [ECtx.comp] at h; cases h
+    | storeL _ _ => simp only [ECtx.comp] at h; cases h
+    | storeR _ _ => simp only [ECtx.comp] at h; cases h
+    | fetchL _ _ => simp only [ECtx.comp] at h; cases h
+    | fetchR _ _ => simp only [ECtx.comp] at h; cases h
+    | joinL _ _ => simp only [ECtx.comp] at h; cases h
+    | meetL _ _ => simp only [ECtx.comp] at h; cases h
+    | meetR _ _ => simp only [ECtx.comp] at h; cases h
+  | meetL E t2 ih =>
+    cases E1' with
+    | meetL E' t2' =>
+      simp only [ECtx.comp] at h
+      cases h with
+      | meetL hE ht =>
+        have hd' : ECtx.depth E = ECtx.depth E' := by
+          have hdd := hd
+          simp only [ECtx.depth] at hdd
+          omega
+        exact ctxLowEquivC.meetL (ih hE hd') ht
+    | hole => simp [ECtx.depth] at hd
+    | appL _ _ => simp only [ECtx.comp] at h; cases h
+    | appR _ _ => simp only [ECtx.comp] at h; cases h
+    | ifC _ _ _ => simp only [ECtx.comp] at h; cases h
+    | bindL _ _ => simp only [ECtx.comp] at h; cases h
+    | labelL _ _ => simp only [ECtx.comp] at h; cases h
+    | labelR _ _ => simp only [ECtx.comp] at h; cases h
+    | labelOfC _ => simp only [ECtx.comp] at h; cases h
+    | unlabelC _ => simp only [ECtx.comp] at h; cases h
+    | lowerClearanceC _ => simp only [ECtx.comp] at h; cases h
+    | toLabeledL _ _ => simp only [ECtx.comp] at h; cases h
+    | compC _ _ _ _ => simp only [ECtx.comp] at h; cases h
+    | storeL _ _ => simp only [ECtx.comp] at h; cases h
+    | storeR _ _ => simp only [ECtx.comp] at h; cases h
+    | fetchL _ _ => simp only [ECtx.comp] at h; cases h
+    | fetchR _ _ => simp only [ECtx.comp] at h; cases h
+    | joinL _ _ => simp only [ECtx.comp] at h; cases h
+    | joinR _ _ => simp only [ECtx.comp] at h; cases h
+    | meetR _ _ => simp only [ECtx.comp] at h; cases h
+  | meetR v E ih =>
+    cases E1' with
+    | meetR v' E' =>
+      simp only [ECtx.comp] at h
+      cases h with
+      | meetR hv hE =>
+        have hd' : ECtx.depth E = ECtx.depth E' := by
+          have hdd := hd
+          simp only [ECtx.depth] at hdd
+          omega
+        exact ctxLowEquivC.meetR hv (ih hE hd')
+    | hole => simp [ECtx.depth] at hd
+    | appL _ _ => simp only [ECtx.comp] at h; cases h
+    | appR _ _ => simp only [ECtx.comp] at h; cases h
+    | ifC _ _ _ => simp only [ECtx.comp] at h; cases h
+    | bindL _ _ => simp only [ECtx.comp] at h; cases h
+    | labelL _ _ => simp only [ECtx.comp] at h; cases h
+    | labelR _ _ => simp only [ECtx.comp] at h; cases h
+    | labelOfC _ => simp only [ECtx.comp] at h; cases h
+    | unlabelC _ => simp only [ECtx.comp] at h; cases h
+    | lowerClearanceC _ => simp only [ECtx.comp] at h; cases h
+    | toLabeledL _ _ => simp only [ECtx.comp] at h; cases h
+    | compC _ _ _ _ => simp only [ECtx.comp] at h; cases h
+    | storeL _ _ => simp only [ECtx.comp] at h; cases h
+    | storeR _ _ => simp only [ECtx.comp] at h; cases h
+    | fetchL _ _ => simp only [ECtx.comp] at h; cases h
+    | fetchR _ _ => simp only [ECtx.comp] at h; cases h
+    | joinL _ _ => simp only [ECtx.comp] at h; cases h
+    | joinR _ _ => simp only [ECtx.comp] at h; cases h
+    | meetL _ _ => simp only [ECtx.comp] at h; cases h
