@@ -576,9 +576,12 @@ continuation, which re-encrypts it under the outer layers and runs
 `A`'s guess). If the two runs misalign at position `i` it falls back
 to a trivial adversary. The bound's truth relies on alignment
 (Step 2: low-equivalent runs store the same keys and labels) and on
-the wrapper's two messages having equal length (Step 2's type
-argument — which needs a length assumption on the codec's `encode`
-that the framework does not currently state).
+the wrapper's two messages having equal length. Both are now
+addressed in §19 (2026-11-30; see below): alignment holds only
+conditionally (the naive statement is false — a high labeled key
+can differ across low-equivalent runs), and the length property is
+the named hypothesis `CodecLength`, from which the wrapper's two
+messages provably have equal length (`cpaWrapper_msgs_equalLength`).
 
 The EUF wrapper **is now defined** (`eufWrapper`, §16.5,
 2026-11-30): §16 closes all three §15.4 gaps. (1) The EUF game now
@@ -636,34 +639,241 @@ hybrid guess distribution is the `v1` experiment's, because every
 hybrid position is out of range there — `nthHybridPosition_none_of_le`,
 `hybridTrace_of_none`, `hybridStepDist_prob`, `hybridGuess_inner_prob`)
 plus the triangle-inequality chain over the gaps
-(`Frac.absDiff_chain_le_sum`). The `q = 0` case is NOT covered:
-at `i = 0` the hybrid is *defined* to be the `v0` distribution,
-so the telescope would need the two experiments to agree when
-there are no secret puts — that is the probabilistic part of
-Lemma B.6, still open. The weight hypotheses are the formal
+(`Frac.absDiff_chain_le_sum`). The `q = 0` case is NOT covered — and §22 (2026-12-01) shows it
+cannot be covered in the exact form: the exact statement (the two
+experiments agree exactly when there are no secret puts) is FALSE,
+proved by a counterexample (`probB6_exact_false`, `[propext,
+Quot.sound]`), so the telescope as stated is false at `q = 0`
+(`hybridTelescope_false_toy`, `[propext, Quot.sound]`). What the
+paper needs there is the negligible form (advantage negligible given
+CPA security), stated (`probB6_negligible`) and NOT proved — its
+proof is the main reduction (Lemma B.5 + Step 3), not a standalone
+lemma. The weight hypotheses are the formal
 counterpart of the paper's standing assumption that the games are
 over genuine distributions: `Dist` does not enforce total weight 1,
 and discharging them needs weight-preservation hypotheses on the
 cryptosystem's algorithms and on the strategy `S`, which the
 framework does not currently state. The other fact, the
 adjacent-hybrid gap bound (`hybridGap_le_cpa`: gap ≤ Adv_CPA(B_i(A))),
-is still stated, not proved: it needs Step 2 (run alignment — the
-two runs store the same sequence of keys and labels, so the
-wrapper's splice targets the same position in both runs), the codec
-length property (the wrapper's two messages must have equal length
-for `CPA_secure` to apply), and the granularity identification (the
-wrapper at a position distinguishes `H_i` from the next *put
-boundary*, not in general from `H_{i+1}`). One granularity note:
-a trace entry carries a whole layered ciphertext, so switching
-hybrid position `i` switches the whole put containing it; the
-hybrid is constant on each put's layer range and the effective
-steps are the put boundaries.
-Also still open: step-metafunction indistinguishability (Step 3) —
+is still stated, not proved — but the three obstructions §18 named
+for it are now closed in §19 (2026-11-30), each as a proved theorem
+where the framework allows it and as a precisely-scoped named
+hypothesis where it does not. (1) Run alignment: the naive
+statement ("the two runs store the same sequence of keys and
+labels") is FALSE, and the counterexample is proved
+(`runAlignment_counterexample`, axioms `[propext, Quot.sound]`):
+a store key may be a high labeled string, whose contents can
+differ across low-equivalent runs while only the type must agree —
+so the paper's Step 2 key-equality claim rests on typing, which
+the framework does not model. The conditional form is stated
+exactly (`runAlignment`, a `def`: validity + ground-string keys +
+skeleton-preserving strategy). Its lock-step induction is now
+half built (§20, 2026-11-30): the piece §19.1 named as missing —
+`findRedex` agreement on low-equivalent terms — is proved
+(`findRedex_agree`, `[propext]`, via `isRedex_agree`, no axioms),
+and the single-step alignment from a low configuration is proved
+(`realStep_align_low`, `[propext, Classical.choice, Quot.sound]`),
+by dispatching on the agreed redex shape into a store case
+(`realStep_align_store`, `[propext, Quot.sound]`: key agreement via
+`StepKeysAgree`, skeleton and store history extended by `serialize`
+outcomes at the same version), a fetch case (`realStep_align_fetch`,
+`[propext, Quot.sound]`: store-history and deserialize agreement via
+`deserialize_agree_of_PutHistAgree`, `[propext, Quot.sound]`), and a
+pure case (`realStep_align_pure`, `[propext, Classical.choice,
+Quot.sound]`, via `lowEquiv_step`). Both hypotheses an earlier
+version of the dispatch carried explicitly are now closed
+(2026-12-01), and neither appears in `realStep_align_low`'s
+statement any more. The pure-steps agreement is proved
+(`pureStep_skip_agree`, `[propext, Quot.sound]`): a redex-shape
+case analysis on the low-equivalence derivation, with the
+conditional shapes factored into `pureStep_*` lemmas (app/lam and
+ret via `termLowEquivC_isValue`; label/unlabel/lowerClearance/
+toLabeled/comp via the equal labels and configuration labels;
+if/bool by casing on the boolean). The fetch-key fact is closed
+in its conditional form (`fetchKeys_agree_of_stepKeys`, `[propext,
+Quot.sound]`): under `availLe ell.A ld.A` the two runs' fetch LIO
+steps are both `.got`, and `StepKeysAgree` forces the keys equal
+and ground; the dispatch now splits the fetch case on
+`impDec ell.A ld.A` — false means both real steps are no-ops, so
+no key equality is needed. The standalone claim (a fetch key is
+always a ground string) is FALSE in general: under
+`impDec = false` nothing constrains the key, and low equivalence
+permits high labeled keys, as in `runAlignment_counterexample` —
+so only the conditional form is a theorem. The step over `stepPGo`
+is still not done, but its obstruction — the high excursion
+between low steps — is now closed in the form the framework
+admits (§24, 2026-12-01). The typing discipline `WellTyped`
+(minimal: ground-string store/fetch keys, compartment ordering
+`l1 ⊑ l2 ⊑ l3`) is preserved by `LIOStep` (`WellTyped_step`,
+`[propext]`) and hence by `LIOReach` (`WellTyped_reach`,
+`[propext]`), and every high excursion ends in a `reset`
+(`highSteps_last_step`, `[propext, Quot.sound]`: only `reset`
+lowers the current label, `lcur_lower_only_reset`, `[propext,
+Quot.sound]`). The one-step both-high statement is FALSE even
+for well-typed terms satisfying the ordering
+(`reset_breaks_bothHigh_wellTyped`, `[propext, Quot.sound]`):
+the old counterexample's compartment violated the ordering, the
+new one's satisfies it (`p ⊑ p∧q ⊑ p∧q`), so typing alone
+cannot repair the one-step lemma — the post-reset terms are
+compared by the componentwise `termLowEquivC.label`, which has
+no high-label exception. The true statement is two-step
+(`reset_label_lowEquiv`, no axioms): the reset's target `l2` is
+high (`reset_target_high`, no axioms: the reset premise with
+high `lcur` forces high `l2`), so after the following `label`
+step — which fires by the compartment invariant
+(`WellTyped_comp_inv`) — the two runs' labeled values at `l2`
+are low-equivalent iff the value types agree. §24.4 (2026-12-01)
+formalises the provenance of the reset's saved labels. A
+compartment-entries history over `LIOReach` (`CompEntry`,
+`StepEntriesD`, `CompHist`, `compHist_of_reach`, `[propext]`)
+records every `toLabeled` creation with the labels saved at
+creation and whether creation ran at a low current label; every
+compartment triple in a reachable term was either in the starting
+term or was created along the run (`compHist_covers`,
+`[propext]`), and a reset redex with a low saved current label,
+whose triple was not in the starting term, was created during a
+low phase (`resetSaved_createdLow`, `[propext, Quot.sound]`).
+The extraction is stated over `DirectStep`, not `LIOStep`: the
+`LIOStep` version's `ctx` constructor puts `plug E t` in its
+indices, and `cases` on a derivation for a non-`ctx` step then
+fails (dependent elimination cannot solve
+`.toLabeled ... = plug E t` — satisfiable with `E = .hole`, so
+not refutable); over `DirectStep` there is no context
+constructor, so `cases` discharges mismatches by no-confusion,
+and the history stores each step's direct step explicitly via
+`step_decomp` (`stepEntriesD_total` and
+`stepEntriesD_functional`, no axioms). Low-equivalent terms have
+equal compartment-triple lists
+(`compTriples_of_termLowEquivC`, `[propext]`), every triple in a
+well-typed term satisfies the ordering (`compTriples_ordered`,
+`[propext]`), and a step at a high current label preserves
+low-triple membership (`lowCompTriples_step_of_high`, `[propext,
+Quot.sound]`; ideal-step form `lowCompTriples_idealStep`,
+`[propext, Quot.sound]`), so the final reset of a high excursion
+draws its triple from the excursion-start term's low triples
+(`resetTriple_of_highSteps`, `[propext, Quot.sound]`), and two
+excursions from low-equivalent terms draw from the SAME pool
+(`resetTriple_sharedPool`, `[propext, Quot.sound]`) — but they
+need not reset the same compartment: two different low-created
+compartments can share a triple, and high control flow can steer
+the runs into different compartments. That same-entry claim is
+the remaining gap, together with the context agreement (the
+contexts around the reset compartment are low-equivalent — needs
+the stack discipline: evaluation during an excursion stays
+inside the innermost low-created compartment on the redex path).
+What the history does discharge is the no-reset condition of
+`lowEquiv_step_bothHigh`: one excursion step from a high config
+in a well-typed term either stays both-high or is a reset
+restoring a low saved label (`lioStep_bothHigh_one`, `[propext,
+Classical.choice, Quot.sound]`; the reset dichotomy
+`directStep_reset_bothHigh_or_low`, `[propext,
+Classical.choice, Quot.sound]` — highness of the source is not
+even needed), so two steps from low-equivalent configs in
+well-typed terms either land low-equivalent or at least one is a
+reset restoring a low saved label (`lioStep_bothHigh`,
+`[propext, Classical.choice, Quot.sound]`). And under the stated
+same-entry hypothesis the post-reset+`label` configs are
+low-equivalent (`resetSaved_agree_of_sameEntry`, no axioms,
+modulo `¬ confLe l2.C ell.C` and the type-tag hypothesis). One
+obligation remains for the `runAlignment` induction to discharge:
+the type-tag hypothesis (`valType v1 = valType v2`, which needs
+a typed judgment with subject reduction — the minimal `WellTyped`
+carries no types), plus the same-entry claim and the context
+agreement above. `realStepFn_store_low`
+(`[propext, Classical.choice, Quot.sound]`) still stands as the
+high-step fact: a real step only appends to the trace when the
+current label is low — the paper's "high steps do not change the
+versions, stores, or interactions" (Lemma B.6 proof). (2) Codec length: the length
+property is the named hypothesis `CodecLength` (encryption length
+by plaintext length; encoding length by value types and version;
+bundle length by message length and signature count — none of it
+follows from `CryptoCorrect`). From it, the layer inputs have
+equal length (`layerInput_len_eq`, `[propext, Quot.sound]`) and the
+wrapper's two messages have equal length
+(`cpaWrapper_msgs_equalLength`, `[propext, Quot.sound]`), conditional
+on the packaged hypothesis `AlignedPut` at the target put — whose
+discharge still needs the full run alignment, though its store
+half (the per-key `serialize`-outcome invariant `PutHistAgree`) is
+now maintained by the store case of the single-step alignment
+(`realStep_align_store`). (3) Granularity: the wrapper at a (put, layer) position
+distinguishes `H_i` from the next *put boundary*, not in general
+from `H_{i+1}` — a trace entry carries a whole layered ciphertext,
+so switching hybrid position `i` switches the whole put containing
+it. The identification is proved in range
+(`hybridGap_le_boundaryGap`, `[propext, Quot.sound]`): a within-put
+gap is `0`, a put-boundary gap *is* the boundary gap
+(`boundaryGap`, via `hybridGuessDist_eq_boundaryGuessDist`,
+`[propext, Quot.sound]`), when the put index of the position is
+constant across the runs — which alignment fixes
+(`putIndex_const_of_aligned`, `[propext]`), since the put index
+depends only on the secret-put skeleton
+(`putIndexOf_eq_of_skel_eq`, `[propext]`). The last gap (`i = q − 1`,
+out of range) is NOT covered: identifying the `R1`-fallback hybrid
+with the boundary splice needs the probabilistic part of Lemma B.6 —
+and §22 (2026-12-01) shows the exact identification fails for the
+same reason as the `q = 0` case (readable puts can carry differing
+high-labelled sub-values, so the readable parts agree only up to
+CPA-indistinguishability, not exactly). The distributional
+identification of the wrapper's advantage with the boundary gap is
+likewise open (needs key-independence of the encryption
+distributions plus alignment). So
+`hybridGap_le_cpa` itself remains the next piece, with its three
+obstructions now discharged to named hypotheses and one open
+marginalisation argument.
+
+§22 (2026-12-01) settles the probabilistic part of Lemma B.6 in
+the only form the framework admits. The counterexample is
+concrete: one principal `p`, the toy cryptosystem (identity
+encryption), inputs `"a"` vs `"b"` wrapped in a high label `lh`
+(`⟨[["q"]], [], []⟩`, so the choice is valid —
+`b6Counter_valid`, `[propext, Quot.sound]`), a program that
+re-labels the input at `ℓ` and stores it under key `"k"`. The put
+is readable (`hybridCount = 0`, `b6Counter_count`, `[propext,
+Quot.sound]`), and the distinguisher that checks the trace for
+`"a"` wins with probability 1 (`b6Counter_advantage`, `[propext,
+Quot.sound]`): advantage `1`, telescope sum `0`. The 6-step run
+is verified in two 3-step chunks (`b6Step3A`/`b6Step3B`,
+`b6Step6A`/`b6Step6B`, no axioms) and the trace distributions
+(`b6TraceF`/`b6TraceT`, `[propext, Quot.sound]`), because a direct
+6-step kernel computation exceeds the heartbeat/memory budget in
+this environment; the glue is a left unit law for the
+do-notation bind (`Dist.bind_pure_left`, `[propext,
+Quot.sound]`), which the file previously lacked. The positive
+distributional content the deterministic part does give is the
+erasure lemma (`valLowEquivC_erase`, `[propext, Quot.sound]`):
+low-equivalent values have the same low erasure — the two runs
+agree after erasing high-labelled sub-values, even though the
+trace carries the unerased values, which is exactly why exact
+agreement fails. A second, independent finding — now resolved:
+`RealInt.isSecret` used to test the opposite implication from the
+paper's low/readable (`isSecret_direction_divergence` and
+`isSecret_direction_divergence'`, `[propext, Quot.sound]`, kept as
+the historical record of the label pairs on which the two
+implications disagree); `isSecret` has now been flipped to the
+paper's direction, secret iff `¬ confLe l.C ell.C`
+(`isSecret_iff_not_confLe` and `not_isSecret_iff_confLe`, both
+`[propext, Quot.sound]`), with `secretPuts`, `hybridPositions`,
+`hybridCount`, `traceSkel`, `TracesAligned` and everything
+downstream (§17–§19, including `hybridTelescope_pos`,
+`hybridGap_le_boundaryGap`, `cpaWrapper_msgs_equalLength`,
+`runAlignment_counterexample`, `traceSkel_of_PutHistAgree`,
+all re-verified with unchanged axiom lists) repaired. The flip
+removes the `hybridCount` under-counting, but the exact form is
+still false for the first reason above. The paper's B.6 proof is caught
+between its two low-equivalence rules: the printed rule (syntactic
+value equality for readable labels) would make the exact form
+true but breaks lock-step preservation, while the corrected rule
+preserves lock-step but breaks exact distributional agreement —
+so the negligible form is the only consistent reading, and it
+needs CPA security, i.e. Step 3's machinery, not just B.6.
+Also still open: the negligible form of Lemma B.6
+(`probB6_negligible`, stated not proved); step-metafunction
+indistinguishability (Step 3) —
 including relating forgery probability in the wrapper's simulation
 (where `p` has no private key, so fewer confidentiality layers
 resolve) to the real game, and extraction completeness (that a
-forgery in the trace is always found); the ppt model; and the codec
-length assumption for the wrapper's equal-length condition.
+forgery in the trace is always found); the ppt model; and the
+discharge of `AlignedPut` and `runAlignment`.
 
 ## Two small notes on the statements
 

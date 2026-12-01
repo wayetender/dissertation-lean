@@ -7378,16 +7378,22 @@ def ctaTraceDist {cs : Cryptosystem Msg Cipher Signature PubKey PrivKey}
     (M.applyTerm t (if b then v1 else v0)) S j
 
 /-- Is a `putBits` entry *secret* with respect to the store level `ℓ`:
-    its label's confidentiality does not imply `ℓ`'s, so the adversary
-    at level `ℓ` cannot read the stored value (cf. `lowEquivC`: values
-    whose confidentiality flows to `ℓ` must agree between the two
-    runs, so they need no hybrid step). The paper's Step 1 hybrid is
-    over the secret encryptions; readable encryptions — whose values
-    are the same in both runs — are carried over unchanged. `skip`
-    entries are never secret. -/
+    its label's confidentiality is not implied by `ℓ`'s, so the adversary
+    at level `ℓ` cannot read the stored value. This is the paper's
+    low/readable: a put is low iff `confLe l.C ell.C`, i.e. `imp ell.C
+    l.C` (cf. `lowEquivC`: values whose confidentiality flows to `ℓ`
+    must agree between the two runs, so they need no hybrid step), and
+    secret iff not (`isSecret_iff_not_confLe`). The paper's Step 1
+    hybrid is over the secret encryptions; readable encryptions —
+    whose values are the same in both runs — are carried over
+    unchanged. `skip` entries are never secret. (History: an earlier
+    version tested the opposite implication, `¬ impDec l.C ell.C`;
+    the two disagree on labels strictly more or less restrictive
+    than `ℓ` — see `isSecret_direction_divergence` — and the flip
+    to the paper's direction is recorded in §22.) -/
 def RealInt.isSecret {Msg : Type} (ell : Label) : RealInt Msg → Bool
   | .skip => false
-  | .putBits _ l _ => !impDec l.C ell.C
+  | .putBits _ l _ => !impDec ell.C l.C
 
 /-- The secret `putBits` entries of a trace, in order, as
     `(label, key, ciphertext)` triples. -/
@@ -7395,7 +7401,7 @@ def secretPuts {Msg : Type} (ell : Label) (R : List (RealInt Msg)) :
     List (Label × Val × Msg) :=
   R.filterMap fun i => match i with
     | .skip => none
-    | .putBits c l k => if impDec l.C ell.C then none else some (l, k, c)
+    | .putBits c l k => if impDec ell.C l.C then none else some (l, k, c)
 
 /-- The number of (put, layer) hybrid positions in a trace: for each
     secret `putBits` with label `l`, the number of confidentiality
@@ -7407,7 +7413,7 @@ def secretPuts {Msg : Type} (ell : Label) (R : List (RealInt Msg)) :
 def hybridPositions {Msg : Type} (ell : Label) (R : List (RealInt Msg)) : Nat :=
   R.foldr (fun i acc => match i with
     | .skip => acc
-    | .putBits _ l _ => if impDec l.C ell.C then acc else acc + l.C.length) 0
+    | .putBits _ l _ => if impDec ell.C l.C then acc else acc + l.C.length) 0
 
 /-- The maximum number of hybrid positions over all traces in the
     support of a distribution over interaction distributions. -/
@@ -7559,7 +7565,7 @@ def spliceTracesGo {Msg Signature PubKey PrivKey : Type}
   | .skip :: rest =>
       spliceTracesGo cs P ell rest r1secrets idx p layer c (.skip :: acc)
   | .putBits c0 l0 k0 :: rest =>
-      if impDec l0.C ell.C then
+      if impDec ell.C l0.C then
         spliceTracesGo cs P ell rest r1secrets idx p layer c
           (.putBits c0 l0 k0 :: acc)
       else if idx < p then
@@ -8999,7 +9005,7 @@ def hybridTraceGo {Msg : Type} (ell : Label)
   | .skip :: rest =>
       hybridTraceGo ell rest r1secrets idx p (.skip :: acc)
   | .putBits c0 l0 k0 :: rest =>
-      if impDec l0.C ell.C then
+      if impDec ell.C l0.C then
         hybridTraceGo ell rest r1secrets idx p (.putBits c0 l0 k0 :: acc)
       else if idx < p then
         match r1secrets with
@@ -9538,7 +9544,7 @@ theorem layers_le_hybridPositions {Msg : Type} (ell : Label)
       cases i with
       | skip => exact ih
       | putBits c l k =>
-          by_cases hdec : impDec l.C ell.C = true
+          by_cases hdec : impDec ell.C l.C = true
           · have e1 : secretPuts ell (RealInt.putBits c l k :: rest) =
                 secretPuts ell rest := by
               simp only [secretPuts, List.filterMap_cons, hdec, if_true]
@@ -9547,8 +9553,8 @@ theorem layers_le_hybridPositions {Msg : Type} (ell : Label)
               simp only [hybridPositions, List.foldr, hdec, if_true]
             rw [e1, e2]
             exact ih
-          · have hdec' : impDec l.C ell.C = false := by
-              cases h : impDec l.C ell.C with
+          · have hdec' : impDec ell.C l.C = false := by
+              cases h : impDec ell.C l.C with
               | true => exact absurd h hdec
               | false => rfl
             have e1 : secretPuts ell (RealInt.putBits c l k :: rest) =
@@ -9825,3 +9831,4805 @@ theorem hybridTelescope_pos {Msg Signature PubKey PrivKey : Type}
   exact Frac.le_trans
     (Frac.le_of_equiv (Frac.equiv_symm (Frac.absDiff_congr_right hlast)))
     hchain
+
+/-! #### §19 — Step 2: run alignment, the codec length property, and granularity
+
+    (2026-11-30. The three obstructions that blocked `hybridGap_le_cpa`
+    (§18 header): Step 2 run alignment, the codec length property, and
+    the granularity identification. This section closes each of them —
+    as a proved theorem where the framework allows it, and as a
+    precisely-scoped named hypothesis where it does not. Status:
+
+    * §19.1 — Alignment. The naive statement ("the two runs store the
+      same sequence of keys and labels") is FALSE in general, and the
+      counterexample is proved here (`runAlignment_counterexample`):
+      the framework's untyped terms let a store key be a *high labeled
+      value*, whose contents may differ across low-equivalent runs
+      while only the type must agree. The paper's Step 2 key-equality
+      claim ("due to low equivalence they are both fetching the same
+      key", Lemma B.6, Fetch case) therefore rests on typing — keys
+      are ground string keys in the paper's typed language — which
+      the framework does not model. The conditional form of alignment
+      is stated exactly (`runAlignment`, a `def`): validity + keys
+      are ground strings + the strategy preserves skeletons. Its proof
+      is the lock-step induction over `stepPGo` and is NOT done here;
+      the one proved step toward it is `realStepFn_store_low`: a real
+      step only appends to the trace when the current label is low,
+      i.e. the paper's "high steps do not change the versions, stores,
+      or interactions" (Lemma B.6 proof) holds in this framework.
+    * §19.2 — Codec length. The length property is a named hypothesis
+      (`CodecLength`): encryption length is determined by plaintext
+      length, encoding length by the value types and version, bundle
+      length by the message length and the number of signatures. None
+      of it follows from `CryptoCorrect`. From it, the layer inputs
+      have equal length (`layerInput_len_eq`), and the wrapper's two
+      messages have equal length (`cpaWrapper_msgs_equalLength`) —
+      conditional on the target put's ciphertexts being serialize
+      outcomes with agreeing label/key/version/types (the packaged
+      hypothesis `AlignedPut`, whose discharge is the trace invariant
+      from §19.1's alignment, still open).
+    * §19.3 — Granularity. The wrapper at a (put, layer) position
+      distinguishes the put boundary, not in general the next layer:
+      the boundary hybrids are defined (`boundaryGuessDist`,
+      `boundaryGap`) and the identification is proved in-range
+      (`hybridGap_le_boundaryGap`): a within-put gap is 0, a
+      put-boundary gap is the boundary gap. The last gap (out of
+      range) needs the §18-style marginalisation on the boundary
+      side and is recorded, not proved. -/
+
+/-! ##### §19.1 — Run alignment: what it means, and why it fails in general -/
+
+/-- The secret-put skeleton of a trace: the (label, key) pairs of its
+    secret `putBits` entries, in order. Ciphertexts are forgotten:
+    alignment is about *where* the runs store, not what they store. -/
+def traceSkel {Msg : Type} (ell : Label) (R : List (RealInt Msg)) :
+    List (Label × Val) :=
+  (secretPuts ell R).map fun (l, k, _) => (l, k)
+
+/-- Two trace distributions are *aligned* (Step 2's requirement) if
+    every pair of traces in their supports has the same secret-put
+    skeleton — the same sequence of (label, key) pairs, so that the
+    `i`-th hybrid position is the same put and layer in both runs. -/
+def TracesAligned {Msg : Type} (ell : Label)
+    (D0 D1 : Dist (List (RealInt Msg))) : Prop :=
+  ∀ R0 ∈ D0.map Prod.fst, ∀ R1 ∈ D1.map Prod.fst,
+    traceSkel ell R0 = traceSkel ell R1
+
+/-- A strategy preserves skeletons if it maps skeleton-aligned
+    interaction distributions to skeleton-aligned ones. Without this,
+    `S` could insert a secret `putBits` at an arbitrary (label, key)
+    in one run and not the other — `S` is an arbitrary function on
+    distributions, so this is a hypothesis, in the same spirit as
+    `StrategyValid` (§14). -/
+def StrategySkeletonPreserving {Msg : Type} (ell : Label)
+    (S : Dist (List (RealInt Msg)) → Dist (List (RealInt Msg))) : Prop :=
+  ∀ d0 d1 : Dist (List (RealInt Msg)),
+    (∀ R0 ∈ d0.map Prod.fst, ∀ R1 ∈ d1.map Prod.fst,
+      traceSkel ell R0 = traceSkel ell R1) →
+    ∀ R0' ∈ (S d0).map Prod.fst, ∀ R1' ∈ (S d1).map Prod.fst,
+      traceSkel ell R0' = traceSkel ell R1'
+
+/-- A store/fetch key whose low equivalence is equality: a ground
+    string key. The paper's typed language has keys of a key type;
+    in this untyped framework the hypothesis that keys are strings
+    is what the paper's Step 2 key-equality claim needs (see
+    `runAlignment_counterexample` below). -/
+def IsKeyVal (v : Val) : Prop := ∃ s : String, v = .str s
+
+/-- Alignment is FALSE in general. Two low-equivalent configurations
+    — same current/clearance labels, low-equivalent store terms —
+    take store steps with *different keys*: the key in each run is a
+    high labeled string (`.labeled (.str "x") lh` vs `.labeled
+    (.str "y") lh`), which low equivalence permits (only the type
+    must agree when the label is high), and the store rule fires in
+    both runs (the current label is below the store level and below
+    the stored label). The put is secret (`impDec ell.C l1.C =
+    false`), so the two runs' secret-put skeletons differ at the
+    very first put — the wrapper's splice would target different
+    keys. The paper's Step 2 claim that low-equivalent runs fetch
+    "the same key" (Lemma B.6, Fetch case) needs the keys to be
+    ground values, i.e. typing; in this untyped framework it is an
+    extra hypothesis (`IsKeyVal`), not a theorem. -/
+theorem runAlignment_counterexample :
+    ∃ (ell : Label) (c1 c2 c1' c2' : LIOCfg) (α1 α2 : Event),
+      cfgLowEquiv ell c1 c2 ∧ LIOStep ell c1 α1 c1' ∧ LIOStep ell c2 α2 c2' ∧
+      ∃ (v : Val) (l : Label) (k1 k2 : Val),
+        α1 = .put v l k1 ∧ α2 = .put v l k2 ∧ k1 ≠ k2 ∧
+        impDec ell.C l.C = false := by
+  have hNotImp : ¬ imp ([["p"]] : CNF) ([["q"]] : CNF) := by
+    intro h
+    have hv := h (fun s => if s = "p" then true else false) (by rfl)
+    simp [evalCNF, evalClause] at hv
+  have hle1 : labelLe (⟨[], [["p"]], [["p"]]⟩ : Label)
+      (⟨[["p"]], [["p"]], [["p"]]⟩ : Label) :=
+    ⟨fun _ _ => rfl, imp_refl _, imp_refl _⟩
+  have hle2 : labelLe (⟨[], [["p"]], [["p"]]⟩ : Label)
+      (⟨[["q"]], [], []⟩ : Label) :=
+    ⟨fun _ _ => rfl, fun _ _ => rfl, fun _ _ => rfl⟩
+  refine ⟨⟨[["p"]], [["p"]], [["p"]]⟩,
+    ⟨⟨[], [["p"]], [["p"]]⟩, ⟨[], [["p"]], [["p"]]⟩,
+      .store (.val (.labeled (.str "x") ⟨[["q"]], [], []⟩))
+        (.val (.labeled (.str "v") ⟨[["q"]], [], []⟩))⟩,
+    ⟨⟨[], [["p"]], [["p"]]⟩, ⟨[], [["p"]], [["p"]]⟩,
+      .store (.val (.labeled (.str "y") ⟨[["q"]], [], []⟩))
+        (.val (.labeled (.str "v") ⟨[["q"]], [], []⟩))⟩,
+    ⟨⟨[], [["p"]], [["p"]]⟩, ⟨[], [["p"]], [["p"]]⟩, .ret (.val .unit)⟩,
+    ⟨⟨[], [["p"]], [["p"]]⟩, ⟨[], [["p"]], [["p"]]⟩, .ret (.val .unit)⟩,
+    .put (.str "v") ⟨[["q"]], [], []⟩
+      (.labeled (.str "x") ⟨[["q"]], [], []⟩),
+    .put (.str "v") ⟨[["q"]], [], []⟩
+      (.labeled (.str "y") ⟨[["q"]], [], []⟩),
+    ?_, ?_, ?_, ?_⟩
+  · exact .low (.store
+      (.val (valLowEquivC.labeled (fun h => absurd h hNotImp) rfl))
+      (.val (valLowEquivC_refl _ _)))
+  · exact .store hle1 hle2
+  · exact .store hle1 hle2
+  · exact ⟨.str "v", ⟨[["q"]], [], []⟩,
+      .labeled (.str "x") ⟨[["q"]], [], []⟩,
+      .labeled (.str "y") ⟨[["q"]], [], []⟩,
+      rfl, rfl, by simp, by rfl⟩
+
+/-- Step-key agreement: the typing hypothesis the paper's Step 2
+    key-equality claim needs. In any two low-equivalent configurations
+    taking store steps (resp. fetch steps), the keys are equal ground
+    strings. This is FALSE without it (`runAlignment_counterexample`
+    above: high labeled keys differ across low-equivalent runs), and
+    it follows from typing in the paper's typed language, where keys
+    are ground string keys. The fetch clauses cover both fetch
+    outcomes (`.got`, hit; `.nothing`, miss); a mixed hit/miss pair
+    cannot arise under `lowEquiv_step`, whose `hα` hypothesis
+    (`evLowEquivC`) has no mixed constructor. -/
+def StepKeysAgree (ell : Label) : Prop :=
+  ∀ (c1 c2 c1' c2' : LIOCfg) (α1 α2 : Event),
+    cfgLowEquiv ell c1 c2 → LIOStep ell c1 α1 c1' → LIOStep ell c2 α2 c2' →
+    (∀ (v v' : Val) (l : Label) (k1 k2 : Val),
+      α1 = .put v l k1 → α2 = .put v' l k2 → k1 = k2 ∧ IsKeyVal k1) ∧
+    (∀ (v v' : Val) (l : Label) (k1 k2 : Val),
+      α1 = .got v l k1 → α2 = .got v' l k2 → k1 = k2 ∧ IsKeyVal k1) ∧
+    (∀ (k1 k2 : Val),
+      α1 = .nothing k1 → α2 = .nothing k2 → k1 = k2 ∧ IsKeyVal k1)
+
+/-- Conditional run alignment (Step 2's requirement, stated exactly):
+    the two `stepP` runs — same program `t`, same keystore `P`, same
+    strategy `S`, same `j`, applied to low-equivalent inputs `v0 v1` —
+    produce trace distributions whose every pair of sampled
+    interaction distributions is aligned (`TracesAligned`), so the
+    `i`-th hybrid position is the same (put, layer) in both runs.
+    Hypotheses: validity (`lowEquivC ell v0 v1` — exactly
+    `CTAChoice.valid` for `lioModel`), step-key agreement
+    (`StepKeysAgree`, the typing hypothesis), and a skeleton-preserving
+    strategy. This is a `def`, NOT a theorem: the proof is the
+    lock-step induction over `stepPGo` (using `lowEquiv_step` at each
+    low step and `realStepFn_store_low` for the high excursions), and
+    its missing piece is `findRedex` agreement on low-equivalent
+    terms — the two runs must take the same *kind* of step at each
+    lock-step point, which `lowEquiv_step` assumes via its `hα`
+    hypothesis rather than deriving. -/
+def runAlignment {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature) (ell : Label)
+    (P : Keystore PubKey PrivKey) (lcur0 : Label)
+    (t : Term) (v0 v1 : Val × Label)
+    (S : Dist (List (RealInt Msg)) → Dist (List (RealInt Msg))) (j : Nat) : Prop :=
+  lowEquivC ell v0 v1 →
+  StepKeysAgree ell →
+  StrategySkeletonPreserving ell S →
+  ∀ d0 ∈ (stepP cs codec P ell lcur0
+      (Term.app t (.val (.labeled v0.1 v0.2))) S j).map Prod.fst,
+  ∀ d1 ∈ (stepP cs codec P ell lcur0
+      (Term.app t (.val (.labeled v1.1 v1.2))) S j).map Prod.fst,
+    TracesAligned ell d0 d1
+
+/-- The paper's Step 2 claim "high steps do not change the versions,
+    stores, or interactions" (Lemma B.6 proof), for the interaction
+    distribution: every outcome of a real step either leaves `inters`
+    unchanged, or appends exactly one `putBits` — and the append
+    happens only when the current label is low (`labelLeDec lcur ell
+    = true`, and below the stored label). The store case is the only
+    one that touches `inters`; fetch and pure steps only change `cfg`.
+    Proof by the same case split as `realStepFn_sound`. -/
+theorem realStepFn_store_low {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature) (ell : Label)
+    (rc : RealCfg Msg PubKey PrivKey) (rc' : RealCfg Msg PubKey PrivKey) :
+    rc' ∈ (realStepFn cs codec ell rc).map Prod.fst →
+    rc'.inters = rc.inters ∨
+      ∃ (c : Msg) (l1 : Label) (k : Val),
+        rc'.inters = distMap (fun R => R ++ [.putBits c l1 k]) rc.inters ∧
+        labelLeDec rc.cfg.lcur ell = true ∧ labelLeDec rc.cfg.lcur l1 = true := by
+  intro hmem
+  cases hFind : findRedex rc.cfg.term with
+  | none =>
+      have hEq : realStepFn cs codec ell rc = Dist.pure rc := by
+        simp only [realStepFn, hFind]
+      rw [hEq, mem_dist_pure] at hmem
+      subst hmem
+      exact Or.inl rfl
+  | some ER =>
+      obtain ⟨E, r⟩ := ER
+      by_cases hStore : ∃ k v l1,
+        r = .store (.val k) (.val (.labeled v l1))
+      · obtain ⟨k, v, l1, rfl⟩ := hStore
+        by_cases hc : (labelLeDec rc.cfg.lcur ell &&
+            labelLeDec rc.cfg.lcur l1) = true
+        · have hEq : realStepFn cs codec ell rc =
+              Dist.bind (serialize cs codec rc.keystore l1 v k (rc.versions k + 1))
+                fun c =>
+                  Dist.pure
+                    { cfg := ⟨rc.cfg.lcur, rc.cfg.lclr,
+                        plug E (.ret (.val .unit))⟩,
+                      inters := distMap (fun R => R ++ [.putBits c l1 k]) rc.inters,
+                      versions := fun k' =>
+                        if k' = k then rc.versions k + 1 else rc.versions k',
+                      keystore := rc.keystore } := by
+            simp only [realStepFn, hFind, hc, if_true, if_false]
+          rw [hEq, mem_bind_map_fst] at hmem
+          obtain ⟨c, _hc, hmem⟩ := hmem
+          rw [mem_dist_pure] at hmem
+          subst hmem
+          obtain ⟨h1, h2⟩ := (Bool.and_eq_true_iff _ _).mp hc
+          exact Or.inr ⟨c, l1, k, rfl, h1, h2⟩
+        · have hEq : realStepFn cs codec ell rc = Dist.pure rc := by
+            simp only [realStepFn, hFind, hc, if_true, if_false]
+          rw [hEq, mem_dist_pure] at hmem
+          subst hmem
+          exact Or.inl rfl
+      · by_cases hFetch : ∃ k vd ld,
+          r = .fetch (.val k) (.val (.labeled vd ld))
+        · obtain ⟨k, vd, ld, rfl⟩ := hFetch
+          by_cases hA : impDec ell.A ld.A = true
+          · have hEq : realStepFn cs codec ell rc =
+                Dist.bind rc.inters fun R =>
+                  match realStoreOf R k with
+                  | none =>
+                      Dist.pure { rc with cfg :=
+                        ⟨rc.cfg.lcur, rc.cfg.lclr,
+                          plug E (.ret (.val (.labeled vd ld)))⟩ }
+                  | some (c, _l) =>
+                      match deserialize cs codec rc.keystore ld c k (rc.versions k) with
+                      | none =>
+                          Dist.pure { rc with cfg :=
+                            ⟨rc.cfg.lcur, rc.cfg.lclr,
+                              plug E (.ret (.val (.labeled vd ld)))⟩ }
+                      | some (v, l') =>
+                          if labelLeDec l' ld then
+                            Dist.pure { rc with cfg :=
+                              ⟨rc.cfg.lcur, rc.cfg.lclr,
+                                plug E (.ret (.val (.labeled v l')))⟩ }
+                          else
+                            Dist.pure { rc with cfg :=
+                              ⟨rc.cfg.lcur, rc.cfg.lclr,
+                                plug E (.ret (.val (.labeled vd ld)))⟩ } := by
+              simp only [realStepFn, hFind, hA, if_true, if_false]
+            rw [hEq, mem_bind_map_fst] at hmem
+            obtain ⟨R, _hR, hmem⟩ := hmem
+            cases hσ : realStoreOf R k with
+            | none =>
+                simp only [hσ] at hmem
+                rw [mem_dist_pure] at hmem
+                subst hmem
+                exact Or.inl rfl
+            | some sc =>
+                obtain ⟨c, _l⟩ := sc
+                simp only [hσ] at hmem
+                cases hDes : deserialize cs codec rc.keystore ld c k (rc.versions k) with
+                | none =>
+                    simp only [hDes] at hmem
+                    rw [mem_dist_pure] at hmem
+                    subst hmem
+                    exact Or.inl rfl
+                | some vl =>
+                    obtain ⟨v, l'⟩ := vl
+                    simp only [hDes] at hmem
+                    by_cases hl : labelLeDec l' ld = true
+                    · simp only [hl, if_true] at hmem
+                      rw [mem_dist_pure] at hmem
+                      subst hmem
+                      exact Or.inl rfl
+                    · have hl' : labelLeDec l' ld = false := by
+                        cases h : labelLeDec l' ld with
+                        | true => exact absurd h hl
+                        | false => rfl
+                      simp only [hl', if_false] at hmem
+                      rw [mem_dist_pure] at hmem
+                      subst hmem
+                      exact Or.inl rfl
+          · have hEq : realStepFn cs codec ell rc = Dist.pure rc := by
+              simp only [realStepFn, hFind, hA, if_true, if_false]
+            rw [hEq, mem_dist_pure] at hmem
+            subst hmem
+            exact Or.inl rfl
+        · -- Pure case: `r` is neither a store nor a fetch redex.
+          have hEq : realStepFn cs codec ell rc =
+              match pureStep ell rc.cfg r with
+              | some (c', .skip) =>
+                  Dist.pure { rc with cfg := ⟨c'.lcur, c'.lclr, plug E c'.term⟩ }
+              | _ => Dist.pure rc := by
+            unfold realStepFn
+            rw [hFind]
+            cases r with
+            | store t1 t2 =>
+                cases t1 with
+                | val k =>
+                    cases t2 with
+                    | val v =>
+                        cases v with
+                        | labeled v l1 => exact (hStore ⟨k, v, l1, rfl⟩).elim
+                        | _ => rfl
+                    | _ => rfl
+                | _ => rfl
+            | fetch t1 t2 =>
+                cases t1 with
+                | val k =>
+                    cases t2 with
+                    | val v =>
+                        cases v with
+                        | labeled vd ld => exact (hFetch ⟨k, vd, ld, rfl⟩).elim
+                        | _ => rfl
+                    | _ => rfl
+                | _ => rfl
+            | _ => rfl
+          rw [hEq] at hmem
+          obtain ⟨po, hP⟩ : ∃ po, pureStep ell rc.cfg r = po := ⟨_, rfl⟩
+          cases po with
+          | none =>
+              rw [hP] at hmem
+              change rc' ∈ (Dist.pure rc).map Prod.fst at hmem
+              rw [mem_dist_pure] at hmem
+              subst hmem
+              exact Or.inl rfl
+          | some pe =>
+              obtain ⟨c', α⟩ := pe
+              cases α with
+              | skip =>
+                  rw [hP] at hmem
+                  change rc' ∈
+                    (Dist.pure { rc with cfg := ⟨c'.lcur, c'.lclr, plug E c'.term⟩ }).map
+                      Prod.fst at hmem
+                  rw [mem_dist_pure] at hmem
+                  subst hmem
+                  exact Or.inl rfl
+              | _ =>
+                  rw [hP] at hmem
+                  change rc' ∈ (Dist.pure rc).map Prod.fst at hmem
+                  rw [mem_dist_pure] at hmem
+                  subst hmem
+                  exact Or.inl rfl
+
+/-! ##### §19.2 — The codec length property -/
+
+/-- The codec length property (Step 2's length condition, as a named
+    hypothesis on the cryptosystem and the codec). None of it follows
+    from `CryptoCorrect`, which says nothing about lengths:
+
+    * `encLen`: ciphertext length is determined by plaintext length
+      (every outcome of encrypting `m0` has the same length as every
+      outcome of encrypting `m1`, when `m0` and `m1` have equal
+      length). This is the standard length property of encryption.
+    * `encodeLen`: encoded-payload length is determined by the value
+      types and the version — the paper's Step 2 argument ("stored
+      values have the same type by type soundness, hence the same
+      serialized length").
+    * `bundleLen`: bundled-message length is determined by the
+      message length and the number of signatures.
+
+    From these, the layer inputs have equal length
+    (`layerInput_len_eq`) and the wrapper's two messages have equal
+    length (`cpaWrapper_msgs_equalLength`), which is exactly the
+    side condition `CPA_secure` needs to apply to the wrapper. -/
+def CodecLength {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature) : Prop :=
+  (∀ (pk : PubKey) (m0 m1 : Msg), cs.len m0 = cs.len m1 →
+    ∀ c0 ∈ (cs.enc pk m0).map Prod.fst, ∀ c1 ∈ (cs.enc pk m1).map Prod.fst,
+      cs.len c0 = cs.len c1) ∧
+  (∀ (v0 v1 k0 k1 : Val) (n : Nat), valType v0 = valType v1 →
+    valType k0 = valType k1 →
+    cs.len (codec.encode (v0, k0, n)) = cs.len (codec.encode (v1, k1, n))) ∧
+  (∀ (m0 m1 : Msg) (ss0 ss1 : List Signature),
+    cs.len m0 = cs.len m1 → ss0.length = ss1.length →
+    cs.len (codec.bundle m0 ss0) = cs.len (codec.bundle m1 ss1))
+
+/-- Layered encryption preserves the length-determined-by-plaintext
+    property: if `m0` and `m1` have equal length, every outcome of
+    `encLayers ks m0` has the same length as every outcome of
+    `encLayers ks m1`. Induction on the key list, using `encLen` at
+    each layer. -/
+theorem encLayers_len_eq {Msg Signature PubKey PrivKey : Type}
+    {cs : Cryptosystem Msg Msg Signature PubKey PrivKey}
+    (hEnc : ∀ (pk : PubKey) (m0 m1 : Msg), cs.len m0 = cs.len m1 →
+      ∀ c0 ∈ (cs.enc pk m0).map Prod.fst, ∀ c1 ∈ (cs.enc pk m1).map Prod.fst,
+        cs.len c0 = cs.len c1)
+    (ks : List (PubKey × PrivKey)) (m0 m1 : Msg) :
+    cs.len m0 = cs.len m1 →
+    ∀ c0 ∈ (encLayers cs ks m0).map Prod.fst,
+    ∀ c1 ∈ (encLayers cs ks m1).map Prod.fst, cs.len c0 = cs.len c1 := by
+  induction ks generalizing m0 m1 with
+  | nil =>
+      intro h c0 hc0 c1 hc1
+      simp [encLayers, Dist.pure] at hc0 hc1
+      subst hc0
+      subst hc1
+      exact h
+  | cons head rest ih =>
+      obtain ⟨pk, sk⟩ := head
+      intro h c0 hc0 c1 hc1
+      simp only [encLayers] at hc0 hc1
+      rw [mem_bind_map_fst] at hc0 hc1
+      obtain ⟨a0, ha0, hc0⟩ := hc0
+      obtain ⟨a1, ha1, hc1⟩ := hc1
+      have hlen : cs.len a0 = cs.len a1 := hEnc pk m0 m1 h a0 ha0 a1 ha1
+      exact ih a0 a1 hlen c0 hc0 c1 hc1
+
+/-- Stripping outer layers off a layered ciphertext leaves an outcome
+    of encrypting the plaintext under the remaining inner layers:
+    `decLayers (drop d ks) c` for `c ∈ encLayers ks m` is an outcome
+    of `encLayers (take d ks) m`. At `d = 0` this is
+    `decLayers_encLayers`; at `d + 1` the outer encryption step is
+    peeled off and the induction hypothesis applied to the inner
+    ciphertext. Needs `CryptoCorrect` and genuine key pairs (for the
+    `d = 0` case). -/
+theorem decLayers_drop_mem {Msg Signature PubKey PrivKey : Type}
+    {cs : Cryptosystem Msg Msg Signature PubKey PrivKey}
+    (hCorrect : CryptoCorrect cs)
+    (ks : List (PubKey × PrivKey)) (m : Msg) (d : Nat) :
+    (∀ pk sk, (pk, sk) ∈ ks → KeyPair cs pk sk) →
+    ∀ c ∈ (encLayers cs ks m).map Prod.fst,
+      decLayers cs (List.drop d ks) c ∈
+        (encLayers cs (List.take d ks) m).map Prod.fst := by
+  induction ks generalizing m d with
+  | nil =>
+      intro _hPairs c hc
+      simp [encLayers, Dist.pure] at hc
+      subst hc
+      simp [decLayers, encLayers, Dist.pure]
+  | cons head rest ih =>
+      obtain ⟨pk, sk⟩ := head
+      intro hPairs c hc
+      cases d with
+      | zero =>
+          show decLayers cs ((pk, sk) :: rest) c ∈
+            (encLayers cs [] m).map Prod.fst
+          have hdec := decLayers_encLayers hCorrect ((pk, sk) :: rest) m hPairs c hc
+          rw [hdec]
+          simp [encLayers, Dist.pure]
+      | succ d' =>
+          simp only [encLayers] at hc
+          rw [mem_bind_map_fst] at hc
+          obtain ⟨c1, hc1, hc2⟩ := hc
+          have hIH := ih c1 d'
+            (fun pk sk h => hPairs pk sk (List.mem_cons_of_mem _ h)) c hc2
+          show decLayers cs (List.drop d' rest) c ∈
+            (encLayers cs ((pk, sk) :: List.take d' rest) m).map Prod.fst
+          simp only [encLayers]
+          rw [mem_bind_map_fst]
+          exact ⟨c1, hc1, hIH⟩
+
+/-- A signature list produced by `signLayers` has one signature per
+    key: its length is the key list's length. (No hypothesis needed —
+    this is about the definition, not the cryptosystem.) -/
+theorem signLayers_len {Msg Signature PubKey PrivKey : Type}
+    {cs : Cryptosystem Msg Msg Signature PubKey PrivKey}
+    (ks : List (PubKey × PrivKey)) (m : Msg) :
+    ∀ sigs ∈ (signLayers cs ks m).map Prod.fst, sigs.length = ks.length := by
+  induction ks generalizing m with
+  | nil =>
+      intro sigs hsigs
+      simp [signLayers, Dist.pure] at hsigs
+      subst hsigs
+      rfl
+  | cons head rest ih =>
+      obtain ⟨pk, sk⟩ := head
+      intro sigs hsigs
+      simp only [signLayers] at hsigs
+      rw [mem_bind_map_fst] at hsigs
+      obtain ⟨s, _hs, hsigs⟩ := hsigs
+      rw [mem_bind_map_fst] at hsigs
+      obtain ⟨ss, hss, hsigs⟩ := hsigs
+      simp only [Dist.pure, List.map_cons, List.map_nil,
+        List.mem_singleton] at hsigs
+      subst hsigs
+      rw [List.length_cons, List.length_cons, ih m ss hss]
+
+/-- The layer inputs have equal length: for two `serialize` outcomes
+    `c0`, `c1` at the same label, same key and same version, whose
+    stored values have the same type, the `layer`-th layer inputs
+    (the ciphertexts with the outer layers stripped) have equal
+    `cs.len`. The layer input is an outcome of encrypting the
+    bundled payload under the inner layers (`decLayers_drop_mem`),
+    the bundled payloads have equal length by `encodeLen` +
+    `bundleLen` (the signature lists have equal length by
+    `signLayers_len`, since the label is the same), and
+    `encLayers_len_eq` finishes. -/
+theorem layerInput_len_eq {Msg Signature PubKey PrivKey : Type}
+    {cs : Cryptosystem Msg Msg Signature PubKey PrivKey}
+    {codec : Codec Msg Signature}
+    (hLen : CodecLength cs codec) (hCorrect : CryptoCorrect cs)
+    (P : Keystore PubKey PrivKey) (l : Label)
+    (v0 v1 k : Val) (n : Nat)
+    (hType : valType v0 = valType v1)
+    (hPairs : ∀ pk sk, (pk, sk) ∈ catKeys P l.C → KeyPair cs pk sk)
+    (layer : Nat)
+    (c0 : Msg) (hc0 : c0 ∈ (serialize cs codec P l v0 k n).map Prod.fst)
+    (c1 : Msg) (hc1 : c1 ∈ (serialize cs codec P l v1 k n).map Prod.fst) :
+    cs.len (layerInput cs P l c0 layer) =
+      cs.len (layerInput cs P l c1 layer) := by
+  simp only [serialize, signForLabel, encForLabel] at hc0 hc1
+  rw [mem_bind_map_fst] at hc0 hc1
+  obtain ⟨sigs0, hsigs0, hc0⟩ := hc0
+  obtain ⟨sigs1, hsigs1, hc1⟩ := hc1
+  have hdrop0 := decLayers_drop_mem hCorrect (catKeys P l.C)
+    (codec.bundle (codec.encode (v0, k, n)) sigs0) (layer - 1) hPairs c0 hc0
+  have hdrop1 := decLayers_drop_mem hCorrect (catKeys P l.C)
+    (codec.bundle (codec.encode (v1, k, n)) sigs1) (layer - 1) hPairs c1 hc1
+  have hsiglen : sigs0.length = sigs1.length := by
+    rw [signLayers_len (catKeys P l.I) (codec.encode (v0, k, n)) sigs0 hsigs0,
+      signLayers_len (catKeys P l.I) (codec.encode (v1, k, n)) sigs1 hsigs1]
+  have hmsglen : cs.len (codec.bundle (codec.encode (v0, k, n)) sigs0) =
+      cs.len (codec.bundle (codec.encode (v1, k, n)) sigs1) :=
+    hLen.2.2 _ _ _ _ (hLen.2.1 v0 v1 k k n hType rfl) hsiglen
+  show cs.len (decLayers cs (List.drop (layer - 1) (catKeys P l.C)) c0) =
+    cs.len (decLayers cs (List.drop (layer - 1) (catKeys P l.C)) c1)
+  exact encLayers_len_eq hLen.1 (List.take (layer - 1) (catKeys P l.C))
+    (codec.bundle (codec.encode (v0, k, n)) sigs0)
+    (codec.bundle (codec.encode (v1, k, n)) sigs1)
+    hmsglen _ hdrop0 _ hdrop1
+
+/-- The trace invariant the wrapper's length argument needs, packaged
+    as one hypothesis: at the wrapper's target hybrid position `i`,
+    the two runs' puts agree on label and key, and both ciphertexts
+    are `serialize` outcomes for values of the same type at the same
+    version. Discharging this needs the §19.1 alignment (the same
+    (label, key) sequence in both runs, so the `i`-th position is the
+    same put in both) plus a store invariant (every `putBits` entry
+    is a `serialize` outcome — true by construction, since
+    `realStepFn` is the only producer of `putBits` — with the same
+    version at each key in both runs, i.e. the same number of stores
+    to each key so far). Still open; see the §19 header. -/
+def AlignedPut {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature) (P : Keystore PubKey PrivKey) (ell : Label)
+    (R0 R1 : List (RealInt Msg)) (i : Nat) : Prop :=
+  ∀ (p layer : Nat) (l0 l1 : Label) (k0 k1 : Val) (c0 c1 : Msg),
+    nthHybridPosition cs P ell R0 i = some (p, layer, l0, k0, c0) →
+    nthHybridPosition cs P ell R1 i = some (p, layer, l1, k1, c1) →
+    l0 = l1 ∧ k0 = k1 ∧
+    ∃ (v0 v1 : Val) (n : Nat), valType v0 = valType v1 ∧
+      c0 ∈ (serialize cs codec P l0 v0 k0 n).map Prod.fst ∧
+      c1 ∈ (serialize cs codec P l1 v1 k1 n).map Prod.fst
+
+/-- The wrapper's two messages have equal length — the side condition
+    `CPA_secure` needs to apply to it — conditional on the codec
+    length property, correctness, genuine category keys, and the
+    packaged alignment hypothesis `AlignedPut` (as a hypothesis over
+    all values the wrapper can sample: every sampled keystore,
+    choice, pair of trace distributions and pair of traces is
+    aligned at position `i`). The dummy case is trivial: both dummy
+    messages are `codec.encode (Val.unit, Val.unit, 0)`. The real
+    case is `layerInput_len_eq` applied to the aligned put. -/
+theorem cpaWrapper_msgs_equalLength {Msg Signature PubKey PrivKey : Type}
+    {cs : Cryptosystem Msg Msg Signature PubKey PrivKey}
+    {codec : Codec Msg Signature}
+    (hLen : CodecLength cs codec) (hCorrect : CryptoCorrect cs)
+    (A : CTAAdversary (lioModel cs codec)) (P0 : Keystore PubKey PrivKey)
+    (ps : List String) (j n i : Nat) (pk : PubKey)
+    (hPairs : ∀ (P : Keystore PubKey PrivKey) (l : Label),
+      ∀ pk sk, (pk, sk) ∈ catKeys P l.C → KeyPair cs pk sk)
+    (hAlign : ∀ (P' : Keystore PubKey PrivKey),
+      P' ∈ (genKeystoreOf cs ps n).map Prod.fst →
+      ∀ (t : Term) (v0 v1 : Val × Label)
+        (S : Dist (List (RealInt Msg)) → Dist (List (RealInt Msg)))
+        (A2c : List (RealInt Msg) → Dist Bool),
+      (t, v0, v1, S, A2c) ∈
+        (A ((lioModel cs codec).pub (P0 ++ P'))).map Prod.fst →
+      ∀ (D0 D1 : Dist (List (RealInt Msg))),
+      D0 ∈ ((lioModel cs codec).step (P0 ++ P')
+        ((lioModel cs codec).startLabel (P0 ++ P'))
+        ((lioModel cs codec).authorityOf P0)
+        ((lioModel cs codec).applyTerm t v0) S j).map Prod.fst →
+      D1 ∈ ((lioModel cs codec).step (P0 ++ P')
+        ((lioModel cs codec).startLabel (P0 ++ P'))
+        ((lioModel cs codec).authorityOf P0)
+        ((lioModel cs codec).applyTerm t v1) S j).map Prod.fst →
+      ∀ (R0 R1 : List (RealInt Msg)),
+      R0 ∈ D0.map Prod.fst → R1 ∈ D1.map Prod.fst →
+      AlignedPut cs codec (P0 ++ P') ((lioModel cs codec).authorityOf P0) R0 R1 i) :
+    ∀ (m0 m1 : Msg) (A2 : Msg → Dist Bool),
+      (m0, m1, A2) ∈ ((cpaWrapper cs codec A P0 ps j n i) pk).map Prod.fst →
+      cs.len m0 = cs.len m1 := by
+  intro m0 m1 A2 hmem
+  change (m0, m1, A2) ∈ (Dist.bind (genKeystoreOf cs ps n) fun P' =>
+    Dist.bind (A ((lioModel cs codec).pub (P0 ++ P')))
+      fun (t, v0, v1, S, A2c) =>
+        Dist.bind ((lioModel cs codec).step (P0 ++ P')
+          ((lioModel cs codec).startLabel (P0 ++ P'))
+          ((lioModel cs codec).authorityOf P0)
+          ((lioModel cs codec).applyTerm t v0) S j) fun D0 =>
+        Dist.bind ((lioModel cs codec).step (P0 ++ P')
+          ((lioModel cs codec).startLabel (P0 ++ P'))
+          ((lioModel cs codec).authorityOf P0)
+          ((lioModel cs codec).applyTerm t v1) S j) fun D1 =>
+        Dist.bind D0 fun R0 =>
+        Dist.bind D1 fun R1 =>
+        match nthHybridPosition cs (P0 ++ P')
+            ((lioModel cs codec).authorityOf P0) R0 i,
+          nthHybridPosition cs (P0 ++ P')
+            ((lioModel cs codec).authorityOf P0) R1 i with
+        | some (p, layer, l0, _, c0), some (p', layer', l1, _, c1) =>
+            if p == p' && layer == layer' then
+              Dist.pure (layerInput cs (P0 ++ P') l0 c0 layer,
+                layerInput cs (P0 ++ P') l1 c1 layer,
+                fun c => Dist.bind (spliceTraces cs (P0 ++ P')
+                  ((lioModel cs codec).authorityOf P0) R0 R1 p layer c) A2c)
+            else
+              Dist.pure (codec.encode (Val.unit, Val.unit, 0),
+                codec.encode (Val.unit, Val.unit, 0), fun _ => Dist.pure false)
+        | _, _ =>
+            Dist.pure (codec.encode (Val.unit, Val.unit, 0),
+              codec.encode (Val.unit, Val.unit, 0), fun _ => Dist.pure false)).map
+    Prod.fst at hmem
+  rw [mem_bind_map_fst] at hmem
+  obtain ⟨P', hP', hmem⟩ := hmem
+  try dsimp only at hmem
+  rw [mem_bind_map_fst] at hmem
+  obtain ⟨⟨t, v0, v1, S, A2c⟩, hchoice, hmem⟩ := hmem
+  try dsimp only at hmem
+  rw [mem_bind_map_fst] at hmem
+  obtain ⟨D0, hD0, hmem⟩ := hmem
+  try dsimp only at hmem
+  rw [mem_bind_map_fst] at hmem
+  obtain ⟨D1, hD1, hmem⟩ := hmem
+  try dsimp only at hmem
+  rw [mem_bind_map_fst] at hmem
+  obtain ⟨R0, hR0, hmem⟩ := hmem
+  try dsimp only at hmem
+  rw [mem_bind_map_fst] at hmem
+  obtain ⟨R1, hR1, hmem⟩ := hmem
+  try dsimp only at hmem
+  obtain ⟨pos0, hpos0⟩ : ∃ pos0, nthHybridPosition cs (P0 ++ P')
+      ((lioModel cs codec).authorityOf P0) R0 i = pos0 := ⟨_, rfl⟩
+  obtain ⟨pos1, hpos1⟩ : ∃ pos1, nthHybridPosition cs (P0 ++ P')
+      ((lioModel cs codec).authorityOf P0) R1 i = pos1 := ⟨_, rfl⟩
+  cases pos0 with
+  | none =>
+      rw [hpos0] at hmem
+      dsimp only at hmem
+      rw [mem_dist_pure] at hmem
+      obtain ⟨rfl, rfl, rfl⟩ := hmem
+      rfl
+  | some tup0 =>
+      obtain ⟨p, layer, l0, k0, c0⟩ := tup0
+      rw [hpos0] at hmem
+      cases pos1 with
+      | none =>
+          rw [hpos1] at hmem
+          dsimp only at hmem
+          rw [mem_dist_pure] at hmem
+          obtain ⟨rfl, rfl, rfl⟩ := hmem
+          rfl
+      | some tup1 =>
+          obtain ⟨p', layer', l1, k1, c1⟩ := tup1
+          rw [hpos1] at hmem
+          dsimp only at hmem
+          by_cases hEq : (p == p' && layer == layer') = true
+          · simp only [hEq, if_true] at hmem
+            rw [mem_dist_pure] at hmem
+            obtain ⟨rfl, rfl, rfl⟩ := hmem
+            have hAnd := (Bool.and_eq_true_iff _ _).mp hEq
+            have hp : p = p' := by simpa using hAnd.1
+            have hlayer : layer = layer' := by simpa using hAnd.2
+            rw [← hp, ← hlayer] at hpos1
+            obtain ⟨hl, hk, v0', v1', n', hType, hc0', hc1'⟩ :=
+              hAlign P' hP' t v0 v1 S A2c hchoice D0 D1 hD0 hD1 R0 R1 hR0 hR1
+                p layer l0 l1 k0 k1 c0 c1 hpos0 hpos1
+            rw [← hl, ← hk] at hc1'
+            rw [← hl]
+            exact layerInput_len_eq hLen hCorrect (P0 ++ P') l0 v0' v1' k0 n'
+              hType (hPairs (P0 ++ P') l0) layer c0 hc0' c1 hc1'
+          · have hEq' : (p == p' && layer == layer') = false := by
+              cases h : (p == p' && layer == layer') with
+              | true => exact absurd h hEq
+              | false => rfl
+            simp only [hEq', if_false] at hmem
+            rw [mem_dist_pure] at hmem
+            obtain ⟨rfl, rfl, rfl⟩ := hmem
+            rfl
+
+/-! ##### §19.3 — Granularity identification -/
+
+/-- The put index of the `i`-th hybrid position, computed directly
+    from the secret-put list: the index of the put whose layers
+    contain `i` (layers counted per put by `(catKeys P l.C).length`).
+    This is the put component of `nthHybridPositionGo`, factored out
+    so that its dependence on the label sequence alone is visible
+    (`putIndexOfGo_eq_of_label_eq` below); the bridge to
+    `nthHybridPosition` is `putIndexOfGo_eq_nthHybridPositionGo`. -/
+def putIndexOfGo {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (P : Keystore PubKey PrivKey)
+    (puts : List (Label × Val × Msg)) (i : Nat) : Option Nat :=
+  match puts with
+  | [] => none
+  | (l, _, _) :: rest =>
+      let layers := (catKeys P l.C).length
+      if i < layers then some 0
+      else match putIndexOfGo cs P rest (i - layers) with
+        | none => none
+        | some p => some (p + 1)
+
+/-- The put index of the `i`-th hybrid position of a trace. -/
+def putIndexOf {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (P : Keystore PubKey PrivKey) (ell : Label) (R : List (RealInt Msg))
+    (i : Nat) : Option Nat :=
+  putIndexOfGo cs P (secretPuts ell R) i
+
+/-- The direct recursion agrees with the put component of
+    `nthHybridPositionGo`. Induction on the put list, case-splitting
+    on whether `i` lies in the first put's layers. -/
+theorem putIndexOfGo_eq_nthHybridPositionGo {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (P : Keystore PubKey PrivKey) (puts : List (Label × Val × Msg)) (i : Nat) :
+    putIndexOfGo cs P puts i =
+      match nthHybridPositionGo cs P puts i with
+      | none => none
+      | some (p, _, _, _, _) => some p := by
+  induction puts generalizing i with
+  | nil => rfl
+  | cons q rest ih =>
+      obtain ⟨l, k, c⟩ := q
+      by_cases hi : i < (catKeys P l.C).length
+      · simp only [putIndexOfGo, nthHybridPositionGo, hi, if_true]
+      · simp only [putIndexOfGo, nthHybridPositionGo, hi, if_false]
+        rw [ih]
+        cases hrest : nthHybridPositionGo cs P rest (i - (catKeys P l.C).length) with
+        | none => rfl
+        | some tup =>
+            obtain ⟨p, layer, l', k', c'⟩ := tup
+            rfl
+
+/-- The put index agrees with the put component of
+    `nthHybridPosition` (which is `nthHybridPositionGo` over the
+    secret puts, by definition). -/
+theorem putIndexOf_eq_nthHybridPosition {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (P : Keystore PubKey PrivKey) (ell : Label) (R : List (RealInt Msg))
+    (i : Nat) :
+    putIndexOf cs P ell R i =
+      match nthHybridPosition cs P ell R i with
+      | none => none
+      | some (p, _, _, _, _) => some p := by
+  unfold putIndexOf
+  exact putIndexOfGo_eq_nthHybridPositionGo cs P (secretPuts ell R) i
+
+/-- From `putIndexOf ... = some p`, recover the full hybrid position:
+    the `i`-th position is in put `p` at some layer, with some label,
+    key and ciphertext. -/
+theorem putIndexOf_some {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (P : Keystore PubKey PrivKey) (ell : Label) (R : List (RealInt Msg))
+    (i p : Nat)
+    (h : putIndexOf cs P ell R i = some p) :
+    ∃ (layer : Nat) (l : Label) (k : Val) (c : Msg),
+      nthHybridPosition cs P ell R i = some (p, layer, l, k, c) := by
+  rw [putIndexOf_eq_nthHybridPosition] at h
+  cases hpos : nthHybridPosition cs P ell R i with
+  | none => simp [hpos] at h
+  | some tup =>
+      obtain ⟨p', layer, l, k, c⟩ := tup
+      simp [hpos] at h
+      subst h
+      exact ⟨layer, l, k, c, rfl⟩
+
+/-- The put index depends only on the label sequence: two secret-put
+    lists with the same labels give the same put index at every `i`.
+    Induction on the lists, case-splitting on whether `i` lies in the
+    first put's layers (the layer counts agree because the labels
+    agree). -/
+theorem putIndexOfGo_eq_of_label_eq {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (P : Keystore PubKey PrivKey)
+    (puts puts' : List (Label × Val × Msg)) (i : Nat)
+    (h : puts.map (fun (l, _, _) => l) = puts'.map (fun (l, _, _) => l)) :
+    putIndexOfGo cs P puts i = putIndexOfGo cs P puts' i := by
+  induction puts generalizing puts' i with
+  | nil =>
+      cases puts' with
+      | nil => rfl
+      | cons q' rest' => simp at h
+  | cons q rest ih =>
+      obtain ⟨l, k, c⟩ := q
+      cases puts' with
+      | nil => simp at h
+      | cons q' rest' =>
+          obtain ⟨l', k', c'⟩ := q'
+          simp only [List.map_cons] at h
+          injection h with hl htail
+          by_cases hi : i < (catKeys P l.C).length
+          · have hi' : i < (catKeys P l'.C).length := by rw [← hl]; exact hi
+            simp only [putIndexOfGo, hi, hi', if_true]
+          · have hi' : ¬ i < (catKeys P l'.C).length := by rw [← hl]; exact hi
+            simp only [putIndexOfGo, hi, hi', if_false]
+            rw [hl, ih rest' (i - (catKeys P l'.C).length) htail]
+
+/-- The put index depends only on the secret-put skeleton: two traces
+    with the same (label, key) sequence have the same put index at
+    every `i` (the key and ciphertext play no role — only the labels,
+    via the layer counts). -/
+theorem putIndexOf_eq_of_skel_eq {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (P : Keystore PubKey PrivKey) (ell : Label)
+    (R R' : List (RealInt Msg)) (i : Nat)
+    (h : traceSkel ell R = traceSkel ell R') :
+    putIndexOf cs P ell R i = putIndexOf cs P ell R' i := by
+  unfold putIndexOf
+  apply putIndexOfGo_eq_of_label_eq
+  have h2 : (traceSkel ell R).map Prod.fst = (traceSkel ell R').map Prod.fst := by
+    rw [h]
+  simp only [traceSkel, List.map_map] at h2
+  exact h2
+
+/-- Alignment fixes the put index: if the two runs' trace
+    distributions are aligned, the put index of position `i` is the
+    same for every trace in the first run's support (any trace of the
+    second run serves as the common reference skeleton; the second
+    run must be nonempty). -/
+theorem putIndex_const_of_aligned {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (P : Keystore PubKey PrivKey) (ell : Label)
+    (D0 D1 : Dist (List (RealInt Msg))) (i : Nat)
+    (hAlign : TracesAligned ell D0 D1)
+    (hD1 : ∃ R1, R1 ∈ D1.map Prod.fst) :
+    ∀ R0 ∈ D0.map Prod.fst, ∀ R0' ∈ D0.map Prod.fst,
+      putIndexOf cs P ell R0 i = putIndexOf cs P ell R0' i := by
+  obtain ⟨R1, hR1⟩ := hD1
+  intro R0 hR0 R0' hR0'
+  have e1 := hAlign R0 hR0 R1 hR1
+  have e2 := hAlign R0' hR0' R1 hR1
+  exact putIndexOf_eq_of_skel_eq cs P ell R0 R0' i (e1.trans e2.symm)
+
+/-- The put-`p` boundary trace: secret puts before put `p` from `R1`,
+    the rest from `R0`. This is `hybridTrace` with the put index made
+    explicit: `hybridTrace` at any layer of put `p` is this trace
+    (`hybridTrace_eq_boundaryTrace`). -/
+def boundaryTrace {Msg : Type} (ell : Label)
+    (R0 R1 : List (RealInt Msg)) (p : Nat) : List (RealInt Msg) :=
+  hybridTraceGo ell R0 (secretPuts ell R1) 0 p []
+
+/-- The put-`p` boundary step distribution, mirroring
+    `hybridStepDist` with the put index in place of the hybrid
+    position. -/
+def boundaryStepDist {Msg : Type} (ell : Label)
+    (D0 D1 : Dist (List (RealInt Msg))) (p : Nat) :
+    Dist (List (RealInt Msg)) :=
+  Dist.bind D0 fun R0 =>
+    Dist.bind D1 fun R1 =>
+      Dist.pure (boundaryTrace ell R0 R1 p)
+
+/-- The adversary's guess distribution on the `p`-th put-boundary
+    hybrid: the CTA experiment with the trace sampled from the
+    put-`p` boundary splice instead of from one of the two runs.
+    Unlike `hybridGuessDist` there is no `p = 0` special case: the
+    boundary-0 splice keeps all of `R0` (no secret put has index
+    `< 0`), so it is the `v0` trace distribution up to the extra
+    `D1` sampling, which is marginalised away only under a total
+    weight hypothesis (the same §18 weight issue) — the boundary
+    guess distribution is used only through the identification
+    `hybridGuessDist_eq_boundaryGuessDist`, which is stated for
+    `i ≥ 1` and never needs the `p = 0` endpoint. -/
+def boundaryGuessDist {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature)
+    (A : CTAAdversary (lioModel cs codec)) (P0 : Keystore PubKey PrivKey)
+    (ps : List String) (j n p : Nat) : Dist Bool :=
+  let M := lioModel cs codec
+  do
+    let P' ← M.genKeystore ps n
+    let P := M.combine P0 P'
+    let (t, v0, v1, S, A2) ← A (M.pub P)
+    let ell := M.authorityOf P0
+    let D0 ← M.step P (M.startLabel P) ell (M.applyTerm t v0) S j
+    let D1 ← M.step P (M.startLabel P) ell (M.applyTerm t v1) S j
+    let R ← boundaryStepDist ell D0 D1 p
+    A2 R
+
+/-- The `p`-th put-boundary gap: how much better than chance the
+    adversary's guess distinguishes the put-`p` boundary hybrid from
+    the put-`(p+1)` boundary hybrid. This is what the wrapper at any
+    layer of put `p` distinguishes (its two CPA experiments splice
+    the challenge into put `p`, giving the two boundary hybrids) —
+    the distributional identification of the wrapper's advantage with
+    this gap is the next piece, not this one. -/
+def boundaryGap {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature)
+    (A : CTAAdversary (lioModel cs codec)) (P0 : Keystore PubKey PrivKey)
+    (ps : List String) (j n p : Nat) : Frac :=
+  Frac.absDiff
+    (Dist.prob (boundaryGuessDist cs codec A P0 ps j n p) (fun b => b))
+    (Dist.prob (boundaryGuessDist cs codec A P0 ps j n (p + 1)) (fun b => b))
+
+/-- The hybrid trace at a position in put `p` is the put-`p` boundary
+    trace: `hybridTrace` only uses the put index of the position. -/
+theorem hybridTrace_eq_boundaryTrace {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (P : Keystore PubKey PrivKey) (ell : Label)
+    (R0 R1 : List (RealInt Msg)) (i p : Nat)
+    (layer : Nat) (l : Label) (k : Val) (c : Msg)
+    (h : nthHybridPosition cs P ell R0 i = some (p, layer, l, k, c)) :
+    hybridTrace cs P ell R0 R1 i = boundaryTrace ell R0 R1 p := by
+  show (match nthHybridPosition cs P ell R0 i with
+    | none => R1
+    | some (p', _, _, _, _) => hybridTraceGo ell R0 (secretPuts ell R1) 0 p' [])
+    = hybridTraceGo ell R0 (secretPuts ell R1) 0 p []
+  rw [h]
+
+/-- The hybrid step distribution at a position in put `p` is the
+    put-`p` boundary step distribution, when every trace of the first
+    run has its `i`-th position in put `p` (the second run's traces
+    are untouched — the splice only reads their secret puts). -/
+theorem hybridStepDist_eq_boundaryStepDist {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (P : Keystore PubKey PrivKey) (ell : Label)
+    (D0 D1 : Dist (List (RealInt Msg))) (i p : Nat)
+    (h : ∀ R0 ∈ D0.map Prod.fst, putIndexOf cs P ell R0 i = some p) :
+    hybridStepDist cs P ell D0 D1 i = boundaryStepDist ell D0 D1 p := by
+  unfold hybridStepDist boundaryStepDist
+  apply Dist.bind_congr
+  intro R0 hR0
+  obtain ⟨layer, l, k, c, hpos⟩ := putIndexOf_some cs P ell R0 i p (h R0 hR0)
+  apply Dist.bind_congr
+  intro R1 _
+  show Dist.pure (hybridTrace cs P ell R0 R1 i) =
+    Dist.pure (boundaryTrace ell R0 R1 p)
+  rw [hybridTrace_eq_boundaryTrace cs P ell R0 R1 i p layer l k c hpos]
+
+/-- The put index of hybrid position `i` is constantly `p` across the
+    sampled runs: for every sampled keystore, choice and `v0`-run
+    trace distribution, every trace has its `i`-th hybrid position in
+    put `p`. This is the constancy the boundary identification needs;
+    §19.1's alignment (`putIndex_const_of_aligned`) is what discharges
+    it — the put index depends only on the secret-put label sequence,
+    which alignment fixes. -/
+def PutIndexConst {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature)
+    (A : CTAAdversary (lioModel cs codec)) (P0 : Keystore PubKey PrivKey)
+    (ps : List String) (j n i p : Nat) : Prop :=
+  ∀ (P' : Keystore PubKey PrivKey),
+    P' ∈ ((lioModel cs codec).genKeystore ps n).map Prod.fst →
+    ∀ (t : Term) (v0 v1 : Val × Label)
+      (S : Dist (List (RealInt Msg)) → Dist (List (RealInt Msg)))
+      (A2 : List (RealInt Msg) → Dist Bool),
+    (t, v0, v1, S, A2) ∈
+      (A ((lioModel cs codec).pub (P0 ++ P'))).map Prod.fst →
+    ∀ (D0 : Dist (List (RealInt Msg))),
+    D0 ∈ ((lioModel cs codec).step (P0 ++ P')
+      ((lioModel cs codec).startLabel (P0 ++ P'))
+      ((lioModel cs codec).authorityOf P0)
+      ((lioModel cs codec).applyTerm t v0) S j).map Prod.fst →
+    ∀ (R0 : List (RealInt Msg)), R0 ∈ D0.map Prod.fst →
+    putIndexOf cs (P0 ++ P') ((lioModel cs codec).authorityOf P0) R0 i = some p
+
+/-- The identification (option (b) of the task): the `i`-th hybrid
+    guess distribution is the put-`p` boundary guess distribution,
+    when the put index of position `i` is constantly `p` and
+    `i ≥ 1` (at `i = 0` the hybrid guess distribution is *defined*
+    to be the `v0` experiment, while the boundary-0 guess
+    distribution samples the second run too — they agree only up to
+    marginalisation, so `i = 0` is excluded). Proof by congruence
+    over the experiment's sampling: the two do-blocks are identical
+    except for the step distribution, which agrees by
+    `hybridStepDist_eq_boundaryStepDist`. -/
+theorem hybridGuessDist_eq_boundaryGuessDist {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature)
+    (A : CTAAdversary (lioModel cs codec)) (P0 : Keystore PubKey PrivKey)
+    (ps : List String) (j n i p : Nat)
+    (hi : 1 ≤ i)
+    (hconst : PutIndexConst cs codec A P0 ps j n i p) :
+    hybridGuessDist cs codec A P0 ps j n i =
+      boundaryGuessDist cs codec A P0 ps j n p := by
+  have hi0 : ¬ i = 0 := by omega
+  unfold hybridGuessDist boundaryGuessDist
+  rw [if_neg hi0]
+  show (Dist.bind ((lioModel cs codec).genKeystore ps n) fun P' =>
+    Dist.bind (A ((lioModel cs codec).pub ((lioModel cs codec).combine P0 P')))
+      fun (t, v0, v1, S, A2) =>
+        Dist.bind ((lioModel cs codec).step ((lioModel cs codec).combine P0 P')
+          ((lioModel cs codec).startLabel ((lioModel cs codec).combine P0 P'))
+          ((lioModel cs codec).authorityOf P0)
+          ((lioModel cs codec).applyTerm t v0) S j) fun D0 =>
+        Dist.bind ((lioModel cs codec).step ((lioModel cs codec).combine P0 P')
+          ((lioModel cs codec).startLabel ((lioModel cs codec).combine P0 P'))
+          ((lioModel cs codec).authorityOf P0)
+          ((lioModel cs codec).applyTerm t v1) S j) fun D1 =>
+        Dist.bind (hybridStepDist cs ((lioModel cs codec).combine P0 P')
+          ((lioModel cs codec).authorityOf P0) D0 D1 i) A2)
+    =
+    (Dist.bind ((lioModel cs codec).genKeystore ps n) fun P' =>
+    Dist.bind (A ((lioModel cs codec).pub ((lioModel cs codec).combine P0 P')))
+      fun (t, v0, v1, S, A2) =>
+        Dist.bind ((lioModel cs codec).step ((lioModel cs codec).combine P0 P')
+          ((lioModel cs codec).startLabel ((lioModel cs codec).combine P0 P'))
+          ((lioModel cs codec).authorityOf P0)
+          ((lioModel cs codec).applyTerm t v0) S j) fun D0 =>
+        Dist.bind ((lioModel cs codec).step ((lioModel cs codec).combine P0 P')
+          ((lioModel cs codec).startLabel ((lioModel cs codec).combine P0 P'))
+          ((lioModel cs codec).authorityOf P0)
+          ((lioModel cs codec).applyTerm t v1) S j) fun D1 =>
+        Dist.bind (boundaryStepDist ((lioModel cs codec).authorityOf P0) D0 D1 p) A2)
+  apply Dist.bind_congr
+  intro P' hP'
+  apply Dist.bind_congr
+  intro choice hchoice
+  obtain ⟨t, v0, v1, S, A2⟩ := choice
+  apply Dist.bind_congr
+  intro D0 hD0
+  apply Dist.bind_congr
+  intro D1 _
+  have hstep : hybridStepDist cs ((lioModel cs codec).combine P0 P')
+      ((lioModel cs codec).authorityOf P0) D0 D1 i =
+      boundaryStepDist ((lioModel cs codec).authorityOf P0) D0 D1 p :=
+    hybridStepDist_eq_boundaryStepDist cs ((lioModel cs codec).combine P0 P')
+      ((lioModel cs codec).authorityOf P0) D0 D1 i p
+      (hconst P' hP' t v0 v1 S A2 hchoice D0 hD0)
+  rw [hstep]
+
+/-- A hybrid gap is `≤ 0` when the two adjacent guess distributions
+    are equal — the absolute difference of a probability from itself. -/
+theorem hybridGap_zero_of_same_put {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature)
+    (A : CTAAdversary (lioModel cs codec)) (P0 : Keystore PubKey PrivKey)
+    (ps : List String) (j n i : Nat)
+    (h : hybridGuessDist cs codec A P0 ps j n i =
+      hybridGuessDist cs codec A P0 ps j n (i + 1)) :
+    hybridGap cs codec A P0 ps j n i ≤ Frac.zero := by
+  show Frac.absDiff
+      (Dist.prob (hybridGuessDist cs codec A P0 ps j n i) (fun b => b))
+      (Dist.prob (hybridGuessDist cs codec A P0 ps j n (i + 1)) (fun b => b)) ≤
+    Frac.zero
+  rw [h]
+  exact Frac.absDiff_self_le_zero _
+
+/-- Within-put gaps are `0`: if positions `i` and `i + 1` are in the
+    same put `p`, both hybrid guess distributions are the put-`p`
+    boundary guess distribution, so the gap is `≤ 0`. -/
+theorem hybridGap_le_zero_of_same_put {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature)
+    (A : CTAAdversary (lioModel cs codec)) (P0 : Keystore PubKey PrivKey)
+    (ps : List String) (j n i p : Nat)
+    (hi : 1 ≤ i)
+    (hconst_i : PutIndexConst cs codec A P0 ps j n i p)
+    (hconst_succ : PutIndexConst cs codec A P0 ps j n (i + 1) p) :
+    hybridGap cs codec A P0 ps j n i ≤ Frac.zero := by
+  apply hybridGap_zero_of_same_put
+  rw [hybridGuessDist_eq_boundaryGuessDist cs codec A P0 ps j n i p hi hconst_i,
+    hybridGuessDist_eq_boundaryGuessDist cs codec A P0 ps j n (i + 1) p
+      (by omega) hconst_succ]
+
+/-- A put-boundary gap is the boundary gap: if position `i` is in put
+    `p` and position `i + 1` is in put `p + 1`, the two hybrid guess
+    distributions are the two boundary guess distributions. -/
+theorem hybridGap_eq_boundaryGap_of_succ_put {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature)
+    (A : CTAAdversary (lioModel cs codec)) (P0 : Keystore PubKey PrivKey)
+    (ps : List String) (j n i p : Nat)
+    (hi : 1 ≤ i)
+    (hconst_i : PutIndexConst cs codec A P0 ps j n i p)
+    (hconst_succ : PutIndexConst cs codec A P0 ps j n (i + 1) (p + 1)) :
+    hybridGap cs codec A P0 ps j n i = boundaryGap cs codec A P0 ps j n p := by
+  show Frac.absDiff
+      (Dist.prob (hybridGuessDist cs codec A P0 ps j n i) (fun b => b))
+      (Dist.prob (hybridGuessDist cs codec A P0 ps j n (i + 1)) (fun b => b)) =
+    Frac.absDiff
+      (Dist.prob (boundaryGuessDist cs codec A P0 ps j n p) (fun b => b))
+      (Dist.prob (boundaryGuessDist cs codec A P0 ps j n (p + 1)) (fun b => b))
+  rw [hybridGuessDist_eq_boundaryGuessDist cs codec A P0 ps j n i p hi hconst_i,
+    hybridGuessDist_eq_boundaryGuessDist cs codec A P0 ps j n (i + 1) (p + 1)
+      (by omega) hconst_succ]
+
+/-- The absolute difference of a fraction from `0` is `≥ 0`
+    (cross-multiplication: `0 * _ ≤ _ * 1`). -/
+theorem Frac.zero_le_absDiff (a b : Frac) : Frac.zero ≤ Frac.absDiff a b := by
+  show Frac.zero.num * (Frac.absDiff a b).den ≤
+    (Frac.absDiff a b).num * Frac.zero.den
+  simp [Frac.zero]
+
+/-- The identification in its usable form: every in-range hybrid gap
+    is at most the boundary gap at its put — within a put the gap is
+    `0` (hence `≤` the boundary gap, which is `≥ 0`), and at a
+    put boundary the gap *is* the boundary gap. This is the form the
+    wrapper actually gives: the wrapper at position `i` distinguishes
+    the put-`p` boundary from the put-`(p+1)` boundary, i.e. its
+    advantage is the boundary gap (the distributional identification
+    of the wrapper's advantage with `boundaryGap` — which needs
+    key-independence of the encryption distributions plus alignment —
+    is the next piece, not this one). -/
+theorem hybridGap_le_boundaryGap {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature)
+    (A : CTAAdversary (lioModel cs codec)) (P0 : Keystore PubKey PrivKey)
+    (ps : List String) (j n i p : Nat)
+    (hi : 1 ≤ i)
+    (hconst_i : PutIndexConst cs codec A P0 ps j n i p)
+    (hconst_succ : PutIndexConst cs codec A P0 ps j n (i + 1) p ∨
+      PutIndexConst cs codec A P0 ps j n (i + 1) (p + 1)) :
+    hybridGap cs codec A P0 ps j n i ≤ boundaryGap cs codec A P0 ps j n p := by
+  rcases hconst_succ with hs | hs
+  · exact Frac.le_trans
+      (hybridGap_le_zero_of_same_put cs codec A P0 ps j n i p hi hconst_i hs)
+      (Frac.zero_le_absDiff _ _)
+  · exact Frac.le_of_equiv (Frac.equiv_of_eq
+      (hybridGap_eq_boundaryGap_of_succ_put cs codec A P0 ps j n i p hi hconst_i hs))
+
+/-! #### §19.3 note — what is still open
+
+    The last gap (`i = q − 1`, where `i + 1` is out of range) is NOT
+    covered by `hybridGap_le_boundaryGap`: `H_{i+1}` falls back to
+    the whole `R1` trace (readable puts and `skip`s from `R1`),
+    while the boundary splice at put `p + 1` takes readable puts
+    and `skip`s from `R0`. Identifying those two needs a §18-style
+    marginalisation argument on the boundary side (the hybrid side
+    is already `hybridGuessDist_last_prob`): the readable parts of
+    the two runs' traces agree in distribution under validity, which
+    is the probabilistic part of Lemma B.6, still open. The
+    distributional identification of the wrapper's advantage with
+    the boundary gap is likewise open (it needs key-independence of
+    the `enc` distributions plus the alignment of §19.1). Together
+    with the discharge of `AlignedPut` (§19.2) and `runAlignment`
+    (§19.1), those are the remaining steps toward
+    `hybridGap_le_cpa`. -/
+
+/-! #### §20 — Run alignment, continued: `findRedex` agreement
+
+    (2026-11-30. This section proves the missing piece §19.1 named:
+    `findRedex` agreement on low-equivalent terms. `lowEquiv_step`
+    assumes, via its `hα` hypothesis, that the two runs take the same
+    *kind* of step; what was missing was that the deterministic redex
+    search itself agrees on low-equivalent terms — same redex shape,
+    same context shape — so the two runs really do step in lock-step.
+    The proof is by induction on the low-equivalence derivation:
+    `isRedex` depends only on head constructors (and `isValue` of a
+    subterm, which low equivalence preserves), and `findRedexInner`
+    descends only into low-equivalent subterms, branching on
+    `isValue`/`isRedex`, which agree. -/
+
+/-- `isRedex` agrees on low-equivalent terms: the redex test depends
+    only on the term's head constructor (and, for `app`/`ret`, on
+    `isValue` of a subterm, which low equivalence preserves). -/
+theorem isRedex_agree {ell : Label} {t t' : Term}
+    (h : termLowEquivC ell t t') : isRedex t = isRedex t' := by
+  induction h with
+  | var => rfl
+  | lam _ _ => rfl
+  | app h1 h2 _ _ =>
+      cases h1 with
+      | lam _ => exact termLowEquivC_isValue h2
+      | _ => rfl
+  | fix h _ =>
+      cases h with
+      | lam _ => rfl
+      | _ => rfl
+  | if_ h1 _ _ _ _ _ =>
+      cases h1 with
+      | val hv =>
+          cases hv with
+          | bool => rfl
+          | _ => rfl
+      | _ => rfl
+  | ret h _ => exact termLowEquivC_isValue h
+  | done _ _ => rfl
+  | bind h1 _ _ _ =>
+      cases h1 with
+      | done _ => rfl
+      | _ => rfl
+  | label h1 h2 _ _ =>
+      cases h1 with
+      | labLit =>
+          cases h2 with
+          | val _ => rfl
+          | _ => rfl
+      | _ => rfl
+  | labelOf h _ =>
+      cases h with
+      | val hv =>
+          cases hv with
+          | labeled _ _ => rfl
+          | _ => rfl
+      | _ => rfl
+  | unlabel h _ =>
+      cases h with
+      | val hv =>
+          cases hv with
+          | labeled _ _ => rfl
+          | _ => rfl
+      | _ => rfl
+  | getLabel => rfl
+  | getClearance => rfl
+  | lowerClearance h _ =>
+      cases h with
+      | labLit => rfl
+      | _ => rfl
+  | toLabeled h1 _ _ _ =>
+      cases h1 with
+      | labLit => rfl
+      | _ => rfl
+  | comp h _ =>
+      cases h with
+      | done _ => rfl
+      | _ => rfl
+  | store h1 h2 _ _ =>
+      cases h1 with
+      | val _ =>
+          cases h2 with
+          | val hv =>
+              cases hv with
+              | labeled _ _ => rfl
+              | _ => rfl
+          | _ => rfl
+      | _ => rfl
+  | fetch h1 h2 _ _ =>
+      cases h1 with
+      | val _ =>
+          cases h2 with
+          | val hv =>
+              cases hv with
+              | labeled _ _ => rfl
+              | _ => rfl
+          | _ => rfl
+      | _ => rfl
+  | labLit => rfl
+  | joinOp h1 h2 _ _ =>
+      cases h1 with
+      | labLit =>
+          cases h2 with
+          | labLit => rfl
+          | _ => rfl
+      | _ => rfl
+  | meetOp h1 h2 _ _ =>
+      cases h1 with
+      | labLit =>
+          cases h2 with
+          | labLit => rfl
+          | _ => rfl
+      | _ => rfl
+  | val _ => rfl
+
+/-- Agreement of redex-search outcomes: both stuck, or both found a
+    redex in low-equivalent contexts with low-equivalent redex terms. -/
+inductive RedexAgree (ell : Label) : Option (ECtx × Term) → Option (ECtx × Term) → Prop
+  | none : RedexAgree ell none none
+  | some {E E' : ECtx} {r r' : Term}
+      (hE : ctxLowEquivC ell E E') (hr : termLowEquivC ell r r') :
+      RedexAgree ell (some (E, r)) (some (E', r'))
+
+/-- `RedexAgree` is preserved by mapping both sides through
+    context-building functions that preserve the relation. -/
+theorem RedexAgree_map {ell : Label} {o o' : Option (ECtx × Term)}
+    {f g : ECtx × Term → ECtx × Term}
+    (h : RedexAgree ell o o')
+    (hf : ∀ E E' r r', ctxLowEquivC ell E E' → termLowEquivC ell r r' →
+      RedexAgree ell (some (f (E, r))) (some (g (E', r')))) :
+    RedexAgree ell (o.map f) (o'.map g) := by
+  cases h with
+  | none => exact .none
+  | some hE hr => exact hf _ _ _ _ hE hr
+
+/-- Single-subterm recursion step for `findRedexInner` agreement
+    (`if_`, `bind`, `labelOf`, `unlabel`, `lowerClearance`,
+    `toLabeled`, `comp`): the redex test agrees, so both sides take
+    the same branch — a found redex (handled by `hf`) or a recursive
+    search (handled by `ih`). -/
+theorem RedexAgree_recurse_single {ell : Label} {t t' : Term}
+    (h : termLowEquivC ell t t')
+    (ih : RedexAgree ell (findRedexInner t) (findRedexInner t'))
+    {f g : ECtx × Term → ECtx × Term}
+    (hf : ∀ E E' r r', ctxLowEquivC ell E E' → termLowEquivC ell r r' →
+      RedexAgree ell (some (f (E, r))) (some (g (E', r')))) :
+    RedexAgree ell
+      ((if isRedex t then some (.hole, t) else findRedexInner t).map f)
+      ((if isRedex t' then some (.hole, t') else findRedexInner t').map g) := by
+  have hRed : isRedex t = isRedex t' := isRedex_agree h
+  rw [hRed]
+  cases _hr : isRedex t' with
+  | true =>
+      simp only [if_true]
+      exact hf .hole .hole t t' .hole h
+  | false =>
+      simp only [if_false]
+      exact RedexAgree_map ih hf
+
+/-- Two-subterm recursion step for `findRedexInner` agreement (`app`,
+    `label`, `store`, `fetch`, `joinOp`, `meetOp`): the `isValue`
+    branch agrees, and within each branch the redex test agrees, so
+    both sides take the same branch — a found redex (handled by
+    `hfR`/`hfL`) or a recursive search (handled by `ih2`/`ih1`). -/
+theorem RedexAgree_recurse_double {ell : Label} {t1 t1' t2 t2' : Term}
+    (h1 : termLowEquivC ell t1 t1') (h2 : termLowEquivC ell t2 t2')
+    (ih1 : RedexAgree ell (findRedexInner t1) (findRedexInner t1'))
+    (ih2 : RedexAgree ell (findRedexInner t2) (findRedexInner t2'))
+    {fR gR fL gL : ECtx × Term → ECtx × Term}
+    (hfR : ∀ E E' r r', ctxLowEquivC ell E E' → termLowEquivC ell r r' →
+      RedexAgree ell (some (fR (E, r))) (some (gR (E', r'))))
+    (hfL : ∀ E E' r r', ctxLowEquivC ell E E' → termLowEquivC ell r r' →
+      RedexAgree ell (some (fL (E, r))) (some (gL (E', r')))) :
+    RedexAgree ell
+      ((if isValue t1 then
+          (if isRedex t2 then some (.hole, t2) else findRedexInner t2).map fR
+        else
+          (if isRedex t1 then some (.hole, t1) else findRedexInner t1).map fL))
+      ((if isValue t1' then
+          (if isRedex t2' then some (.hole, t2') else findRedexInner t2').map gR
+        else
+          (if isRedex t1' then some (.hole, t1') else findRedexInner t1').map gL)) := by
+  have hVal : isValue t1 = isValue t1' := termLowEquivC_isValue h1
+  have hRed1 : isRedex t1 = isRedex t1' := isRedex_agree h1
+  have hRed2 : isRedex t2 = isRedex t2' := isRedex_agree h2
+  rw [hVal]
+  cases _hv : isValue t1' with
+  | true =>
+      simp only [if_true]
+      rw [hRed2]
+      cases _hr : isRedex t2' with
+      | true =>
+          simp only [if_true]
+          exact hfR .hole .hole t2 t2' .hole h2
+      | false =>
+          simp only [if_false]
+          exact RedexAgree_map ih2 hfR
+  | false =>
+      simp only [if_false]
+      rw [hRed1]
+      cases _hr : isRedex t1' with
+      | true =>
+          simp only [if_true]
+          exact hfL .hole .hole t1 t1' .hole h1
+      | false =>
+          simp only [if_false]
+          exact RedexAgree_map ih1 hfL
+
+/-- `findRedexInner` agrees on low-equivalent terms: the search
+    descends only into low-equivalent subterms, branching on
+    `isValue`/`isRedex`, which agree, and builds the same context
+    shape with low-equivalent stored terms. -/
+theorem findRedexInner_agree {ell : Label} {t t' : Term}
+    (h : termLowEquivC ell t t') :
+    RedexAgree ell (findRedexInner t) (findRedexInner t') := by
+  induction h with
+  | var => exact .none
+  | lam _ _ => exact .none
+  | fix _ _ => exact .none
+  | ret _ _ => exact .none
+  | done _ _ => exact .none
+  | getLabel => exact .none
+  | getClearance => exact .none
+  | labLit => exact .none
+  | val _ => exact .none
+  | app h1 h2 ih1 ih2 =>
+      simp only [findRedexInner]
+      exact RedexAgree_recurse_double h1 h2 ih1 ih2
+        (fun E E' r r' hE hr => .some (.appR h1 hE) hr)
+        (fun E E' r r' hE hr => .some (.appL hE h2) hr)
+  | if_ h1 h2 h3 ih1 _ih2 _ih3 =>
+      simp only [findRedexInner]
+      exact RedexAgree_recurse_single h1 ih1
+        (fun E E' r r' hE hr => .some (.ifC hE h2 h3) hr)
+  | bind h1 h2 ih1 _ih2 =>
+      simp only [findRedexInner]
+      exact RedexAgree_recurse_single h1 ih1
+        (fun E E' r r' hE hr => .some (.bindL hE h2) hr)
+  | label h1 h2 ih1 ih2 =>
+      simp only [findRedexInner]
+      exact RedexAgree_recurse_double h1 h2 ih1 ih2
+        (fun E E' r r' hE hr => .some (.labelR h1 hE) hr)
+        (fun E E' r r' hE hr => .some (.labelL hE h2) hr)
+  | labelOf h ih =>
+      simp only [findRedexInner]
+      exact RedexAgree_recurse_single h ih
+        (fun E E' r r' hE hr => .some (.labelOfC hE) hr)
+  | unlabel h ih =>
+      simp only [findRedexInner]
+      exact RedexAgree_recurse_single h ih
+        (fun E E' r r' hE hr => .some (.unlabelC hE) hr)
+  | lowerClearance h ih =>
+      simp only [findRedexInner]
+      exact RedexAgree_recurse_single h ih
+        (fun E E' r r' hE hr => .some (.lowerClearanceC hE) hr)
+  | toLabeled h1 h2 ih1 _ih2 =>
+      simp only [findRedexInner]
+      exact RedexAgree_recurse_single h1 ih1
+        (fun E E' r r' hE hr => .some (.toLabeledL hE h2) hr)
+  | comp h ih =>
+      simp only [findRedexInner]
+      exact RedexAgree_recurse_single h ih
+        (fun E E' r r' hE hr => .some (.compC hE) hr)
+  | store h1 h2 ih1 ih2 =>
+      simp only [findRedexInner]
+      exact RedexAgree_recurse_double h1 h2 ih1 ih2
+        (fun E E' r r' hE hr => .some (.storeR h1 hE) hr)
+        (fun E E' r r' hE hr => .some (.storeL hE h2) hr)
+  | fetch h1 h2 ih1 ih2 =>
+      simp only [findRedexInner]
+      exact RedexAgree_recurse_double h1 h2 ih1 ih2
+        (fun E E' r r' hE hr => .some (.fetchR h1 hE) hr)
+        (fun E E' r r' hE hr => .some (.fetchL hE h2) hr)
+  | joinOp h1 h2 ih1 ih2 =>
+      simp only [findRedexInner]
+      exact RedexAgree_recurse_double h1 h2 ih1 ih2
+        (fun E E' r r' hE hr => .some (.joinR h1 hE) hr)
+        (fun E E' r r' hE hr => .some (.joinL hE h2) hr)
+  | meetOp h1 h2 ih1 ih2 =>
+      simp only [findRedexInner]
+      exact RedexAgree_recurse_double h1 h2 ih1 ih2
+        (fun E E' r r' hE hr => .some (.meetR h1 hE) hr)
+        (fun E E' r r' hE hr => .some (.meetL hE h2) hr)
+
+/-- `findRedex` agrees on low-equivalent terms: same redex shape in
+    low-equivalent contexts — the missing piece §19.1 named. The two
+    runs' redex searches agree, so at each lock-step point they take
+    the same kind of step. -/
+theorem findRedex_agree {ell : Label} {t t' : Term}
+    (h : termLowEquivC ell t t') :
+    RedexAgree ell (findRedex t) (findRedex t') := by
+  have hRed : isRedex t = isRedex t' := isRedex_agree h
+  simp only [findRedex]
+  rw [hRed]
+  cases _hr : isRedex t' with
+  | true =>
+      simp only [if_true]
+      exact .some .hole h
+  | false =>
+      simp only [if_false]
+      exact findRedexInner_agree h
+
+/-- Two traces have agreeing put histories: agreeing secret-put
+    skeletons (so the `i`-th hybrid position is the same put in both
+    runs), and for each key the most recent put agrees on label and
+    is a `serialize` outcome of low-equivalent labeled values at the
+    same version. This is the store invariant §19.2's `AlignedPut`
+    needs, stated for whole traces rather than one hybrid position. -/
+def PutHistAgree {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature) (P : Keystore PubKey PrivKey)
+    (ell : Label) (R0 R1 : List (RealInt Msg)) : Prop :=
+  (traceSkel ell R0 = traceSkel ell R1) ∧
+  (∀ k, (realStoreOf R0 k = none ↔ realStoreOf R1 k = none) ∧
+    ∀ (c0 c1 : Msg) (l0 l1 : Label),
+      realStoreOf R0 k = some (c0, l0) → realStoreOf R1 k = some (c1, l1) →
+      l0 = l1 ∧ ∃ (v0 v1 : Val) (n : Nat),
+        valLowEquivC ell (.labeled v0 l0) (.labeled v1 l1) ∧
+        c0 ∈ (serialize cs codec P l0 v0 k n).map Prod.fst ∧
+        c1 ∈ (serialize cs codec P l1 v1 k n).map Prod.fst)
+
+/-- Two real configurations are aligned: low-equivalent LIO
+    configurations, agreeing put histories in their interaction
+    distributions, equal version functions, and the keystore `P`
+    (the store invariant's `serialize` outcomes are stated w.r.t.
+    `P`, and `realStepFn` never changes the keystore). -/
+def AlignedRealCfg {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature) (P : Keystore PubKey PrivKey)
+    (ell : Label) (rc0 rc1 : RealCfg Msg PubKey PrivKey) : Prop :=
+  cfgLowEquiv ell rc0.cfg rc1.cfg ∧
+  (∀ R0 ∈ rc0.inters.map Prod.fst, ∀ R1 ∈ rc1.inters.map Prod.fst,
+    PutHistAgree cs codec P ell R0 R1) ∧
+  rc0.versions = rc1.versions ∧
+  rc0.keystore = P ∧ rc1.keystore = P
+
+/-- A strategy preserves put histories (the analogue of
+    `StrategySkeletonPreserving` for the full put history, which the
+    fetch agreement needs — `S` must not scramble the store history
+    the fetch rule reads). -/
+def StrategyPutPreserving {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature) (P : Keystore PubKey PrivKey)
+    (ell : Label)
+    (S : Dist (List (RealInt Msg)) → Dist (List (RealInt Msg))) : Prop :=
+  ∀ d0 d1 : Dist (List (RealInt Msg)),
+    (∀ R0 ∈ d0.map Prod.fst, ∀ R1 ∈ d1.map Prod.fst,
+      PutHistAgree cs codec P ell R0 R1) →
+    ∀ R0' ∈ (S d0).map Prod.fst, ∀ R1' ∈ (S d1).map Prod.fst,
+      PutHistAgree cs codec P ell R0' R1'
+
+/-- Deserialize label-binding (a crypto/codec hypothesis, in the
+    spirit of `CodecLength`): decrypting a `serialize` outcome under
+    a different label fails. `CryptoCorrect` says nothing about
+    mismatched labels, and without this a fetch of a high-labeled
+    stored value under a low fetch label could return different
+    garbage in the two runs. -/
+def DeserializeLabelBinding {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature) (P : Keystore PubKey PrivKey) : Prop :=
+  ∀ (l0 ld : Label) (v : Val) (k : Val) (n n' : Nat) (c : Msg),
+    l0 ≠ ld →
+    c ∈ (serialize cs codec P l0 v k n).map Prod.fst →
+    deserialize cs codec P ld c k n' = none
+
+/-- Appending a `putBits` updates the real store at its key and
+    nowhere else. -/
+theorem realStoreOf_append_putBits {Msg : Type} (R : List (RealInt Msg))
+    (c : Msg) (l : Label) (k k' : Val) :
+    realStoreOf (R ++ [.putBits c l k]) k' =
+      if k' = k then some (c, l) else realStoreOf R k' := by
+  simp only [realStoreOf, List.foldl_append, List.foldl_cons, List.foldl_nil,
+    realUpdate]
+
+/-- Appending a `putBits` appends its (label, key) to the skeleton
+    exactly when the label is secret. -/
+theorem traceSkel_append_putBits {Msg : Type} (ell : Label) (R : List (RealInt Msg))
+    (c : Msg) (l : Label) (k : Val) :
+    traceSkel ell (R ++ [.putBits c l k]) =
+      if impDec ell.C l.C then traceSkel ell R
+      else traceSkel ell R ++ [(l, k)] := by
+  by_cases h : impDec ell.C l.C = true
+  · simp [traceSkel, secretPuts, List.filterMap_append, List.filterMap_cons,
+      List.filterMap_nil, List.map_append, List.map_cons, List.map_nil, h]
+  · have h' : impDec ell.C l.C = false := by
+      cases hc : impDec ell.C l.C with
+      | true => exact absurd hc h
+      | false => rfl
+    simp [traceSkel, secretPuts, List.filterMap_append, List.filterMap_cons,
+      List.filterMap_nil, List.map_append, List.map_cons, List.map_nil, h']
+
+/-- Agreeing put histories have agreeing skeletons — the
+    `TracesAligned` conclusion of `runAlignment`, at the trace level. -/
+theorem traceSkel_of_PutHistAgree {Msg Signature PubKey PrivKey : Type}
+    {cs : Cryptosystem Msg Msg Signature PubKey PrivKey}
+    {codec : Codec Msg Signature} {P : Keystore PubKey PrivKey}
+    {ell : Label} {R0 R1 : List (RealInt Msg)}
+    (h : PutHistAgree cs codec P ell R0 R1) :
+    traceSkel ell R0 = traceSkel ell R1 :=
+  h.1
+
+/-- A store redex whose premises hold steps, as a single `LIOStep`
+    (for `StepKeysAgree`). -/
+theorem lioStep_of_redex_store {Msg PubKey PrivKey : Type} {ell : Label}
+    {rc : RealCfg Msg PubKey PrivKey} {E : ECtx} {k : Val} {v : Val} {l1 : Label}
+    (hFind : findRedex rc.cfg.term =
+      some (E, .store (.val k) (.val (.labeled v l1))))
+    (h1 : labelLe rc.cfg.lcur ell) (h2 : labelLe rc.cfg.lcur l1) :
+    LIOStep ell rc.cfg (.put v l1 k)
+      ⟨rc.cfg.lcur, rc.cfg.lclr, plug E (.ret (.val .unit))⟩ := by
+  have hCtx : LIOStep ell ⟨rc.cfg.lcur, rc.cfg.lclr,
+      plug E (.store (.val k) (.val (.labeled v l1)))⟩ (.put v l1 k)
+      ⟨rc.cfg.lcur, rc.cfg.lclr, plug E (.ret (.val .unit))⟩ :=
+    LIOStep.ctx (findRedex_ok hFind) (LIOStep.store h1 h2)
+  rw [findRedex_plug hFind] at hCtx
+  exact hCtx
+
+/-- A fetch redex that finds a valid entry steps, as a single `LIOStep`. -/
+theorem lioStep_of_redex_fetchValid {Msg PubKey PrivKey : Type} {ell : Label}
+    {rc : RealCfg Msg PubKey PrivKey} {E : ECtx} {k vd : Val} {ld : Label}
+    {v : Val} {l : Label}
+    (hFind : findRedex rc.cfg.term =
+      some (E, .fetch (.val k) (.val (.labeled vd ld))))
+    (hA : availLe ell.A ld.A) (h : labelLe l ld) :
+    LIOStep ell rc.cfg (.got v l k)
+      ⟨rc.cfg.lcur, rc.cfg.lclr, plug E (.ret (.val (.labeled v l)))⟩ := by
+  have hCtx : LIOStep ell ⟨rc.cfg.lcur, rc.cfg.lclr,
+      plug E (.fetch (.val k) (.val (.labeled vd ld)))⟩ (.got v l k)
+      ⟨rc.cfg.lcur, rc.cfg.lclr, plug E (.ret (.val (.labeled v l)))⟩ :=
+    LIOStep.ctx (findRedex_ok hFind) (LIOStep.fetchValid hA h)
+  rw [findRedex_plug hFind] at hCtx
+  exact hCtx
+
+/-- A fetch redex that finds nothing steps to the default, as a single
+    `LIOStep`. -/
+theorem lioStep_of_redex_fetchNothing {Msg PubKey PrivKey : Type} {ell : Label}
+    {rc : RealCfg Msg PubKey PrivKey} {E : ECtx} {k vd : Val} {ld : Label}
+    (hFind : findRedex rc.cfg.term =
+      some (E, .fetch (.val k) (.val (.labeled vd ld))))
+    (hA : availLe ell.A ld.A) :
+    LIOStep ell rc.cfg (.nothing k)
+      ⟨rc.cfg.lcur, rc.cfg.lclr, plug E (.ret (.val (.labeled vd ld)))⟩ := by
+  have hCtx : LIOStep ell ⟨rc.cfg.lcur, rc.cfg.lclr,
+      plug E (.fetch (.val k) (.val (.labeled vd ld)))⟩ (.nothing k)
+      ⟨rc.cfg.lcur, rc.cfg.lclr, plug E (.ret (.val (.labeled vd ld)))⟩ :=
+    LIOStep.ctx (findRedex_ok hFind) (LIOStep.fetchInvalidNothing hA)
+  rw [findRedex_plug hFind] at hCtx
+  exact hCtx
+
+/-- Deserialization inverts serialization also when the requested
+    version is *below* the stored version (`deserialize` checks
+    `n ≤ n'`, not `n = n'`). The proof is `deserialize_serialize`'s,
+    with the version inequality as a hypothesis. -/
+theorem deserialize_serialize_le {Msg Signature PubKey PrivKey : Type}
+    {cs : Cryptosystem Msg Msg Signature PubKey PrivKey}
+    (hCorrect : CryptoCorrect cs)
+    (codec : Codec Msg Signature) (P : Keystore PubKey PrivKey) (l : Label)
+    (v : Val) (k : Val) (n n' : Nat) (hle : n ≤ n')
+    (hKeys : ∀ cl ∈ l.C ++ l.I, ∃ pk sk, catKey P cl = some (pk, sk) ∧
+      KeyPair cs pk sk) :
+    ∀ c ∈ (serialize cs codec P l v k n').map Prod.fst,
+      deserialize cs codec P l c k n = some (v, l) := by
+  intro c hc
+  simp only [serialize] at hc
+  rw [mem_bind_map_fst] at hc
+  obtain ⟨sigs, hsigs, hc⟩ := hc
+  have hdec : decForLabel cs P l c =
+      codec.bundle (codec.encode (v, k, n')) sigs := by
+    apply decLayers_encLayers hCorrect (catKeys P l.C)
+      (codec.bundle (codec.encode (v, k, n')) sigs)
+      (keyPair_of_mem_catKeys (fun cl hcl => hKeys cl (List.mem_append_left _ hcl)))
+    exact hc
+  have hverify : verifyForLabel cs P l (codec.encode (v, k, n')) sigs = true :=
+    verifyLayers_signLayers hCorrect (catKeys P l.I) (codec.encode (v, k, n'))
+      (keyPair_of_mem_catKeys (fun cl hcl => hKeys cl (List.mem_append_right _ hcl)))
+      sigs hsigs
+  simp only [deserialize, hdec, codec.unbundle_bundle, codec.decode_encode, hverify]
+  simp [hle]
+
+/-- Deserialization fails when the requested version exceeds the
+    stored version (`deserialize` checks `n ≤ n'`). -/
+theorem deserialize_none_of_version_gt {Msg Signature PubKey PrivKey : Type}
+    {cs : Cryptosystem Msg Msg Signature PubKey PrivKey}
+    (hCorrect : CryptoCorrect cs)
+    (codec : Codec Msg Signature) (P : Keystore PubKey PrivKey) (l : Label)
+    (v : Val) (k : Val) (n n' : Nat) (hlt : n' < n)
+    (hKeys : ∀ cl ∈ l.C ++ l.I, ∃ pk sk, catKey P cl = some (pk, sk) ∧
+      KeyPair cs pk sk) :
+    ∀ c ∈ (serialize cs codec P l v k n').map Prod.fst,
+      deserialize cs codec P l c k n = none := by
+  intro c hc
+  simp only [serialize] at hc
+  rw [mem_bind_map_fst] at hc
+  obtain ⟨sigs, hsigs, hc⟩ := hc
+  have hdec : decForLabel cs P l c =
+      codec.bundle (codec.encode (v, k, n')) sigs := by
+    apply decLayers_encLayers hCorrect (catKeys P l.C)
+      (codec.bundle (codec.encode (v, k, n')) sigs)
+      (keyPair_of_mem_catKeys (fun cl hcl => hKeys cl (List.mem_append_left _ hcl)))
+    exact hc
+  have hverify : verifyForLabel cs P l (codec.encode (v, k, n')) sigs = true :=
+    verifyLayers_signLayers hCorrect (catKeys P l.I) (codec.encode (v, k, n'))
+      (keyPair_of_mem_catKeys (fun cl hcl => hKeys cl (List.mem_append_right _ hcl)))
+      sigs hsigs
+  simp only [deserialize, hdec, codec.unbundle_bundle, codec.decode_encode, hverify]
+  have hnot : ¬ n ≤ n' := Nat.not_le_of_gt hlt
+  simp [hnot]
+
+/-- The two runs' fetch deserializations agree: given agreeing put
+    histories, deserializing the most recent put at a key (under the
+    same fetch label and version) gives `none` in both runs, or
+    low-equivalent labeled values in both runs. The label-mismatch
+    case is `DeserializeLabelBinding`; the matching-label case is
+    `deserialize_serialize_le` (version below) or
+    `deserialize_none_of_version_gt` (version above). -/
+theorem deserialize_agree_of_PutHistAgree {Msg Signature PubKey PrivKey : Type}
+    {cs : Cryptosystem Msg Msg Signature PubKey PrivKey}
+    (codec : Codec Msg Signature) (ell : Label)
+    (P : Keystore PubKey PrivKey)
+    (hCorrect : CryptoCorrect cs)
+    (hKeys : ∀ (l : Label), ∀ cl ∈ l.C ++ l.I, ∃ pk sk, catKey P cl = some (pk, sk) ∧
+      KeyPair cs pk sk)
+    (hDesBind : DeserializeLabelBinding cs codec P)
+    {R0 R1 : List (RealInt Msg)}
+    (hPut : PutHistAgree cs codec P ell R0 R1)
+    {k : Val} {ld : Label} {n : Nat}
+    {c0 c1 : Msg} {l0 l1 : Label}
+    (h0 : realStoreOf R0 k = some (c0, l0))
+    (h1 : realStoreOf R1 k = some (c1, l1)) :
+    (deserialize cs codec P ld c0 k n = none ∧
+     deserialize cs codec P ld c1 k n = none) ∨
+    (∃ (v0 v1 : Val),
+      deserialize cs codec P ld c0 k n = some (v0, ld) ∧
+      deserialize cs codec P ld c1 k n = some (v1, ld) ∧
+      valLowEquivC ell (.labeled v0 ld) (.labeled v1 ld)) := by
+  obtain ⟨_, hPerKey⟩ := hPut
+  obtain ⟨_, hSome⟩ := hPerKey k
+  obtain ⟨hll, v0, v1, n', hVal, hc0, hc1⟩ := hSome c0 c1 l0 l1 h0 h1
+  subst hll
+  by_cases hld : l0 = ld
+  · subst hld
+    by_cases hle : n ≤ n'
+    · exact Or.inr ⟨v0, v1,
+        deserialize_serialize_le hCorrect codec P l0 v0 k n n' hle (hKeys l0) c0 hc0,
+        deserialize_serialize_le hCorrect codec P l0 v1 k n n' hle (hKeys l0) c1 hc1,
+        hVal⟩
+    · have hgt : n' < n := Nat.lt_of_not_ge hle
+      exact Or.inl ⟨
+        deserialize_none_of_version_gt hCorrect codec P l0 v0 k n n' hgt (hKeys l0) c0 hc0,
+        deserialize_none_of_version_gt hCorrect codec P l0 v1 k n n' hgt (hKeys l0) c1 hc1⟩
+  · exact Or.inl ⟨hDesBind l0 ld v0 k n' n c0 hld hc0,
+      hDesBind l0 ld v1 k n' n c1 hld hc1⟩
+
+/-- One real step preserves alignment when both runs take a store
+    step with the same stored label: the key agrees by
+    `StepKeysAgree`, the skeleton gains the same (label, key) in both
+    runs, the per-key store history gains `serialize` outcomes of
+    low-equivalent labeled values at the same version, and the
+    versions/keystore stay aligned. When the store condition fails
+    in both runs, the step is a no-op. -/
+theorem realStep_align_store {Msg Signature PubKey PrivKey : Type}
+    {cs : Cryptosystem Msg Msg Signature PubKey PrivKey}
+    (codec : Codec Msg Signature) (ell : Label)
+    (P : Keystore PubKey PrivKey)
+    (hStepKeys : StepKeysAgree ell)
+    {rc0 rc1 : RealCfg Msg PubKey PrivKey}
+    (hAlign : AlignedRealCfg cs codec P ell rc0 rc1)
+    (hLcur : rc0.cfg.lcur = rc1.cfg.lcur)
+    (hLclr : rc0.cfg.lclr = rc1.cfg.lclr)
+    {E0 E1 : ECtx} {k k' : Val} {v v' : Val} {l1 : Label}
+    (hF0 : findRedex rc0.cfg.term = some (E0, .store (.val k) (.val (.labeled v l1))))
+    (hF1 : findRedex rc1.cfg.term = some (E1, .store (.val k') (.val (.labeled v' l1))))
+    (hE : ctxLowEquivC ell E0 E1)
+    (hV : valLowEquivC ell (.labeled v l1) (.labeled v' l1))
+    {rc0' rc1' : RealCfg Msg PubKey PrivKey}
+    (hm0 : rc0' ∈ (realStepFn cs codec ell rc0).map Prod.fst)
+    (hm1 : rc1' ∈ (realStepFn cs codec ell rc1).map Prod.fst) :
+    AlignedRealCfg cs codec P ell rc0' rc1' := by
+  obtain ⟨hCfg, hPut, hVer, hKs0, hKs1⟩ := hAlign
+  by_cases hc0 : (labelLeDec rc0.cfg.lcur ell &&
+      labelLeDec rc0.cfg.lcur l1) = true
+  · have hc1 : (labelLeDec rc1.cfg.lcur ell &&
+        labelLeDec rc1.cfg.lcur l1) = true := by
+      rw [← hLcur]; exact hc0
+    obtain ⟨hc0e, hc0l⟩ := (Bool.and_eq_true_iff _ _).mp hc0
+    obtain ⟨hc1e, hc1l⟩ := (Bool.and_eq_true_iff _ _).mp hc1
+    have hle0e : labelLe rc0.cfg.lcur ell := (labelLeDec_iff _ _).mp hc0e
+    have hle0l : labelLe rc0.cfg.lcur l1 := (labelLeDec_iff _ _).mp hc0l
+    have hle1e : labelLe rc1.cfg.lcur ell := (labelLeDec_iff _ _).mp hc1e
+    have hle1l : labelLe rc1.cfg.lcur l1 := (labelLeDec_iff _ _).mp hc1l
+    have s0 : LIOStep ell rc0.cfg (.put v l1 k)
+        ⟨rc0.cfg.lcur, rc0.cfg.lclr, plug E0 (.ret (.val .unit))⟩ :=
+      lioStep_of_redex_store hF0 hle0e hle0l
+    have s1 : LIOStep ell rc1.cfg (.put v' l1 k')
+        ⟨rc1.cfg.lcur, rc1.cfg.lclr, plug E1 (.ret (.val .unit))⟩ :=
+      lioStep_of_redex_store hF1 hle1e hle1l
+    obtain ⟨hKey, _⟩ := (hStepKeys rc0.cfg rc1.cfg _ _ _ _ hCfg s0 s1).1 v v' l1 k k' rfl rfl
+    subst hKey
+    have hEq0 : realStepFn cs codec ell rc0 =
+        Dist.bind (serialize cs codec rc0.keystore l1 v k (rc0.versions k + 1))
+          fun c => Dist.pure
+            { cfg := ⟨rc0.cfg.lcur, rc0.cfg.lclr, plug E0 (.ret (.val .unit))⟩,
+              inters := distMap (fun R => R ++ [.putBits c l1 k]) rc0.inters,
+              versions := fun k' => if k' = k then rc0.versions k + 1 else rc0.versions k',
+              keystore := rc0.keystore } := by
+      simp only [realStepFn, hF0, hc0, if_true, if_false]
+    have hEq1 : realStepFn cs codec ell rc1 =
+        Dist.bind (serialize cs codec rc1.keystore l1 v' k (rc1.versions k + 1))
+          fun c => Dist.pure
+            { cfg := ⟨rc1.cfg.lcur, rc1.cfg.lclr, plug E1 (.ret (.val .unit))⟩,
+              inters := distMap (fun R => R ++ [.putBits c l1 k]) rc1.inters,
+              versions := fun k' => if k' = k then rc1.versions k + 1 else rc1.versions k',
+              keystore := rc1.keystore } := by
+      simp only [realStepFn, hF1, hc1, if_true, if_false]
+    rw [hEq0, mem_bind_map_fst] at hm0
+    obtain ⟨c0, hc0mem, hm0⟩ := hm0
+    rw [mem_dist_pure] at hm0
+    subst hm0
+    rw [hEq1, mem_bind_map_fst] at hm1
+    obtain ⟨c1, hc1mem, hm1⟩ := hm1
+    rw [mem_dist_pure] at hm1
+    subst hm1
+    have hVk : rc0.versions k = rc1.versions k := congrFun hVer k
+    refine ⟨?_, ?_, ?_, ?_, ?_⟩
+    · rw [← hLcur, ← hLclr]
+      exact .low (plug_congr _ _ hE (termLowEquivC_refl ell _))
+    · intro R0' hR0' R1' hR1'
+      rw [mem_distMap] at hR0' hR1'
+      obtain ⟨R0, hR0, rfl⟩ := hR0'
+      obtain ⟨R1, hR1, rfl⟩ := hR1'
+      obtain ⟨hSkel, hPerKey⟩ := hPut R0 hR0 R1 hR1
+      refine ⟨?_, ?_⟩
+      · rw [traceSkel_append_putBits, traceSkel_append_putBits, hSkel]
+      · intro k''
+        by_cases hkk : k'' = k
+        · subst k''
+          have e0 : realStoreOf (R0 ++ [.putBits c0 l1 k]) k = some (c0, l1) := by
+            rw [realStoreOf_append_putBits]; simp
+          have e1 : realStoreOf (R1 ++ [.putBits c1 l1 k]) k = some (c1, l1) := by
+            rw [realStoreOf_append_putBits]; simp
+          refine ⟨⟨fun h => by rw [e0] at h; simp at h,
+                    fun h => by rw [e1] at h; simp at h⟩, ?_⟩
+          intro cc0 cc1 ll0 ll1 h0 h1
+          rw [e0] at h0
+          rw [e1] at h1
+          simp only [Option.some.injEq, Prod.mk.injEq] at h0 h1
+          obtain ⟨rfl, rfl⟩ := h0
+          obtain ⟨rfl, rfl⟩ := h1
+          refine ⟨rfl, v, v', rc0.versions k + 1, hV, ?_, ?_⟩
+          · rw [← hKs0]; exact hc0mem
+          · rw [← hKs1, hVk]; exact hc1mem
+        · have e0 : realStoreOf (R0 ++ [.putBits c0 l1 k]) k'' = realStoreOf R0 k'' := by
+            rw [realStoreOf_append_putBits]
+            simp [hkk]
+          have e1 : realStoreOf (R1 ++ [.putBits c1 l1 k]) k'' = realStoreOf R1 k'' := by
+            rw [realStoreOf_append_putBits]
+            simp [hkk]
+          obtain ⟨hNone, hSome⟩ := hPerKey k''
+          refine ⟨?_, ?_⟩
+          · rw [e0, e1]; exact hNone
+          · intro cc0 cc1 ll0 ll1 h0 h1
+            rw [e0] at h0
+            rw [e1] at h1
+            exact hSome cc0 cc1 ll0 ll1 h0 h1
+    · funext k''
+      rw [hVer]
+    · exact hKs0
+    · exact hKs1
+  · have hc1 : (labelLeDec rc1.cfg.lcur ell &&
+        labelLeDec rc1.cfg.lcur l1) = false := by
+      have h0 : (labelLeDec rc0.cfg.lcur ell &&
+          labelLeDec rc0.cfg.lcur l1) = false := by
+        cases h : (labelLeDec rc0.cfg.lcur ell && labelLeDec rc0.cfg.lcur l1) with
+        | true => exact absurd h hc0
+        | false => rfl
+      rw [← hLcur]; exact h0
+    have hEq0 : realStepFn cs codec ell rc0 = Dist.pure rc0 := by
+      simp only [realStepFn, hF0, hc0, if_true, if_false]
+    have hEq1 : realStepFn cs codec ell rc1 = Dist.pure rc1 := by
+      simp only [realStepFn, hF1, hc1, if_true, if_false]
+    rw [hEq0, mem_dist_pure] at hm0
+    rw [hEq1, mem_dist_pure] at hm1
+    subst hm0; subst hm1
+    exact ⟨hCfg, hPut, hVer, hKs0, hKs1⟩
+
+/-- A ground-string key on one side plus low equivalence forces the
+    other side to be the same string: `valLowEquivC.str` has a single
+    index, so it cannot relate `.str s` to anything else. This is
+    what breaks the fetch key-agreement circularity (Step 2's
+    `StepKeysAgree` is silent on mixed got/nothing pairs). -/
+theorem valLowEquivC_str_right {ell : Label} {s : String} {k' : Val}
+    (h : valLowEquivC ell (.str s) k') : k' = .str s := by
+  cases h with
+  | str => rfl
+
+/-- A pure redex steps, as a single `LIOStep` (for `lowEquiv_step`). -/
+theorem lioStep_of_redex_pure {Msg PubKey PrivKey : Type} {ell : Label}
+    {rc : RealCfg Msg PubKey PrivKey} {E : ECtx} {r : Term} {c' : LIOCfg}
+    (hFind : findRedex rc.cfg.term = some (E, r))
+    (hPure : pureStep ell rc.cfg r = some (c', .skip)) :
+    LIOStep ell rc.cfg .skip ⟨c'.lcur, c'.lclr, plug E c'.term⟩ := by
+  have hStep : LIOStep ell ⟨rc.cfg.lcur, rc.cfg.lclr, r⟩ .skip c' :=
+    pureStep_sound (c := ⟨rc.cfg.lcur, rc.cfg.lclr, r⟩) hPure
+  have hCtx : LIOStep ell ⟨rc.cfg.lcur, rc.cfg.lclr, plug E r⟩ .skip
+      ⟨c'.lcur, c'.lclr, plug E c'.term⟩ :=
+    LIOStep.ctx (findRedex_ok hFind) hStep
+  rw [findRedex_plug hFind] at hCtx
+  exact hCtx
+
+/-- One real step preserves alignment when both runs take a fetch
+    step at the SAME key: the store history (`PutHistAgree`) forces
+    the same none/some status at that key, and the deserialize
+    agreement forces the same none/some deserialize outcome with
+    low-equivalent values (the `fetchValid` branch is automatic,
+    since a successful deserialize returns the fetch label `ld`
+    itself). The key must already be the same in both runs — the
+    dispatch establishes that from a ground key plus low equivalence
+    (`valLowEquivC_str_right`); `StepKeysAgree` alone does not cover
+    a mixed got/nothing pair. -/
+theorem realStep_align_fetch {Msg Signature PubKey PrivKey : Type}
+    {cs : Cryptosystem Msg Msg Signature PubKey PrivKey}
+    (codec : Codec Msg Signature) (ell : Label)
+    (P : Keystore PubKey PrivKey)
+    (hCorrect : CryptoCorrect cs)
+    (hKeys : ∀ (l : Label), ∀ cl ∈ l.C ++ l.I, ∃ pk sk, catKey P cl = some (pk, sk) ∧
+      KeyPair cs pk sk)
+    (hDesBind : DeserializeLabelBinding cs codec P)
+    {rc0 rc1 : RealCfg Msg PubKey PrivKey}
+    (hAlign : AlignedRealCfg cs codec P ell rc0 rc1)
+    (hLcur : rc0.cfg.lcur = rc1.cfg.lcur)
+    (hLclr : rc0.cfg.lclr = rc1.cfg.lclr)
+    {E0 E1 : ECtx} {k : Val} {vd vd' : Val} {ld : Label}
+    (hF0 : findRedex rc0.cfg.term = some (E0, .fetch (.val k) (.val (.labeled vd ld))))
+    (hF1 : findRedex rc1.cfg.term = some (E1, .fetch (.val k) (.val (.labeled vd' ld))))
+    (hE : ctxLowEquivC ell E0 E1)
+    (hV : valLowEquivC ell (.labeled vd ld) (.labeled vd' ld))
+    {rc0' rc1' : RealCfg Msg PubKey PrivKey}
+    (hm0 : rc0' ∈ (realStepFn cs codec ell rc0).map Prod.fst)
+    (hm1 : rc1' ∈ (realStepFn cs codec ell rc1).map Prod.fst) :
+    AlignedRealCfg cs codec P ell rc0' rc1' := by
+  obtain ⟨hCfg, hPut, hVer, hKs0, hKs1⟩ := hAlign
+  by_cases hA0 : impDec ell.A ld.A = true
+  · have hEq0 : realStepFn cs codec ell rc0 =
+        Dist.bind rc0.inters fun R =>
+          match realStoreOf R k with
+          | none =>
+              Dist.pure { rc0 with cfg :=
+                ⟨rc0.cfg.lcur, rc0.cfg.lclr,
+                  plug E0 (.ret (.val (.labeled vd ld)))⟩ }
+          | some (c, _l) =>
+              match deserialize cs codec rc0.keystore ld c k (rc0.versions k) with
+              | none =>
+                  Dist.pure { rc0 with cfg :=
+                    ⟨rc0.cfg.lcur, rc0.cfg.lclr,
+                      plug E0 (.ret (.val (.labeled vd ld)))⟩ }
+              | some (v, l') =>
+                  if labelLeDec l' ld then
+                    Dist.pure { rc0 with cfg :=
+                      ⟨rc0.cfg.lcur, rc0.cfg.lclr,
+                        plug E0 (.ret (.val (.labeled v l')))⟩ }
+                  else
+                    Dist.pure { rc0 with cfg :=
+                      ⟨rc0.cfg.lcur, rc0.cfg.lclr,
+                        plug E0 (.ret (.val (.labeled vd ld)))⟩ } := by
+      simp only [realStepFn, hF0, hA0, if_true, if_false]
+    have hEq1 : realStepFn cs codec ell rc1 =
+        Dist.bind rc1.inters fun R =>
+          match realStoreOf R k with
+          | none =>
+              Dist.pure { rc1 with cfg :=
+                ⟨rc1.cfg.lcur, rc1.cfg.lclr,
+                  plug E1 (.ret (.val (.labeled vd' ld)))⟩ }
+          | some (c, _l) =>
+              match deserialize cs codec rc1.keystore ld c k (rc1.versions k) with
+              | none =>
+                  Dist.pure { rc1 with cfg :=
+                    ⟨rc1.cfg.lcur, rc1.cfg.lclr,
+                      plug E1 (.ret (.val (.labeled vd' ld)))⟩ }
+              | some (v, l') =>
+                  if labelLeDec l' ld then
+                    Dist.pure { rc1 with cfg :=
+                      ⟨rc1.cfg.lcur, rc1.cfg.lclr,
+                        plug E1 (.ret (.val (.labeled v l')))⟩ }
+                  else
+                    Dist.pure { rc1 with cfg :=
+                      ⟨rc1.cfg.lcur, rc1.cfg.lclr,
+                        plug E1 (.ret (.val (.labeled vd' ld)))⟩ } := by
+      simp only [realStepFn, hF1, hA0, if_true, if_false]
+    rw [hEq0, mem_bind_map_fst] at hm0
+    obtain ⟨R0, hR0, hm0⟩ := hm0
+    rw [hEq1, mem_bind_map_fst] at hm1
+    obtain ⟨R1, hR1, hm1⟩ := hm1
+    have hVk : rc0.versions k = rc1.versions k := congrFun hVer k
+    simp only [hKs0] at hm0
+    simp only [hKs1, ← hVk] at hm1
+    have hld : labelLeDec ld ld = true := (labelLeDec_iff _ _).mpr (labelLe_refl _)
+    cases hσ0 : realStoreOf R0 k with
+    | none =>
+        have hσ1 : realStoreOf R1 k = none := ((hPut R0 hR0 R1 hR1).2 k).1.mp hσ0
+        simp only [hσ0] at hm0
+        simp only [hσ1] at hm1
+        rw [mem_dist_pure] at hm0 hm1
+        subst hm0; subst hm1
+        refine ⟨?_, ?_, ?_, ?_, ?_⟩
+        · rw [← hLcur, ← hLclr]
+          exact .low (plug_congr _ _ hE (.ret (.val hV)))
+        · exact hPut
+        · exact hVer
+        · simp [hKs0]
+        · simp [hKs1]
+    | some sc0 =>
+        obtain ⟨c0, l0⟩ := sc0
+        simp only [hσ0] at hm0
+        cases hσ1 : realStoreOf R1 k with
+        | none =>
+            exfalso
+            have hNone := (hPut R0 hR0 R1 hR1).2 k
+            have hcontra : realStoreOf R0 k = none := hNone.1.mpr hσ1
+            rw [hcontra] at hσ0
+            exact Option.noConfusion hσ0
+        | some sc1 =>
+            obtain ⟨c1, l1⟩ := sc1
+            simp only [hσ1] at hm1
+            have hDes := deserialize_agree_of_PutHistAgree (n := rc0.versions k) (ld := ld)
+              codec ell P hCorrect hKeys hDesBind
+              (hPut R0 hR0 R1 hR1) hσ0 hσ1
+            rcases hDes with ⟨hd0, hd1⟩ | ⟨v0, v1, hd0, hd1, hVal⟩
+            · simp only [hd0] at hm0
+              simp only [hd1] at hm1
+              rw [mem_dist_pure] at hm0 hm1
+              subst hm0; subst hm1
+              refine ⟨?_, ?_, ?_, ?_, ?_⟩
+              · rw [← hLcur, ← hLclr]
+                exact .low (plug_congr _ _ hE (.ret (.val hV)))
+              · exact hPut
+              · exact hVer
+              · simp [hKs0]
+              · simp [hKs1]
+            · simp only [hd0, hld, if_true] at hm0
+              simp only [hd1, hld, if_true] at hm1
+              rw [mem_dist_pure] at hm0 hm1
+              subst hm0; subst hm1
+              refine ⟨?_, ?_, ?_, ?_, ?_⟩
+              · rw [← hLcur, ← hLclr]
+                exact .low (plug_congr _ _ hE (.ret (.val hVal)))
+              · exact hPut
+              · exact hVer
+              · simp [hKs0]
+              · simp [hKs1]
+  · have hA1 : impDec ell.A ld.A = false := by
+      cases h : impDec ell.A ld.A with
+      | true => exact absurd h hA0
+      | false => rfl
+    have hEq0 : realStepFn cs codec ell rc0 = Dist.pure rc0 := by
+      simp only [realStepFn, hF0, hA1, if_true, if_false]
+    have hEq1 : realStepFn cs codec ell rc1 = Dist.pure rc1 := by
+      simp only [realStepFn, hF1, hA1, if_true, if_false]
+    rw [hEq0, mem_dist_pure] at hm0
+    rw [hEq1, mem_dist_pure] at hm1
+    subst hm0; subst hm1
+    exact ⟨hCfg, hPut, hVer, hKs0, hKs1⟩
+
+/-- One real step preserves alignment when both runs take a pure
+    step: the configuration part is `lowEquiv_step` (with the
+    `skip` event), and the interaction distribution, versions and
+    keystore are untouched. The redexes must be neither store nor
+    fetch redexes (the dispatch provides this by case analysis). -/
+theorem realStep_align_pure {Msg Signature PubKey PrivKey : Type}
+    {cs : Cryptosystem Msg Msg Signature PubKey PrivKey}
+    (codec : Codec Msg Signature) (ell : Label)
+    (P : Keystore PubKey PrivKey)
+    {rc0 rc1 : RealCfg Msg PubKey PrivKey}
+    (hAlign : AlignedRealCfg cs codec P ell rc0 rc1)
+    (hLcur : rc0.cfg.lcur = rc1.cfg.lcur)
+    (hLclr : rc0.cfg.lclr = rc1.cfg.lclr)
+    {E0 E1 : ECtx} {r0 r1 : Term}
+    (hF0 : findRedex rc0.cfg.term = some (E0, r0))
+    (hF1 : findRedex rc1.cfg.term = some (E1, r1))
+    (hT : termLowEquivC ell rc0.cfg.term rc1.cfg.term)
+    (hNotStore0 : ¬ ∃ k v l1, r0 = .store (.val k) (.val (.labeled v l1)))
+    (hNotFetch0 : ¬ ∃ k vd ld, r0 = .fetch (.val k) (.val (.labeled vd ld)))
+    (hNotStore1 : ¬ ∃ k v l1, r1 = .store (.val k) (.val (.labeled v l1)))
+    (hNotFetch1 : ¬ ∃ k vd ld, r1 = .fetch (.val k) (.val (.labeled vd ld)))
+    {c0' c1' : LIOCfg}
+    (hP0 : pureStep ell rc0.cfg r0 = some (c0', .skip))
+    (hP1 : pureStep ell rc1.cfg r1 = some (c1', .skip))
+    {rc0' rc1' : RealCfg Msg PubKey PrivKey}
+    (hm0 : rc0' ∈ (realStepFn cs codec ell rc0).map Prod.fst)
+    (hm1 : rc1' ∈ (realStepFn cs codec ell rc1).map Prod.fst) :
+    AlignedRealCfg cs codec P ell rc0' rc1' := by
+  obtain ⟨hCfg, hPut, hVer, hKs0, hKs1⟩ := hAlign
+  have hEq0 : realStepFn cs codec ell rc0 =
+      match pureStep ell rc0.cfg r0 with
+      | some (c', .skip) =>
+          Dist.pure { rc0 with cfg := ⟨c'.lcur, c'.lclr, plug E0 c'.term⟩ }
+      | _ => Dist.pure rc0 := by
+    unfold realStepFn
+    rw [hF0]
+    cases r0 with
+    | store t1 t2 =>
+        cases t1 with
+        | val k =>
+            cases t2 with
+            | val v =>
+                cases v with
+                | labeled v l1 => exact (hNotStore0 ⟨k, v, l1, rfl⟩).elim
+                | _ => rfl
+            | _ => rfl
+        | _ => rfl
+    | fetch t1 t2 =>
+        cases t1 with
+        | val k =>
+            cases t2 with
+            | val v =>
+                cases v with
+                | labeled vd ld => exact (hNotFetch0 ⟨k, vd, ld, rfl⟩).elim
+                | _ => rfl
+            | _ => rfl
+        | _ => rfl
+    | _ => rfl
+  have hEq1 : realStepFn cs codec ell rc1 =
+      match pureStep ell rc1.cfg r1 with
+      | some (c', .skip) =>
+          Dist.pure { rc1 with cfg := ⟨c'.lcur, c'.lclr, plug E1 c'.term⟩ }
+      | _ => Dist.pure rc1 := by
+    unfold realStepFn
+    rw [hF1]
+    cases r1 with
+    | store t1 t2 =>
+        cases t1 with
+        | val k =>
+            cases t2 with
+            | val v =>
+                cases v with
+                | labeled v l1 => exact (hNotStore1 ⟨k, v, l1, rfl⟩).elim
+                | _ => rfl
+            | _ => rfl
+        | _ => rfl
+    | fetch t1 t2 =>
+        cases t1 with
+        | val k =>
+            cases t2 with
+            | val v =>
+                cases v with
+                | labeled vd ld => exact (hNotFetch1 ⟨k, vd, ld, rfl⟩).elim
+                | _ => rfl
+            | _ => rfl
+        | _ => rfl
+    | _ => rfl
+  rw [hEq0] at hm0
+  simp only [hP0] at hm0
+  rw [hEq1] at hm1
+  simp only [hP1] at hm1
+  rw [mem_dist_pure] at hm0 hm1
+  subst hm0; subst hm1
+  have s0 : LIOStep ell rc0.cfg .skip ⟨c0'.lcur, c0'.lclr, plug E0 c0'.term⟩ :=
+    lioStep_of_redex_pure hF0 hP0
+  have s1 : LIOStep ell rc1.cfg .skip ⟨c1'.lcur, c1'.lclr, plug E1 c1'.term⟩ :=
+    lioStep_of_redex_pure hF1 hP1
+  have s1' : LIOStep ell ⟨rc0.cfg.lcur, rc0.cfg.lclr, rc1.cfg.term⟩ .skip
+      ⟨c1'.lcur, c1'.lclr, plug E1 c1'.term⟩ := by
+    rw [hLcur, hLclr]
+    exact s1
+  exact ⟨lowEquiv_step hT s0 s1' .skip, hPut, hVer, hKs0, hKs1⟩
+
+/-- Inverting a term low-equivalence whose right side is a store
+    redex shape: the left side is a store redex shape too. -/
+theorem termLowEquivC_store_shape {ell : Label} {r0 : Term} {k : Val} {v : Val} {l1 : Label}
+    (h : termLowEquivC ell r0 (.store (.val k) (.val (.labeled v l1)))) :
+    ∃ k' v', r0 = .store (.val k') (.val (.labeled v' l1)) := by
+  cases h with
+  | store h1 h2 =>
+      cases h1 with
+      | val hv1 =>
+          cases h2 with
+          | val hv2 =>
+              cases hv2 with
+              | labeled _ _ => exact ⟨_, _, rfl⟩
+
+/-- Inverting a term low-equivalence whose right side is a fetch
+    redex shape: the left side is a fetch redex shape too. -/
+theorem termLowEquivC_fetch_shape {ell : Label} {r0 : Term} {k : Val} {vd : Val} {ld : Label}
+    (h : termLowEquivC ell r0 (.fetch (.val k) (.val (.labeled vd ld)))) :
+    ∃ k' vd', r0 = .fetch (.val k') (.val (.labeled vd' ld)) := by
+  cases h with
+  | fetch h1 h2 =>
+      cases h1 with
+      | val hv1 =>
+          cases h2 with
+          | val hv2 =>
+              cases hv2 with
+              | labeled _ _ => exact ⟨_, _, rfl⟩
+
+/-- Inverting a term low-equivalence whose left side is a store
+    redex shape: the right side is a store redex shape with
+    low-equivalent keys and labeled values. -/
+theorem termLowEquivC_store_inv {ell : Label} {r1 : Term} {k : Val} {v : Val} {l1 : Label}
+    (h : termLowEquivC ell (.store (.val k) (.val (.labeled v l1))) r1) :
+    ∃ k' v', r1 = .store (.val k') (.val (.labeled v' l1)) ∧
+      valLowEquivC ell k k' ∧ valLowEquivC ell (.labeled v l1) (.labeled v' l1) := by
+  cases h with
+  | store h1 h2 =>
+      cases h1 with
+      | val hv1 =>
+          cases h2 with
+          | val hv2 =>
+              cases hv2 with
+              | labeled hLow hType => exact ⟨_, _, rfl, hv1, .labeled hLow hType⟩
+
+/-- Inverting a term low-equivalence whose left side is a fetch
+    redex shape: the right side is a fetch redex shape with
+    low-equivalent keys and labeled defaults. -/
+theorem termLowEquivC_fetch_inv {ell : Label} {r1 : Term} {k : Val} {vd : Val} {ld : Label}
+    (h : termLowEquivC ell (.fetch (.val k) (.val (.labeled vd ld))) r1) :
+    ∃ k' vd', r1 = .fetch (.val k') (.val (.labeled vd' ld)) ∧
+      valLowEquivC ell k k' ∧ valLowEquivC ell (.labeled vd ld) (.labeled vd' ld) := by
+  cases h with
+  | fetch h1 h2 =>
+      cases h1 with
+      | val hv1 =>
+          cases h2 with
+          | val hv2 =>
+              cases hv2 with
+              | labeled hLow hType => exact ⟨_, _, rfl, hv1, .labeled hLow hType⟩
+
+/-- The pure-case equation for `realStepFn`: when the redex is
+    neither a store nor a fetch redex, the step is the `pureStep`
+    match (a successful `skip` step, else a no-op). -/
+theorem realStepFn_pure_eq {Msg Signature PubKey PrivKey : Type}
+    {cs : Cryptosystem Msg Msg Signature PubKey PrivKey}
+    (codec : Codec Msg Signature) (ell : Label)
+    {rc : RealCfg Msg PubKey PrivKey} {E : ECtx} {r : Term}
+    (hFind : findRedex rc.cfg.term = some (E, r))
+    (hNotStore : ¬ ∃ k v l1, r = .store (.val k) (.val (.labeled v l1)))
+    (hNotFetch : ¬ ∃ k vd ld, r = .fetch (.val k) (.val (.labeled vd ld))) :
+    realStepFn cs codec ell rc =
+      match pureStep ell rc.cfg r with
+      | some (c', .skip) =>
+          Dist.pure { rc with cfg := ⟨c'.lcur, c'.lclr, plug E c'.term⟩ }
+      | _ => Dist.pure rc := by
+  unfold realStepFn
+  rw [hFind]
+  cases r with
+  | store t1 t2 =>
+      cases t1 with
+      | val k =>
+          cases t2 with
+          | val v =>
+              cases v with
+              | labeled v l1 => exact (hNotStore ⟨k, v, l1, rfl⟩).elim
+              | _ => rfl
+          | _ => rfl
+      | _ => rfl
+  | fetch t1 t2 =>
+      cases t1 with
+      | val k =>
+          cases t2 with
+          | val v =>
+              cases v with
+              | labeled vd ld => exact (hNotFetch ⟨k, vd, ld, rfl⟩).elim
+              | _ => rfl
+          | _ => rfl
+      | _ => rfl
+  | _ => rfl
+
+/-- When the pure step fails (no `skip` outcome), the real step is a
+    no-op. -/
+theorem realStepFn_pure_fail {Msg Signature PubKey PrivKey : Type}
+    {cs : Cryptosystem Msg Msg Signature PubKey PrivKey}
+    (codec : Codec Msg Signature) (ell : Label)
+    {rc : RealCfg Msg PubKey PrivKey} {E : ECtx} {r : Term}
+    (hFind : findRedex rc.cfg.term = some (E, r))
+    (hNotStore : ¬ ∃ k v l1, r = .store (.val k) (.val (.labeled v l1)))
+    (hNotFetch : ¬ ∃ k vd ld, r = .fetch (.val k) (.val (.labeled vd ld)))
+    (hFail : ¬ ∃ c', pureStep ell rc.cfg r = some (c', .skip)) :
+    realStepFn cs codec ell rc = Dist.pure rc := by
+  rw [realStepFn_pure_eq codec ell hFind hNotStore hNotFetch]
+  cases hP : pureStep ell rc.cfg r with
+  | none => rfl
+  | some pe =>
+      obtain ⟨c', α⟩ := pe
+      cases α with
+      | skip => exact absurd ⟨c', hP⟩ hFail
+      | put _ _ _ => rfl
+      | got _ _ _ => rfl
+      | nothing _ => rfl
+
+/-- Fetch keys agree when the availability premise holds: the two
+    runs' fetch LIO steps (both `.got`, via `fetchValid`) feed
+    `StepKeysAgree`, whose got-clause forces the keys equal and
+    ground. This is the conditional form of the dispatch's
+    `hFetchKeys`: without `availLe` no LIO fetch step exists (all
+    three fetch constructors need it), so `StepKeysAgree` is silent
+    and the key is unconstrained — low equivalence permits high
+    labeled keys, as in `runAlignment_counterexample`. -/
+theorem fetchKeys_agree_of_stepKeys {Msg PubKey PrivKey : Type}
+    {ell : Label} {rc0 rc1 : RealCfg Msg PubKey PrivKey}
+    (hStepKeys : StepKeysAgree ell)
+    (hCfg : cfgLowEquiv ell rc0.cfg rc1.cfg)
+    {E0 E1 : ECtx} {k k' : Val} {vd vd' : Val} {ld : Label}
+    (hA : availLe ell.A ld.A)
+    (hF0 : findRedex rc0.cfg.term = some (E0, .fetch (.val k) (.val (.labeled vd ld))))
+    (hF1 : findRedex rc1.cfg.term = some (E1, .fetch (.val k') (.val (.labeled vd' ld)))) :
+    k = k' ∧ IsKeyVal k := by
+  have s0 : LIOStep ell rc0.cfg (.got vd ld k)
+      ⟨rc0.cfg.lcur, rc0.cfg.lclr, plug E0 (.ret (.val (.labeled vd ld)))⟩ :=
+    lioStep_of_redex_fetchValid hF0 hA (labelLe_refl ld)
+  have s1 : LIOStep ell rc1.cfg (.got vd' ld k')
+      ⟨rc1.cfg.lcur, rc1.cfg.lclr, plug E1 (.ret (.val (.labeled vd' ld)))⟩ :=
+    lioStep_of_redex_fetchValid hF1 hA (labelLe_refl ld)
+  exact (hStepKeys _ _ _ _ _ _ hCfg s0 s1).2.1 vd vd' ld k k' rfl rfl
+
+/-- Shape lemma for `pureStep_skip_agree` (app/lam): the skip
+    outcome depends only on `isValue` of the argument, which low
+    equivalence preserves. -/
+theorem pureStep_app_lam {ell : Label} {c0 c1 : LIOCfg}
+    {t1 t1' t2 t2' : Term} (h2 : termLowEquivC ell t2 t2') :
+    ((∃ c0', pureStep ell c0 (.app (.lam t1) t2) = some (c0', .skip)) ↔
+     (∃ c1', pureStep ell c1 (.app (.lam t1') t2') = some (c1', .skip))) := by
+  simp only [pureStep, termLowEquivC_isValue h2]
+  by_cases hV : isValue t2' = true <;> simp [hV]
+
+/-- Shape lemma for `pureStep_skip_agree` (ret): the skip outcome
+    depends only on `isValue` of the returned term. -/
+theorem pureStep_ret {ell : Label} {c0 c1 : LIOCfg} {t t' : Term}
+    (h : termLowEquivC ell t t') :
+    ((∃ c0', pureStep ell c0 (.ret t) = some (c0', .skip)) ↔
+     (∃ c1', pureStep ell c1 (.ret t') = some (c1', .skip))) := by
+  simp only [pureStep, termLowEquivC_isValue h]
+  by_cases hV : isValue t' = true <;> simp [hV]
+
+/-- Shape lemma for `pureStep_skip_agree` (if/bool): either boolean
+    steps, so the outcome does not depend on which one. -/
+theorem pureStep_if_bool {ell : Label} {c0 c1 : LIOCfg} {b : Bool}
+    {t2 t2' t3 t3' : Term} :
+    ((∃ c0', pureStep ell c0 (.if_ (.val (.bool b)) t2 t3) = some (c0', .skip)) ↔
+     (∃ c1', pureStep ell c1 (.if_ (.val (.bool b)) t2' t3') = some (c1', .skip))) := by
+  cases b with
+  | true => simp [pureStep]
+  | false => simp [pureStep]
+
+/-- Shape lemma for `pureStep_skip_agree` (label): the skip premise
+    depends only on the (equal) label and the (equal) configurations'
+    labels. -/
+theorem pureStep_label {ell : Label} {c0 c1 : LIOCfg}
+    (hLcur : c0.lcur = c1.lcur) (hLclr : c0.lclr = c1.lclr)
+    {l1 : Label} {v v' : Val} :
+    ((∃ c0', pureStep ell c0 (.label (.labLit l1) (.val v)) = some (c0', .skip)) ↔
+     (∃ c1', pureStep ell c1 (.label (.labLit l1) (.val v')) = some (c1', .skip))) := by
+  simp only [pureStep, hLcur, hLclr]
+  by_cases hC : (labelLeDec c1.lcur l1 && labelLeDec l1 c1.lclr) = true <;> simp [hC]
+
+/-- Shape lemma for `pureStep_skip_agree` (unlabel): the skip premise
+    depends only on the (equal) label and the (equal) configurations'
+    labels. -/
+theorem pureStep_unlabel {ell : Label} {c0 c1 : LIOCfg}
+    (hLcur : c0.lcur = c1.lcur) (hLclr : c0.lclr = c1.lclr)
+    {v v' : Val} {l : Label} :
+    ((∃ c0', pureStep ell c0 (.unlabel (.val (.labeled v l))) = some (c0', .skip)) ↔
+     (∃ c1', pureStep ell c1 (.unlabel (.val (.labeled v' l))) = some (c1', .skip))) := by
+  simp only [pureStep, hLcur, hLclr]
+  by_cases hC : labelLeDec (labelJoin c1.lcur l) c1.lclr = true <;> simp [hC]
+
+/-- Shape lemma for `pureStep_skip_agree` (lowerClearance). -/
+theorem pureStep_lowerClearance {ell : Label} {c0 c1 : LIOCfg}
+    (hLcur : c0.lcur = c1.lcur) (hLclr : c0.lclr = c1.lclr)
+    {l1 : Label} :
+    ((∃ c0', pureStep ell c0 (.lowerClearance (.labLit l1)) = some (c0', .skip)) ↔
+     (∃ c1', pureStep ell c1 (.lowerClearance (.labLit l1)) = some (c1', .skip))) := by
+  simp only [pureStep, hLcur, hLclr]
+
+/-- Shape lemma for `pureStep_skip_agree` (toLabeled). -/
+theorem pureStep_toLabeled {ell : Label} {c0 c1 : LIOCfg}
+    (hLcur : c0.lcur = c1.lcur) (hLclr : c0.lclr = c1.lclr)
+    {l1 : Label} {t t' : Term} :
+    ((∃ c0', pureStep ell c0 (.toLabeled (.labLit l1) t) = some (c0', .skip)) ↔
+     (∃ c1', pureStep ell c1 (.toLabeled (.labLit l1) t') = some (c1', .skip))) := by
+  simp only [pureStep, hLcur, hLclr]
+  by_cases hC : (labelLeDec c1.lcur l1 && labelLeDec l1 c1.lclr) = true <;> simp [hC]
+
+/-- Shape lemma for `pureStep_skip_agree` (comp/reset): the skip
+    premise depends only on the (equal) restored label and the
+    (equal) current label. -/
+theorem pureStep_comp {ell : Label} {c0 c1 : LIOCfg}
+    (hLcur : c0.lcur = c1.lcur)
+    {l1 l3 l2 : Label} {v v' : Term} :
+    ((∃ c0', pureStep ell c0 (.comp l1 l3 l2 (.done v)) = some (c0', .skip)) ↔
+     (∃ c1', pureStep ell c1 (.comp l1 l3 l2 (.done v')) = some (c1', .skip))) := by
+  simp only [pureStep, hLcur]
+  by_cases hC : labelLeDec c1.lcur l2 = true <;> simp [hC]
+
+/-- Pure steps agree in outcome on low-equivalent redexes in
+    configurations with equal current/clearance labels. Case
+    analysis on the low-equivalence derivation: labels embedded in
+    terms (`labLit`, `comp`) are equal by `termLowEquivC`, `isValue`
+    agrees by `termLowEquivC_isValue`, and the `labelLeDec` premises
+    agree because the labels and the configurations' labels do. The
+    conditional shapes are factored into the `pureStep_*` lemmas
+    above, whose binders name the terms the case analysis needs. -/
+theorem pureStep_skip_agree {ell : Label} {c0 c1 : LIOCfg}
+    (hLcur : c0.lcur = c1.lcur) (hLclr : c0.lclr = c1.lclr)
+    {r0 r1 : Term} (hR : termLowEquivC ell r0 r1) :
+    ((∃ c0', pureStep ell c0 r0 = some (c0', .skip)) ↔
+     (∃ c1', pureStep ell c1 r1 = some (c1', .skip))) := by
+  induction hR with
+  | var => simp [pureStep]
+  | lam _ _ => simp [pureStep]
+  | app h1 h2 _ _ =>
+      cases h1 with
+      | lam _ => exact pureStep_app_lam h2
+      | _ => simp [pureStep]
+  | fix h _ =>
+      cases h with
+      | lam _ => simp [pureStep]
+      | _ => simp [pureStep]
+  | if_ h1 _ _ _ _ _ =>
+      cases h1 with
+      | val hv =>
+          cases hv with
+          | bool => exact pureStep_if_bool
+          | _ => simp [pureStep]
+      | _ => simp [pureStep]
+  | ret h _ => exact pureStep_ret h
+  | done _ _ => simp [pureStep]
+  | bind h1 _ _ _ =>
+      cases h1 with
+      | done _ => simp [pureStep]
+      | _ => simp [pureStep]
+  | label h1 h2 _ _ =>
+      cases h1 with
+      | labLit =>
+          cases h2 with
+          | val _ => exact pureStep_label hLcur hLclr
+          | _ => simp [pureStep]
+      | _ => simp [pureStep]
+  | labelOf h _ =>
+      cases h with
+      | val hv =>
+          cases hv with
+          | labeled _ _ => simp [pureStep]
+          | _ => simp [pureStep]
+      | _ => simp [pureStep]
+  | unlabel h _ =>
+      cases h with
+      | val hv =>
+          cases hv with
+          | labeled _ _ => exact pureStep_unlabel hLcur hLclr
+          | _ => simp [pureStep]
+      | _ => simp [pureStep]
+  | getLabel => simp [pureStep]
+  | getClearance => simp [pureStep]
+  | lowerClearance h _ =>
+      cases h with
+      | labLit => exact pureStep_lowerClearance hLcur hLclr
+      | _ => simp [pureStep]
+  | toLabeled h1 _ _ _ =>
+      cases h1 with
+      | labLit => exact pureStep_toLabeled hLcur hLclr
+      | _ => simp [pureStep]
+  | comp h _ =>
+      cases h with
+      | done _ => exact pureStep_comp hLcur
+      | _ => simp [pureStep]
+  | store _ _ _ _ => simp [pureStep]
+  | fetch _ _ _ _ => simp [pureStep]
+  | labLit => simp [pureStep]
+  | joinOp h1 h2 _ _ =>
+      cases h1 with
+      | labLit =>
+          cases h2 with
+          | labLit => simp [pureStep]
+          | _ => simp [pureStep]
+      | _ => simp [pureStep]
+  | meetOp h1 h2 _ _ =>
+      cases h1 with
+      | labLit =>
+          cases h2 with
+          | labLit => simp [pureStep]
+          | _ => simp [pureStep]
+      | _ => simp [pureStep]
+  | val _ => simp [pureStep]
+
+/-- One real step preserves alignment from a LOW configuration: the
+    two runs' redexes agree in shape (`findRedex_agree`), and each
+    shape is handled by its case lemma (store, fetch, pure). The
+    fetch case splits on availability: when `impDec ell.A ld.A` is
+    false both real steps are no-ops, so no key equality is needed;
+    when it is true the keys agree by `fetchKeys_agree_of_stepKeys`
+    (`StepKeysAgree` applied to the two `.got` LIO steps). The pure
+    case uses `pureStep_skip_agree` (both `skip` or both not). An
+    earlier version of this theorem carried both facts as explicit
+    hypotheses (`hFetchKeys`, `hPureAgree`); both are now proved, so
+    neither appears in the statement. The standalone `hFetchKeys`
+    (a fetch key is always a ground string) is FALSE in general:
+    under `impDec = false` the fetch is a no-op and nothing
+    constrains the key — low equivalence permits high labeled keys,
+    as in `runAlignment_counterexample` — so only the conditional
+    form (under `availLe`) is a theorem. -/
+theorem realStep_align_low {Msg Signature PubKey PrivKey : Type}
+    {cs : Cryptosystem Msg Msg Signature PubKey PrivKey}
+    (codec : Codec Msg Signature) (ell : Label)
+    (P : Keystore PubKey PrivKey)
+    (hCorrect : CryptoCorrect cs)
+    (hKeys : ∀ (l : Label), ∀ cl ∈ l.C ++ l.I, ∃ pk sk, catKey P cl = some (pk, sk) ∧
+      KeyPair cs pk sk)
+    (hDesBind : DeserializeLabelBinding cs codec P)
+    (hStepKeys : StepKeysAgree ell)
+    {rc0 rc1 : RealCfg Msg PubKey PrivKey}
+    (hAlign : AlignedRealCfg cs codec P ell rc0 rc1)
+    (hLow : labelLeDec rc0.cfg.lcur ell = true)
+    {rc0' rc1' : RealCfg Msg PubKey PrivKey}
+    (hm0 : rc0' ∈ (realStepFn cs codec ell rc0).map Prod.fst)
+    (hm1 : rc1' ∈ (realStepFn cs codec ell rc1).map Prod.fst) :
+    AlignedRealCfg cs codec P ell rc0' rc1' := by
+  obtain ⟨hCfg, hPut, hVer, hKs0, hKs1⟩ := hAlign
+  have hLowT : termLowEquivC ell rc0.cfg.term rc1.cfg.term := by
+    rcases cfgLowEquiv_cases hCfg with ⟨_, _, hT⟩ | ⟨h1, _, _, _⟩
+    · exact hT
+    · exact absurd ((labelLeDec_iff _ _).mp hLow).1 h1
+  have hLcur : rc0.cfg.lcur = rc1.cfg.lcur := by
+    rcases cfgLowEquiv_cases hCfg with ⟨h, _, _⟩ | ⟨h1, _, _, _⟩
+    · exact h
+    · exact absurd ((labelLeDec_iff _ _).mp hLow).1 h1
+  have hLclr : rc0.cfg.lclr = rc1.cfg.lclr := by
+    rcases cfgLowEquiv_cases hCfg with ⟨_, h, _⟩ | ⟨h1, _, _, _⟩
+    · exact h
+    · exact absurd ((labelLeDec_iff _ _).mp hLow).1 h1
+  cases hF0 : findRedex rc0.cfg.term with
+  | none =>
+      have hF1 : findRedex rc1.cfg.term = none := by
+        cases hF1 : findRedex rc1.cfg.term with
+        | none => rfl
+        | some ER1 =>
+            exfalso
+            have hRA := findRedex_agree hLowT
+            rw [hF0, hF1] at hRA
+            cases hRA
+      have hEq0 : realStepFn cs codec ell rc0 = Dist.pure rc0 := by
+        simp only [realStepFn, hF0]
+      have hEq1 : realStepFn cs codec ell rc1 = Dist.pure rc1 := by
+        simp only [realStepFn, hF1]
+      rw [hEq0, mem_dist_pure] at hm0
+      rw [hEq1, mem_dist_pure] at hm1
+      subst hm0; subst hm1
+      exact ⟨hCfg, hPut, hVer, hKs0, hKs1⟩
+  | some ER0 =>
+      obtain ⟨E0, r0⟩ := ER0
+      cases hF1 : findRedex rc1.cfg.term with
+      | none =>
+          exfalso
+          have hRA := findRedex_agree hLowT
+          rw [hF0, hF1] at hRA
+          cases hRA
+      | some ER1 =>
+          obtain ⟨E1, r1⟩ := ER1
+          have hRA := findRedex_agree hLowT
+          rw [hF0, hF1] at hRA
+          cases hRA with
+          | some hE hR =>
+              by_cases hStore0 : ∃ k v l1, r0 = .store (.val k) (.val (.labeled v l1))
+              · obtain ⟨k, v, l1, rfl⟩ := hStore0
+                obtain ⟨k', v', hr1, hv1, hv2⟩ := termLowEquivC_store_inv hR
+                rw [hr1] at hF1
+                exact realStep_align_store codec ell P hStepKeys
+                  ⟨hCfg, hPut, hVer, hKs0, hKs1⟩ hLcur hLclr
+                  hF0 hF1 hE hv2 hm0 hm1
+              · by_cases hFetch0 : ∃ k vd ld, r0 = .fetch (.val k) (.val (.labeled vd ld))
+                · obtain ⟨k, vd, ld, rfl⟩ := hFetch0
+                  obtain ⟨k', vd', hr1, _hv1, hv2⟩ := termLowEquivC_fetch_inv hR
+                  rw [hr1] at hF1
+                  by_cases hA : impDec ell.A ld.A = true
+                  · have hAv : availLe ell.A ld.A := impDec_sound hA
+                    obtain ⟨hkk, -⟩ := fetchKeys_agree_of_stepKeys hStepKeys hCfg hAv hF0 hF1
+                    subst hkk
+                    exact realStep_align_fetch codec ell P hCorrect hKeys hDesBind
+                      ⟨hCfg, hPut, hVer, hKs0, hKs1⟩ hLcur hLclr hF0 hF1 hE hv2 hm0 hm1
+                  · have hA1 : impDec ell.A ld.A = false := by
+                      cases h : impDec ell.A ld.A with
+                      | true => exact absurd h hA
+                      | false => rfl
+                    have hEq0 : realStepFn cs codec ell rc0 = Dist.pure rc0 := by
+                      simp only [realStepFn, hF0, hA1, if_true, if_false]
+                    have hEq1 : realStepFn cs codec ell rc1 = Dist.pure rc1 := by
+                      simp only [realStepFn, hF1, hA1, if_true, if_false]
+                    rw [hEq0, mem_dist_pure] at hm0
+                    rw [hEq1, mem_dist_pure] at hm1
+                    subst hm0; subst hm1
+                    exact ⟨hCfg, hPut, hVer, hKs0, hKs1⟩
+                · have hNotStore1 : ¬ ∃ k v l1, r1 = .store (.val k) (.val (.labeled v l1)) := by
+                    rintro ⟨k, v, l1, hr1⟩
+                    rw [hr1] at hR
+                    obtain ⟨k', v', hr0⟩ := termLowEquivC_store_shape hR
+                    exact hStore0 ⟨k', v', l1, hr0⟩
+                  have hNotFetch1 : ¬ ∃ k vd ld, r1 = .fetch (.val k) (.val (.labeled vd ld)) := by
+                    rintro ⟨k, vd, ld, hr1⟩
+                    rw [hr1] at hR
+                    obtain ⟨k', vd', hr0⟩ := termLowEquivC_fetch_shape hR
+                    exact hFetch0 ⟨k', vd', ld, hr0⟩
+                  have hPA := pureStep_skip_agree hLcur hLclr hR
+                  by_cases hS0 : ∃ c0', pureStep ell rc0.cfg r0 = some (c0', .skip)
+                  · obtain ⟨c1', hP1⟩ := hPA.mp hS0
+                    obtain ⟨c0', hP0⟩ := hS0
+                    exact realStep_align_pure codec ell P
+                      ⟨hCfg, hPut, hVer, hKs0, hKs1⟩ hLcur hLclr
+                      hF0 hF1 hLowT hStore0 hFetch0 hNotStore1 hNotFetch1 hP0 hP1 hm0 hm1
+                  · have hS1 : ¬ ∃ c1', pureStep ell rc1.cfg r1 = some (c1', .skip) := by
+                      intro h
+                      exact hS0 (hPA.mpr h)
+                    have hEq0 := realStepFn_pure_fail (cs := cs) codec ell hF0 hStore0 hFetch0 hS0
+                    have hEq1 := realStepFn_pure_fail (cs := cs) codec ell hF1 hNotStore1 hNotFetch1 hS1
+                    rw [hEq0, mem_dist_pure] at hm0
+                    rw [hEq1, mem_dist_pure] at hm1
+                    subst hm0; subst hm1
+                    exact ⟨hCfg, hPut, hVer, hKs0, hKs1⟩
+
+
+
+
+
+
+
+
+/-! #### §22 — The probabilistic part of Lemma B.6 (distributions over low steps)
+
+    (2026-12-01. The piece §18 and §19.3 left open: the deterministic
+    part of Lemma B.6 (`lowEquiv_step`, §13.2) says the two runs stay
+    low-equivalent step by step; the probabilistic part says the two
+    runs' *distributions* over low steps agree — in the paper's words
+    (App. B.2), "the probabilities of corresponding steps are equal
+    with all but negligible probability" (via Lemma B.5 / CPA
+    security), so the interaction distributions are `≍`-related.
+
+    Status, stated plainly. The EXACT form of the statement — the two
+    experiments agree exactly (advantage `≤ 0`) when there are no
+    secret puts — is FALSE, and the refutation below
+    (`probB6_exact_false`) is the proof. The paper's statement is the
+    NEGLIGIBLE form (advantage negligible, given CPA security),
+    stated here (`probB6_negligible`) and NOT proved: its proof is
+    the content of the main reduction (Lemma B.5 + Step 3), not a
+    standalone lemma. What the deterministic part DOES give
+    distributionally is isolated in the erasure lemma
+    (`valLowEquivC_erase`) and the `isSecret` direction flip (below).
+
+    Why the exact form fails. A readable put can carry values that
+    differ in their high-labelled sub-parts: the corrected recursive
+    low-equivalence rule (`valLowEquivC`, §13.2) only requires type
+    agreement for a high-labelled sub-value, so the two runs'
+    plaintexts differ while the put is still readable — and with
+    identity encryption the difference is visible in the trace in the
+    clear. The counterexample below makes this concrete: one
+    principal `p`, the toy cryptosystem (identity encryption), inputs
+    `"a"` vs `"b"` wrapped in a high label `lh` (label
+    `⟨[["q"]], [], []⟩`, so `lowEquivC` holds vacuously), a program
+    that re-labels the input at `ℓ` and stores it — the put is
+    readable (`hybridCount = 0`) and the distinguisher that checks
+    for `"a"` in the trace wins with probability 1. So the `q = 0`
+    case of `hybridTelescope` cannot be proved as stated
+    (`hybridTelescope_false_toy`), and the `i = q − 1` boundary
+    identification of §19.3 fails for the same reason: the readable
+    parts of the two runs' traces agree only up to
+    CPA-indistinguishability, not exactly. What is still missing for
+    both applications is the negligible form (CPA security of the
+    readable encryptions, i.e. Lemma B.5 / Step 3), not a stronger
+    deterministic lemma.
+
+    The paper is caught between its two low-equivalence rules. The
+    PRINTED rule (App. A.5) requires syntactic value equality for
+    readable labels, which would make the exact form true — but that
+    rule breaks lock-step preservation (`label_breaks_printed_lowEquiv`,
+    §13.2). The CORRECTED rule (Stefan et al.) preserves lock-step
+    but breaks exact distributional agreement. The paper's B.6 proof
+    uses the printed rule for the Store case and the corrected rule
+    for preservation, so neither reading of the paper gives the exact
+    form. The negligible form is the only consistent reading, and it
+    needs CPA security — i.e. Step 3's machinery, not just B.6.
+
+    A second, independent obstruction — NOW RESOLVED by the flip:
+    `RealInt.isSecret` (§15.2) used to test the opposite implication
+    from the paper's low/readable. The paper calls a put low iff
+    `confLe l.C ell.C`, i.e. `imp ell.C l.C`; the framework used to
+    call it secret iff `¬ impDec l.C ell.C`. The two disagreed on
+    labels strictly more or strictly less restrictive than `ℓ`
+    (`isSecret_direction_divergence`,
+    `isSecret_direction_divergence'`, kept below as the historical
+    record): a put with `l.C = [["p"], ["q"]]` was framework-readable
+    but paper-secret (its values may differ, so it needed a hybrid
+    step the framework did not count), and a put with `l.C = []` was
+    framework-secret but paper-low (its values must agree, so it
+    needed no hybrid step). `isSecret` has now been FLIPPED to the
+    paper's direction — secret iff `¬ impDec ell.C l.C`, i.e. iff
+    `¬ confLe l.C ell.C` (`isSecret_iff_not_confLe`) — with
+    `secretPuts`, `hybridPositions`, `hybridCount`, `traceSkel`,
+    `TracesAligned` and everything downstream (§17–§19) repaired and
+    re-verified, so the `hybridCount` under-counting from this
+    direction is gone. The exact form is STILL false, for the first
+    reason above (readable puts can carry differing high-labelled
+    sub-values): the flip removes only the second obstruction. -/
+
+/-- §22.1 — The exact form of the probabilistic part of Lemma B.6:
+    with no secret puts, the two experiments agree exactly (the CTA
+    advantage is `≤ 0`), for every valid adversary. This is the form
+    the `q = 0` case of `hybridTelescope` would need. FALSE — see
+    `probB6_exact_false`. -/
+def probB6_exact {Msg Signature PubKey PrivKey : Type} [DecidableEq Msg]
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature) : Prop :=
+  ∀ (A : CTAAdversary (lioModel cs codec)) (P0 : Keystore PubKey PrivKey)
+    (ps : List String) (j n : Nat),
+    (∀ (pubs : List PubKey) (c : CTAChoice (lioModel cs codec)),
+      c ∈ (A pubs).map Prod.fst →
+        CTAChoice.valid (lioModel cs codec)
+          ((lioModel cs codec).authorityOf P0) c) →
+    hybridCount cs codec A P0 ps j n = 0 →
+    ctaAdvantage (lioModel cs codec) P0 A ps j n ≤ Frac.zero
+
+/-- §22.1 — The paper's actual conclusion (App. B.2): with no secret
+    puts, the two experiments are computationally indistinguishable —
+    but only given CPA security of the underlying cryptosystem (the
+    paper's proof appeals to Lemma B.5 for the fetch cases with
+    readable labels). STATED, NOT PROVED: the proof needs the `≍`
+    machinery and Step 3, i.e. it is part of the main reduction, not
+    a standalone lemma. Note the `CPA_secure` hypothesis is
+    load-bearing: without it the statement is false (the toy
+    cryptosystem below refutes it — identity encryption is not
+    CPA-secure). Caveat, per the README's ppt discussion: `CPA_secure`
+    quantifies over ALL adversaries, which is unsatisfiable for real
+    schemes under the finite-keyspace brute-force argument; the
+    concrete form of this statement is the bound in `ctaBound_lio`,
+    with explicit wrapper adversaries. -/
+def probB6_negligible {Msg Signature PubKey PrivKey : Type} [DecidableEq Msg]
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature) : Prop :=
+  ∀ (A : CTAAdversary (lioModel cs codec)) (P0 : Keystore PubKey PrivKey)
+    (ps : List String) (j : Nat),
+    CPA_secure cs →
+    (∀ (pubs : List PubKey) (c : CTAChoice (lioModel cs codec)),
+      c ∈ (A pubs).map Prod.fst →
+        CTAChoice.valid (lioModel cs codec)
+          ((lioModel cs codec).authorityOf P0) c) →
+    (∀ n, hybridCount cs codec A P0 ps j n = 0) →
+    CompIndist (fun n => ctaExperiment (lioModel cs codec) P0 A ps j n false)
+      (fun n => ctaExperiment (lioModel cs codec) P0 A ps j n true)
+
+/-- The counterexample keystore: one principal `p` with a key pair. -/
+def b6CounterP0 : Keystore String String := [("p", ("pk_p", some "sk_p"))]
+
+/-- The store level `ℓ = authorityOf(P0) = ⟨[["p"]], [["p"]], [["p"]]⟩`. -/
+def b6CounterEll : Label := authorityLabel b6CounterP0
+
+/-- The high input label: confidentiality `[["q"]]` is not below `ℓ`'s,
+    so `lowEquivC` on the two inputs holds vacuously (only type
+    agreement is required). -/
+def b6CounterLh : Label := ⟨[["q"]], [], []⟩
+
+/-- The put label: `ℓ` itself, so the put is readable under both the
+    framework's `isSecret` and the paper's `confLe`. -/
+def b6CounterLl : Label := b6CounterEll
+
+/-- The program: re-label the input at `ℓ`, then store it under key
+    `"k"`. In 6 low steps (β, label, ret, bind, β, store) it puts the
+    nested value `⟨⟨"a"⟩_lh⟩_ℓ` (resp. `"b"`) into the trace. -/
+def b6CounterT : Term :=
+  .lam (.bind (.label (.labLit b6CounterLl) (.var 0))
+    (.lam (.store (.val (.str "k")) (.var 0))))
+
+/-- The `b = false` trace: the put carrying `"a"`. -/
+def b6CounterTraceA : List (RealInt ToyMsg) :=
+  [.putBits (.bundled (.labeled (.str "a") b6CounterLh, .str "k", 1) ["sig"])
+    b6CounterLl (.str "k")]
+
+/-- The distinguisher: guess `true` iff the trace is exactly the
+    `"a"` trace. -/
+def b6CounterA2 : List (RealInt ToyMsg) → Dist Bool :=
+  fun R => Dist.pure (decide (R = b6CounterTraceA))
+
+/-- The counterexample adversary: the program above, inputs `"a"` vs
+    `"b"` at the high label `lh`, the identity strategy, and the
+    distinguisher above. -/
+def b6CounterA : CTAAdversary (lioModel lioToyCryptosystem toyCodec) :=
+  fun _ => Dist.pure (b6CounterT, (.str "a", b6CounterLh),
+    (.str "b", b6CounterLh), (fun d => d), b6CounterA2)
+
+/-- The counterexample choice is valid: the two inputs are
+    low-equivalent at `ℓ` — same label, same type, and the
+    value-equality clause is vacuous because `lh`'s confidentiality
+    is not below `ℓ`'s (`impDec [["p"]] [["q"]] = false`). -/
+theorem b6Counter_valid :
+    ∀ (pubs : List String) (c : CTAChoice (lioModel lioToyCryptosystem toyCodec)),
+      c ∈ (b6CounterA pubs).map Prod.fst →
+        CTAChoice.valid (lioModel lioToyCryptosystem toyCodec)
+          ((lioModel lioToyCryptosystem toyCodec).authorityOf b6CounterP0) c := by
+  intro pubs c hc
+  have h1 : (b6CounterA pubs).map Prod.fst =
+      [(b6CounterT, (.str "a", b6CounterLh),
+        (.str "b", b6CounterLh), (fun d => d), b6CounterA2)] := rfl
+  rw [h1] at hc
+  rw [List.mem_singleton.mp hc]
+  refine ⟨rfl, rfl, ?_⟩
+  intro hconf
+  exact absurd (impDec_complete hconf) (by decide)
+
+/-- The trace of the counterexample run for input string `s`: a single
+    put of the nested value `⟨⟨s⟩_lh⟩_ℓ` under key `"k"`. -/
+def b6Trace (s : String) : List (RealInt ToyMsg) :=
+  [.putBits (.bundled (.labeled (.str s) b6CounterLh, .str "k", 1) ["sig"])
+    b6CounterLl (.str "k")]
+
+/-- The initial real configuration for input string `s`: current and
+    clearance both `ℓ`, empty interaction history, all versions 0. -/
+def b6Init (s : String) : RealCfg ToyMsg String String :=
+  { cfg := ⟨b6CounterEll, b6CounterEll,
+      .app b6CounterT (.val (.labeled (.str s) b6CounterLh))⟩,
+    inters := Dist.pure [],
+    versions := fun _ => 0,
+    keystore := b6CounterP0 }
+
+/-- The configuration after 3 low steps (β, label, ret): the label
+    computation has completed and the bind is waiting on `.done`. -/
+def b6Mid (s : String) : RealCfg ToyMsg String String :=
+  { cfg := ⟨b6CounterEll, b6CounterEll,
+      .bind (.done (.val (.labeled (.labeled (.str s) b6CounterLh) b6CounterLl)))
+        (.lam (.store (.val (.str "k")) (.var 0)))⟩,
+    inters := Dist.pure [],
+    versions := fun _ => 0,
+    keystore := b6CounterP0 }
+
+/-- The configuration after 6 low steps (β, label, ret, bind, β,
+    store): the put is in the trace, the term is `.ret unit`, and the
+    version of `"k"` is 1. -/
+def b6Final (s : String) : RealCfg ToyMsg String String :=
+  { cfg := ⟨b6CounterEll, b6CounterEll, .ret (.val .unit)⟩,
+    inters := Dist.pure (b6Trace s),
+    versions := fun k' => if k' = .str "k" then 1 else 0,
+    keystore := b6CounterP0 }
+
+/-- The first three low steps, by computation. (A single `rfl` over
+    all six steps exceeds the kernel's heartbeat/memory budget in this
+    environment — the trace `rfl` passes for `j ≤ 3` and times out for
+    `j ≥ 4` — so the run is proved in two three-step chunks.) -/
+theorem b6Step3A :
+    stepPGo lioToyCryptosystem toyCodec b6CounterEll (fun d => d) 1024 3
+        (Dist.pure (b6Init "a"))
+      = Dist.pure (b6Mid "a") := rfl
+theorem b6Step3B :
+    stepPGo lioToyCryptosystem toyCodec b6CounterEll (fun d => d) 1024 3
+        (Dist.pure (b6Init "b"))
+      = Dist.pure (b6Mid "b") := rfl
+
+/-- The last three low steps, by computation. -/
+theorem b6Step6A :
+    stepPGo lioToyCryptosystem toyCodec b6CounterEll (fun d => d) 1024 3
+        (Dist.pure (b6Mid "a"))
+      = Dist.pure (b6Final "a") := rfl
+theorem b6Step6B :
+    stepPGo lioToyCryptosystem toyCodec b6CounterEll (fun d => d) 1024 3
+        (Dist.pure (b6Mid "b"))
+      = Dist.pure (b6Final "b") := rfl
+
+/-- Left unit law for `Dist.bind`: binding a point mass just applies
+    the continuation. (The file has `Dist.bind_pure_right` but no left
+    unit law; this is the rewrite the §22 glue needs to eliminate the
+    `do`-binds over the singleton keystore / adversary choice.) -/
+theorem Dist.bind_pure_left {α β : Type} (a : α) (f : α → Dist β) :
+    (Dist.pure a >>= f) = f a := by
+  show Dist.bind (Dist.pure a) f = f a
+  simp [Dist.bind, Dist.pure, Frac.one_mul]
+
+/-- The `b = false` trace distribution is the single trace carrying
+    `"a"`. The `stepPGo` split `6 = 3 + 3` is definitional; the two
+    chunks are `b6Step3`/`b6Step6`. -/
+theorem b6TraceF :
+    ctaTraceDist (lioModel lioToyCryptosystem toyCodec) b6CounterP0 b6CounterA [] 6 0 false
+      = [([(b6CounterTraceA, Frac.one)], Frac.one)] := by
+  have hsplit : stepPGo lioToyCryptosystem toyCodec b6CounterEll (fun d => d) 1024 6
+        (Dist.pure (b6Init "a"))
+      = stepPGo lioToyCryptosystem toyCodec b6CounterEll (fun d => d) 1024 3
+          (stepPGo lioToyCryptosystem toyCodec b6CounterEll (fun d => d) 1024 3
+            (Dist.pure (b6Init "a"))) := rfl
+  simp only [ctaTraceDist, stepP, genKeystoreOf, b6CounterA, lioModel,
+    Dist.bind_pure_left, List.append_nil, ↓reduceIte]
+  show distMap (fun rc => rc.inters)
+      (stepPGo lioToyCryptosystem toyCodec b6CounterEll (fun d => d) 1024 6
+        (Dist.pure (b6Init "a")))
+      = [([(b6CounterTraceA, Frac.one)], Frac.one)]
+  rw [hsplit, b6Step3A, b6Step6A]
+  rfl
+
+/-- The `b = true` trace distribution is the single trace carrying
+    `"b"`. -/
+theorem b6TraceT :
+    ctaTraceDist (lioModel lioToyCryptosystem toyCodec) b6CounterP0 b6CounterA [] 6 0 true
+      = [([(b6Trace "b", Frac.one)], Frac.one)] := by
+  have hsplit : stepPGo lioToyCryptosystem toyCodec b6CounterEll (fun d => d) 1024 6
+        (Dist.pure (b6Init "b"))
+      = stepPGo lioToyCryptosystem toyCodec b6CounterEll (fun d => d) 1024 3
+          (stepPGo lioToyCryptosystem toyCodec b6CounterEll (fun d => d) 1024 3
+            (Dist.pure (b6Init "b"))) := rfl
+  simp only [ctaTraceDist, stepP, genKeystoreOf, b6CounterA, lioModel,
+    Dist.bind_pure_left, List.append_nil, ↓reduceIte]
+  show distMap (fun rc => rc.inters)
+      (stepPGo lioToyCryptosystem toyCodec b6CounterEll (fun d => d) 1024 6
+        (Dist.pure (b6Init "b")))
+      = [([(b6Trace "b", Frac.one)], Frac.one)]
+  rw [hsplit, b6Step3B, b6Step6B]
+  rfl
+
+/-- The counterexample's advantage is 1: the distinguisher sees the
+    `"a"` trace with probability 1 in the `b = false` experiment and
+    with probability 0 in the `b = true` experiment. -/
+theorem b6Counter_advantage :
+    ctaAdvantage (lioModel lioToyCryptosystem toyCodec) b6CounterP0
+      b6CounterA [] 6 0 = Frac.one := by
+  have hexpF : ctaExperiment (lioModel lioToyCryptosystem toyCodec) b6CounterP0
+      b6CounterA [] 6 0 false = Dist.pure true := by
+    have hsplitF : stepPGo lioToyCryptosystem toyCodec b6CounterEll (fun d => d) 1024 6
+          (Dist.pure (b6Init "a"))
+        = stepPGo lioToyCryptosystem toyCodec b6CounterEll (fun d => d) 1024 3
+            (stepPGo lioToyCryptosystem toyCodec b6CounterEll (fun d => d) 1024 3
+              (Dist.pure (b6Init "a"))) := rfl
+    simp only [ctaExperiment, stepP, genKeystoreOf, b6CounterA, lioModel,
+      Dist.bind_pure_left, List.append_nil, ↓reduceIte]
+    show Dist.bind (distMap (fun rc => rc.inters)
+          (stepPGo lioToyCryptosystem toyCodec b6CounterEll (fun d => d) 1024 6
+            (Dist.pure (b6Init "a"))))
+          (fun Rdist => Dist.bind Rdist (fun R => b6CounterA2 R)) = Dist.pure true
+    rw [hsplitF, b6Step3A, b6Step6A]
+    rfl
+  have hexpT : ctaExperiment (lioModel lioToyCryptosystem toyCodec) b6CounterP0
+      b6CounterA [] 6 0 true = Dist.pure false := by
+    have hsplitT : stepPGo lioToyCryptosystem toyCodec b6CounterEll (fun d => d) 1024 6
+          (Dist.pure (b6Init "b"))
+        = stepPGo lioToyCryptosystem toyCodec b6CounterEll (fun d => d) 1024 3
+            (stepPGo lioToyCryptosystem toyCodec b6CounterEll (fun d => d) 1024 3
+              (Dist.pure (b6Init "b"))) := rfl
+    simp only [ctaExperiment, stepP, genKeystoreOf, b6CounterA, lioModel,
+      Dist.bind_pure_left, List.append_nil, ↓reduceIte]
+    show Dist.bind (distMap (fun rc => rc.inters)
+          (stepPGo lioToyCryptosystem toyCodec b6CounterEll (fun d => d) 1024 6
+            (Dist.pure (b6Init "b"))))
+          (fun Rdist => Dist.bind Rdist (fun R => b6CounterA2 R)) = Dist.pure false
+    rw [hsplitT, b6Step3B, b6Step6B]
+    rfl
+  show Frac.absDiff
+      (Dist.prob (ctaExperiment (lioModel lioToyCryptosystem toyCodec) b6CounterP0
+        b6CounterA [] 6 0 false) (fun b => b))
+      (Dist.prob (ctaExperiment (lioModel lioToyCryptosystem toyCodec) b6CounterP0
+        b6CounterA [] 6 0 true) (fun b => b)) = Frac.one
+  rw [hexpF, hexpT]
+  rfl
+
+/-- The counterexample has no secret puts: the only put is at label
+    `ℓ`, which is readable. -/
+theorem b6Counter_count :
+    hybridCount lioToyCryptosystem toyCodec b6CounterA b6CounterP0 [] 6 0 = 0 := by
+  simp only [hybridCount, maxHybridPositions, hybridPositions]
+  rw [b6TraceF, b6TraceT]
+  rfl
+
+/-- The exact form of the probabilistic part of Lemma B.6 is FALSE:
+    the counterexample adversary is valid, has no secret puts, and
+    has CTA advantage 1. -/
+theorem probB6_exact_false : ¬ probB6_exact lioToyCryptosystem toyCodec := by
+  intro h
+  have hle := h b6CounterA b6CounterP0 [] 6 0 b6Counter_valid b6Counter_count
+  rw [b6Counter_advantage] at hle
+  exact absurd hle (by intro h; exact Nat.not_succ_le_zero 0 h)
+
+/-- The unconditioned telescoping bound (`hybridTelescope`, §17.4) is
+    FALSE as stated: the same counterexample has advantage 1 while
+    the sum over `List.range 0` is 0. This is the `q = 0` case: it
+    cannot be proved as stated, with or without the validity
+    hypothesis (the counterexample's choice IS valid). -/
+theorem hybridTelescope_false_toy : ¬ hybridTelescope lioToyCryptosystem toyCodec := by
+  intro h
+  have hle := h b6CounterA b6CounterP0 [] 6 0
+  rw [b6Counter_count, b6Counter_advantage] at hle
+  simp only [List.range_zero, List.map_nil, Frac.sum_nil] at hle
+  exact absurd hle (by intro h; exact Nat.not_succ_le_zero 0 h)
+
+/-- The low erasure of a value: high-labelled sub-values (whose
+    confidentiality is not below `ℓ`'s) are redacted to `.unit`,
+    keeping their label; low-labelled sub-values are erased
+    recursively. This is the low-visible content of a value: what the
+    deterministic part of Lemma B.6 controls. -/
+def eraseVal (ell : Label) : Val → Val
+  | .unit => .unit
+  | .bool b => .bool b
+  | .str s => .str s
+  | .pair v1 v2 => .pair (eraseVal ell v1) (eraseVal ell v2)
+  | .labeled v l =>
+      if impDec ell.C l.C then .labeled (eraseVal ell v) l else .labeled .unit l
+
+/-- Low-equivalent values have the same low erasure. This is the
+    precise sense in which the deterministic part of Lemma B.6
+    controls the low-visible behaviour: the two runs' values agree
+    after erasure, even though they may differ in their high parts
+    (which is exactly why the exact distributional agreement fails —
+    the trace carries the unerased values). -/
+theorem valLowEquivC_erase {ell : Label} {v v' : Val}
+    (h : valLowEquivC ell v v') : eraseVal ell v = eraseVal ell v' := by
+  induction h with
+  | unit => rfl
+  | bool => rfl
+  | str => rfl
+  | pair _h1 _h2 ih1 ih2 => simp only [eraseVal, ih1, ih2]
+  | labeled hLow hType ih =>
+      simp only [eraseVal]
+      split
+      · rename_i hd
+        have hc : confLe _ _ := impDec_sound hd
+        simp [ih hc]
+      · rfl
+
+/-- HISTORICAL RECORD (the flip, §22 header): under the OLD direction
+    of `RealInt.isSecret` (`¬ impDec l.C ell.C`), there was a label
+    `l` that is paper-secret (`¬ confLe l.C ell.C`, so its values may
+    differ between the two runs) but framework-readable
+    (`impDec l.C ell.C = true`, so `isSecret` was `false` and no
+    hybrid step was counted for it). Concretely `l.C = [["p"], ["q"]]`
+    against `ell.C = [["p"]]`. The label fact below is still true;
+    what changed is that `isSecret` now agrees with the paper
+    (`isSecret_iff_not_confLe`). -/
+theorem isSecret_direction_divergence :
+    ∃ (ell l : Label), (¬ confLe l.C ell.C) ∧ (impDec l.C ell.C = true) := by
+  refine ⟨⟨[["p"]], [["p"]], [["p"]]⟩, ⟨[["p"], ["q"]], [], []⟩, ?_, rfl⟩
+  intro h
+  exact absurd (impDec_complete h) (by decide)
+
+/-- The other direction, also historical: under the OLD direction
+    there was a label `l` that is paper-low (`confLe l.C ell.C`, so
+    its values must agree between the two runs) but framework-secret
+    (`impDec l.C ell.C = false`, so `isSecret` was `true` and a
+    hybrid step was counted for it unnecessarily). Concretely `l.C =
+    []` against `ell.C = [["p"]]`. -/
+theorem isSecret_direction_divergence' :
+    ∃ (ell l : Label), confLe l.C ell.C ∧ (impDec l.C ell.C = false) := by
+  refine ⟨⟨[["p"]], [["p"]], [["p"]]⟩, ⟨[], [], []⟩, ?_, rfl⟩
+  exact impDec_sound (by decide)
+
+/-- After the flip, `isSecret` agrees with the paper: a put is
+    framework-secret iff it is paper-secret (`¬ confLe l.C ell.C`),
+    i.e. iff its confidentiality is not implied by `ℓ`'s. -/
+theorem isSecret_iff_not_confLe {Msg : Type} (ell : Label)
+    (c : Msg) (l : Label) (k : Val) :
+    (RealInt.isSecret ell (.putBits c l k) = true) ↔ ¬ confLe l.C ell.C := by
+  simp only [RealInt.isSecret, confLe, Bool.not_eq_true]
+  constructor
+  · intro h himp
+    rw [impDec_complete himp] at h
+    exact Bool.noConfusion h
+  · intro h
+    by_cases hd : impDec ell.C l.C = true
+    · exact absurd (impDec_sound hd) h
+    · cases hb : impDec ell.C l.C with
+      | true => exact absurd hb hd
+      | false => rfl
+
+/-- The readable side: a put is framework-readable iff it is
+    paper-low. -/
+theorem not_isSecret_iff_confLe {Msg : Type} (ell : Label)
+    (c : Msg) (l : Label) (k : Val) :
+    (RealInt.isSecret ell (.putBits c l k) = false) ↔ confLe l.C ell.C := by
+  simp only [RealInt.isSecret, confLe]
+  constructor
+  · intro h
+    by_cases hd : impDec ell.C l.C = true
+    · exact impDec_sound hd
+    · cases hb : impDec ell.C l.C with
+      | true => exact absurd hb hd
+      | false => rw [hb] at h; exact Bool.noConfusion h
+  · intro h
+    simp only [impDec_complete h, Bool.not_true]
+
+/-! #### §24 — A typing discipline for the LIO term language
+
+    (2026-12-01. This section closes the both-high excursion — the
+    last blocker for the full `runAlignment` induction — with a
+    typing discipline for the LIO term language, in the style of the
+    paper's static typing (App. A.3: "static type checking is
+    performed in the standard way", the typing rules elided as
+    standard). The paper does not rely on its type system for
+    security (LIO enforces IFC dynamically), and neither does this
+    section: the judgment is a minimal well-formedness predicate,
+    not a full type system with types — it carries only what the
+    reset lemma needs, plus what preservation needs:
+    - store/fetch keys are literal ground strings (`.val (.str s)`),
+      which is what §19's `StepKeysAgree` needs (see
+      `WellTyped_store_key` / `WellTyped_fetch_key`); variables are
+      not permitted in key position (a restriction against the
+      paper's typed language, where a variable of key type would be
+      fine — the paper's programs use literal keys, e.g. the case
+      study's `"tax_return"`);
+    - every compartment `.comp l1 l3 l2 t` satisfies
+      `labelLe l1 l2 ∧ labelLe l2 l3` (the ordering the `toLabeled`
+      premises enforce at creation, and the `label` premises need
+      after a `reset` — see `WellTyped_comp_inv`);
+    - everything else is structural.
+    The judgment is preserved by `LIOStep` (`WellTyped_step`) and
+    hence by `LIOReach` (`WellTyped_reach`).
+    One structural subtlety, worth recording: there is NO general
+    "plugged term is well-typed iff context and term are" lemma —
+    the backward direction is FALSE at store/fetch key positions
+    (a well-typed plugged term need not be a literal key), so the
+    `ctx` case of preservation goes through the step-aware
+    `WellTyped_plug_step` instead: at a `storeL`/`fetchL` frame the
+    plugged term must be a literal key, hence (by `plug_eq_val`)
+    the frame is the hole and the redex is a value, which cannot
+    step — so the case is vacuous. -/
+
+/-- Well-typed LIO terms (minimal): structural everywhere, except
+    store/fetch keys must be literal ground strings and compartments
+    must satisfy the label ordering `l1 ⊑ l2 ⊑ l3`. -/
+inductive WellTyped : Term → Prop
+  | val {v : Val} : WellTyped (.val v)
+  | var {n : Nat} : WellTyped (.var n)
+  | lam {t : Term} (h : WellTyped t) : WellTyped (.lam t)
+  | app {t1 t2 : Term} (h1 : WellTyped t1) (h2 : WellTyped t2) :
+      WellTyped (.app t1 t2)
+  | fix {t : Term} (h : WellTyped t) : WellTyped (.fix t)
+  | if_ {t1 t2 t3 : Term} (h1 : WellTyped t1) (h2 : WellTyped t2)
+      (h3 : WellTyped t3) : WellTyped (.if_ t1 t2 t3)
+  | ret {t : Term} (h : WellTyped t) : WellTyped (.ret t)
+  | done {t : Term} (h : WellTyped t) : WellTyped (.done t)
+  | bind {t1 t2 : Term} (h1 : WellTyped t1) (h2 : WellTyped t2) :
+      WellTyped (.bind t1 t2)
+  | label {t1 t2 : Term} (h1 : WellTyped t1) (h2 : WellTyped t2) :
+      WellTyped (.label t1 t2)
+  | labelOf {t : Term} (h : WellTyped t) : WellTyped (.labelOf t)
+  | unlabel {t : Term} (h : WellTyped t) : WellTyped (.unlabel t)
+  | getLabel : WellTyped .getLabel
+  | getClearance : WellTyped .getClearance
+  | lowerClearance {t : Term} (h : WellTyped t) :
+      WellTyped (.lowerClearance t)
+  | toLabeled {t1 t2 : Term} (h1 : WellTyped t1) (h2 : WellTyped t2) :
+      WellTyped (.toLabeled t1 t2)
+  | comp {l1 l3 l2 : Label} {t : Term} (h : WellTyped t)
+      (h1 : labelLe l1 l2) (h2 : labelLe l2 l3) :
+      WellTyped (.comp l1 l3 l2 t)
+  | store {t1 t2 : Term} (hKey : ∃ s : String, t1 = .val (.str s))
+      (h2 : WellTyped t2) : WellTyped (.store t1 t2)
+  | fetch {t1 t2 : Term} (hKey : ∃ s : String, t1 = .val (.str s))
+      (h2 : WellTyped t2) : WellTyped (.fetch t1 t2)
+  | labLit {l : Label} : WellTyped (.labLit l)
+  | joinOp {t1 t2 : Term} (h1 : WellTyped t1) (h2 : WellTyped t2) :
+      WellTyped (.joinOp t1 t2)
+  | meetOp {t1 t2 : Term} (h1 : WellTyped t1) (h2 : WellTyped t2) :
+      WellTyped (.meetOp t1 t2)
+
+/-- Shifting preserves well-typedness (shifting only renames
+    variables; literals and compartment labels are untouched). -/
+theorem WellTyped_shift {t : Term} (hT : WellTyped t) {c : Nat} :
+    WellTyped (Term.shift c t) := by
+  induction hT generalizing c with
+  | val => exact .val
+  | var =>
+      rename_i m
+      by_cases h : m < c
+      · simp only [Term.shift, h, ↓reduceIte]; exact .var
+      · simp only [Term.shift, h, ↓reduceIte]; exact .var
+  | lam _h ih => exact .lam ih
+  | app _h1 _h2 ih1 ih2 => exact .app ih1 ih2
+  | fix _h ih => exact .fix ih
+  | if_ _h1 _h2 _h3 ih1 ih2 ih3 => exact .if_ ih1 ih2 ih3
+  | ret _h ih => exact .ret ih
+  | done _h ih => exact .done ih
+  | bind _h1 _h2 ih1 ih2 => exact .bind ih1 ih2
+  | label _h1 _h2 ih1 ih2 => exact .label ih1 ih2
+  | labelOf _h ih => exact .labelOf ih
+  | unlabel _h ih => exact .unlabel ih
+  | getLabel => exact .getLabel
+  | getClearance => exact .getClearance
+  | lowerClearance _h ih => exact .lowerClearance ih
+  | toLabeled _h1 _h2 ih1 ih2 => exact .toLabeled ih1 ih2
+  | comp _h h1 h2 ih => exact .comp ih h1 h2
+  | store hKey _h2 ih =>
+      obtain ⟨s, hs⟩ := hKey
+      rw [hs]
+      exact .store ⟨s, rfl⟩ ih
+  | fetch hKey _h2 ih =>
+      obtain ⟨s, hs⟩ := hKey
+      rw [hs]
+      exact .fetch ⟨s, rfl⟩ ih
+  | labLit => exact .labLit
+  | joinOp _h1 _h2 ih1 ih2 => exact .joinOp ih1 ih2
+  | meetOp _h1 _h2 ih1 ih2 => exact .meetOp ih1 ih2
+
+/-- Substituting a well-typed term preserves well-typedness. The
+    key point is the store/fetch case: a key position holds a
+    literal `.val (.str s)`, which substitution leaves alone — so
+    no substituted term ever lands in a key position. (This is
+    exactly why variables are excluded from key position: a
+    variable there could be replaced by a non-key value.) -/
+theorem WellTyped_subst {t : Term} (hT : WellTyped t) {n : Nat} {s : Term}
+    (hs : WellTyped s) : WellTyped (Term.subst t n s) := by
+  induction hT generalizing n s with
+  | val => exact .val
+  | var =>
+      rename_i m
+      by_cases hm : m = n
+      · subst hm
+        simp only [Term.subst, ↓reduceIte]
+        assumption
+      · have h2 : Term.subst (.var m) n s = .var (m - 1) ∨
+            Term.subst (.var m) n s = .var m := by
+          simp only [Term.subst, hm, ↓reduceIte]
+          by_cases hm2 : m > n
+          · rw [if_pos hm2]; exact Or.inl rfl
+          · rw [if_neg hm2]; exact Or.inr rfl
+        rcases h2 with h2 | h2 <;> rw [h2] <;> exact .var
+  | lam _h ih =>
+      exact .lam (ih (WellTyped_shift hs))
+  | app _h1 _h2 ih1 ih2 =>
+      exact .app (ih1 hs) (ih2 hs)
+  | fix _h ih =>
+      exact .fix (ih (WellTyped_shift hs))
+  | if_ _h1 _h2 _h3 ih1 ih2 ih3 =>
+      exact .if_ (ih1 hs) (ih2 hs) (ih3 hs)
+  | ret _h ih =>
+      exact .ret (ih hs)
+  | done _h ih =>
+      exact .done (ih hs)
+  | bind _h1 _h2 ih1 ih2 =>
+      exact .bind (ih1 hs) (ih2 hs)
+  | label _h1 _h2 ih1 ih2 =>
+      exact .label (ih1 hs) (ih2 hs)
+  | labelOf _h ih =>
+      exact .labelOf (ih hs)
+  | unlabel _h ih =>
+      exact .unlabel (ih hs)
+  | getLabel => exact .getLabel
+  | getClearance => exact .getClearance
+  | lowerClearance _h ih =>
+      exact .lowerClearance (ih hs)
+  | toLabeled _h1 _h2 ih1 ih2 =>
+      exact .toLabeled (ih1 hs) (ih2 hs)
+  | comp _h h1 h2 ih =>
+      exact .comp (ih hs) h1 h2
+  | store hKey _h2 ih =>
+      obtain ⟨s', hs'⟩ := hKey
+      rw [hs']
+      exact .store ⟨s', rfl⟩ (ih hs)
+  | fetch hKey _h2 ih =>
+      obtain ⟨s', hs'⟩ := hKey
+      rw [hs']
+      exact .fetch ⟨s', rfl⟩ (ih hs)
+  | labLit => exact .labLit
+  | joinOp _h1 _h2 ih1 ih2 =>
+      exact .joinOp (ih1 hs) (ih2 hs)
+  | meetOp _h1 _h2 ih1 ih2 =>
+      exact .meetOp (ih1 hs) (ih2 hs)
+
+/-- A plugged term is a value only when the context is the hole
+    (every non-hole frame builds a non-value constructor). -/
+theorem plug_eq_val {E : ECtx} {t : Term} {v : Val} (h : plug E t = .val v) :
+    E = .hole ∧ t = .val v := by
+  cases E with
+  | hole => exact ⟨rfl, h⟩
+  | appL E t2 => simp [plug] at h
+  | appR v E => simp [plug] at h
+  | ifC E t2 t3 => simp [plug] at h
+  | bindL E t2 => simp [plug] at h
+  | labelL E t2 => simp [plug] at h
+  | labelR v E => simp [plug] at h
+  | labelOfC E => simp [plug] at h
+  | unlabelC E => simp [plug] at h
+  | lowerClearanceC E => simp [plug] at h
+  | toLabeledL E t2 => simp [plug] at h
+  | compC l1 l3 l2 E => simp [plug] at h
+  | storeL E t2 => simp [plug] at h
+  | storeR v E => simp [plug] at h
+  | fetchL E t2 => simp [plug] at h
+  | fetchR v E => simp [plug] at h
+  | joinL E t2 => simp [plug] at h
+  | joinR v E => simp [plug] at h
+  | meetL E t2 => simp [plug] at h
+  | meetR v E => simp [plug] at h
+
+/-- Plugging preserves well-typedness along a step: if `u` steps
+    to `u'` (with `u'` well-typed whenever `u` is) and
+    `plug E u` is well-typed, then `plug E u'` is well-typed.
+    The `storeL`/`fetchL` cases are vacuous: a well-typed plugged
+    term there forces the plugged term to be a literal key, hence
+    (by `plug_eq_val`) the frame is the hole and the redex is a
+    value, which cannot step (`values_dont_step`). -/
+theorem WellTyped_plug_step {ell : Label} {lcur lclr lcur' lclr' : Label}
+    {α : Event} (E0 : ECtx) : ∀ {u u' : Term},
+    WellTyped (plug E0 u) → (WellTyped u → WellTyped u') →
+    (LIOStep ell ⟨lcur, lclr, u⟩ α ⟨lcur', lclr', u'⟩) →
+    WellTyped (plug E0 u') := by
+  induction E0 with
+  | hole =>
+      intro u u' hT0 ih0 _
+      exact ih0 hT0
+  | appL E1 t2 ihE =>
+      intro u u' hT0 ih0 hStep0
+      simp only [plug] at hT0 ⊢
+      cases hT0 with
+      | app h1 h2 => exact .app (ihE h1 ih0 hStep0) h2
+  | appR v E1 ihE =>
+      intro u u' hT0 ih0 hStep0
+      simp only [plug] at hT0 ⊢
+      cases hT0 with
+      | app h1 h2 => exact .app h1 (ihE h2 ih0 hStep0)
+  | ifC E1 t2 t3 ihE =>
+      intro u u' hT0 ih0 hStep0
+      simp only [plug] at hT0 ⊢
+      cases hT0 with
+      | if_ h1 h2 h3 => exact .if_ (ihE h1 ih0 hStep0) h2 h3
+  | bindL E1 t2 ihE =>
+      intro u u' hT0 ih0 hStep0
+      simp only [plug] at hT0 ⊢
+      cases hT0 with
+      | bind h1 h2 => exact .bind (ihE h1 ih0 hStep0) h2
+  | labelL E1 t2 ihE =>
+      intro u u' hT0 ih0 hStep0
+      simp only [plug] at hT0 ⊢
+      cases hT0 with
+      | label h1 h2 => exact .label (ihE h1 ih0 hStep0) h2
+  | labelR v E1 ihE =>
+      intro u u' hT0 ih0 hStep0
+      simp only [plug] at hT0 ⊢
+      cases hT0 with
+      | label h1 h2 => exact .label h1 (ihE h2 ih0 hStep0)
+  | labelOfC E1 ihE =>
+      intro u u' hT0 ih0 hStep0
+      simp only [plug] at hT0 ⊢
+      cases hT0 with
+      | labelOf h1 => exact .labelOf (ihE h1 ih0 hStep0)
+  | unlabelC E1 ihE =>
+      intro u u' hT0 ih0 hStep0
+      simp only [plug] at hT0 ⊢
+      cases hT0 with
+      | unlabel h1 => exact .unlabel (ihE h1 ih0 hStep0)
+  | lowerClearanceC E1 ihE =>
+      intro u u' hT0 ih0 hStep0
+      simp only [plug] at hT0 ⊢
+      cases hT0 with
+      | lowerClearance h1 => exact .lowerClearance (ihE h1 ih0 hStep0)
+  | toLabeledL E1 t2 ihE =>
+      intro u u' hT0 ih0 hStep0
+      simp only [plug] at hT0 ⊢
+      cases hT0 with
+      | toLabeled h1 h2 => exact .toLabeled (ihE h1 ih0 hStep0) h2
+  | compC l1 l3 l2 E1 ihE =>
+      intro u u' hT0 ih0 hStep0
+      simp only [plug] at hT0 ⊢
+      cases hT0 with
+      | comp h h1 h2 => exact .comp (ihE h ih0 hStep0) h1 h2
+  | storeL E1 t2 ihE =>
+      intro u u' hT0 ih0 hStep0
+      simp only [plug] at hT0 ⊢
+      cases hT0 with
+      | store hKey h2 =>
+          obtain ⟨s, hs⟩ := hKey
+          obtain ⟨hE1, hu⟩ := plug_eq_val hs
+          subst hE1
+          subst hu
+          exact (values_dont_step (by simp [isValue]) hStep0).elim
+  | storeR v E1 ihE =>
+      intro u u' hT0 ih0 hStep0
+      simp only [plug] at hT0 ⊢
+      cases hT0 with
+      | store hKey h2 => exact .store hKey (ihE h2 ih0 hStep0)
+  | fetchL E1 t2 ihE =>
+      intro u u' hT0 ih0 hStep0
+      simp only [plug] at hT0 ⊢
+      cases hT0 with
+      | fetch hKey h2 =>
+          obtain ⟨s, hs⟩ := hKey
+          obtain ⟨hE1, hu⟩ := plug_eq_val hs
+          subst hE1
+          subst hu
+          exact (values_dont_step (by simp [isValue]) hStep0).elim
+  | fetchR v E1 ihE =>
+      intro u u' hT0 ih0 hStep0
+      simp only [plug] at hT0 ⊢
+      cases hT0 with
+      | fetch hKey h2 => exact .fetch hKey (ihE h2 ih0 hStep0)
+  | joinL E1 t2 ihE =>
+      intro u u' hT0 ih0 hStep0
+      simp only [plug] at hT0 ⊢
+      cases hT0 with
+      | joinOp h1 h2 => exact .joinOp (ihE h1 ih0 hStep0) h2
+  | joinR v E1 ihE =>
+      intro u u' hT0 ih0 hStep0
+      simp only [plug] at hT0 ⊢
+      cases hT0 with
+      | joinOp h1 h2 => exact .joinOp h1 (ihE h2 ih0 hStep0)
+  | meetL E1 t2 ihE =>
+      intro u u' hT0 ih0 hStep0
+      simp only [plug] at hT0 ⊢
+      cases hT0 with
+      | meetOp h1 h2 => exact .meetOp (ihE h1 ih0 hStep0) h2
+  | meetR v E1 ihE =>
+      intro u u' hT0 ih0 hStep0
+      simp only [plug] at hT0 ⊢
+      cases hT0 with
+      | meetOp h1 h2 => exact .meetOp h1 (ihE h2 ih0 hStep0)
+
+/-- Preservation (subject reduction): one pure step preserves
+    well-typedness. The `toLabeled` case is where the compartment
+    ordering is created: the rule's premises are exactly the
+    ordering the `comp` constructor requires. -/
+theorem WellTyped_step {ell : Label} {c c' : LIOCfg} {α : Event}
+    (hStep : LIOStep ell c α c') : WellTyped c.term → WellTyped c'.term := by
+  induction hStep with
+  | beta _hv =>
+      intro hT
+      cases hT with
+      | app h1 h2 =>
+          cases h1 with
+          | lam ht1 => exact WellTyped_subst ht1 h2
+  | fix =>
+      intro hT
+      cases hT with
+      | fix h =>
+          cases h with
+          | lam ht => exact WellTyped_subst ht (.fix (.lam ht))
+  | ifTrue =>
+      intro hT
+      cases hT with
+      | if_ _ h2 _ => exact h2
+  | ifFalse =>
+      intro hT
+      cases hT with
+      | if_ _ _ h3 => exact h3
+  | retStep _hv =>
+      intro hT
+      cases hT with
+      | ret hv => exact .done hv
+  | bind =>
+      intro hT
+      cases hT with
+      | bind h1 h2 =>
+          cases h1 with
+          | done hv => exact .app h2 hv
+  | label _h1 _h2 => intro _; exact .ret .val
+  | labelOf => intro _; exact .ret .labLit
+  | unlabel _h => intro _; exact .ret .val
+  | getLabel => intro _; exact .ret .labLit
+  | getClearance => intro _; exact .ret .labLit
+  | lowerClearance _h1 _h2 => intro _; exact .ret .val
+  | labelJoinOp => intro _; exact .labLit
+  | labelMeetOp => intro _; exact .labLit
+  | toLabeled h1 h2 =>
+      intro hT
+      cases hT with
+      | toLabeled _ ht2 => exact .comp ht2 h1 h2
+  | reset _h =>
+      intro hT
+      cases hT with
+      | comp h _ _ =>
+          cases h with
+          | done hv => exact .label .labLit hv
+  | store _h1 _h2 => intro _; exact .ret .val
+  | fetchValid _hA _h => intro _; exact .ret .val
+  | fetchInvalidNothing _hA => intro _; exact .ret .val
+  | fetchInvalidLabel _hA _h => intro _; exact .ret .val
+  | ctx _hok hStep0 ih =>
+      rename_i lcur lclr lcur' lclr' t t' E _α
+      intro hT
+      exact WellTyped_plug_step E hT ih hStep0
+
+/-- Preservation over reachability: reachable terms from a
+    well-typed start are well-typed. -/
+theorem WellTyped_reach {ell : Label} {c c' : LIOCfg} (h : LIOReach ell c c') :
+    WellTyped c.term → WellTyped c'.term := by
+  induction h with
+  | refl => intro hT; exact hT
+  | step hStep _ ih => intro hT; exact ih (WellTyped_step hStep hT)
+
+/-- A well-typed compartment satisfies the label ordering
+    `l1 ⊑ l2 ⊑ l3`. -/
+theorem WellTyped_comp_inv {l1 l3 l2 : Label} {t : Term}
+    (hT : WellTyped (.comp l1 l3 l2 t)) : labelLe l1 l2 ∧ labelLe l2 l3 := by
+  cases hT with
+  | comp _ h1 h2 => exact ⟨h1, h2⟩
+
+/-- At a store redex in a well-typed term, the key is a ground
+    string — the typing half of §19's `StepKeysAgree`. -/
+theorem WellTyped_store_key {k : Val} {v : Val} {l1 : Label}
+    (hT : WellTyped (.store (.val k) (.val (.labeled v l1)))) : IsKeyVal k := by
+  cases hT with
+  | store hKey _ =>
+      obtain ⟨s, hs⟩ := hKey
+      exact ⟨s, Term.val.inj hs⟩
+
+/-- At a fetch redex in a well-typed term, the key is a ground
+    string. -/
+theorem WellTyped_fetch_key {k : Val} {vd : Val} {ld : Label}
+    (hT : WellTyped (.fetch (.val k) (.val (.labeled vd ld)))) : IsKeyVal k := by
+  cases hT with
+  | fetch hKey _ =>
+      obtain ⟨s, hs⟩ := hKey
+      exact ⟨s, Term.val.inj hs⟩
+
+/-! #### §24.2 — Only `reset` lowers the current label
+
+    A high excursion (`HighSteps`) is a chain of ideal steps from a
+    high configuration ending at a low one. The key structural fact
+    is that `reset` is the ONLY rule that can lower `lcur`:
+    every other rule leaves it unchanged, except `unlabel`, which
+    raises it by joining (still high). This pins the end of every
+    high excursion to a `reset` step (`highSteps_last_step`), whose
+    shape is exactly what §24.3 analyses. -/
+
+/-- Only `reset` can lower the current label: if a step goes from
+    a high `lcur` to a low `lcur`, it is a `reset` (at some
+    context), and the reset's saved labels and target are exposed. -/
+theorem lcur_lower_only_reset {ell : Label} {c c' : LIOCfg} {α : Event}
+    (h : LIOStep ell c α c') :
+    labelLe c'.lcur ell → ¬ labelLe c.lcur ell →
+    ∃ (E : ECtx) (l1 l3 l2 : Label) (v : Term),
+      c.term = plug E (.comp l1 l3 l2 (.done v)) ∧
+      c'.term = plug E (.label (.labLit l2) v) ∧
+      c'.lcur = l1 ∧ c'.lclr = l3 := by
+  induction h with
+  | beta _ => intro hlow hhigh; exact absurd hlow hhigh
+  | fix => intro hlow hhigh; exact absurd hlow hhigh
+  | ifTrue => intro hlow hhigh; exact absurd hlow hhigh
+  | ifFalse => intro hlow hhigh; exact absurd hlow hhigh
+  | retStep _ => intro hlow hhigh; exact absurd hlow hhigh
+  | bind => intro hlow hhigh; exact absurd hlow hhigh
+  | label _ _ => intro hlow hhigh; exact absurd hlow hhigh
+  | labelOf => intro hlow hhigh; exact absurd hlow hhigh
+  | unlabel _ =>
+      intro hlow hhigh
+      exact absurd (labelLe_trans (labelLe_join_left _ _) hlow) hhigh
+  | getLabel => intro hlow hhigh; exact absurd hlow hhigh
+  | getClearance => intro hlow hhigh; exact absurd hlow hhigh
+  | lowerClearance _ _ => intro hlow hhigh; exact absurd hlow hhigh
+  | labelJoinOp => intro hlow hhigh; exact absurd hlow hhigh
+  | labelMeetOp => intro hlow hhigh; exact absurd hlow hhigh
+  | toLabeled _ _ => intro hlow hhigh; exact absurd hlow hhigh
+  | reset _ =>
+      intro _ _
+      exact ⟨.hole, _, _, _, _, rfl, rfl, rfl, rfl⟩
+  | store _ _ => intro hlow hhigh; exact absurd hlow hhigh
+  | fetchValid _ _ => intro hlow hhigh; exact absurd hlow hhigh
+  | fetchInvalidNothing _ => intro hlow hhigh; exact absurd hlow hhigh
+  | fetchInvalidLabel _ _ => intro hlow hhigh; exact absurd hlow hhigh
+  | ctx _hok _h ih =>
+      rename_i lcur lclr lcur' lclr' t t' E _α
+      intro hlow hhigh
+      obtain ⟨E1, l1, l3, l2, v, hT, hT', hcur, hclr⟩ := ih hlow hhigh
+      have hT1 : t = plug E1 (.comp l1 l3 l2 (.done v)) := hT
+      have hT2 : t' = plug E1 (.label (.labLit l2) v) := hT'
+      have hcur1 : lcur' = l1 := hcur
+      have hclr1 : lclr' = l3 := hclr
+      have e1 : plug E t = plug (ECtx.comp E E1) (.comp l1 l3 l2 (.done v)) := by
+        rw [plug_comp, hT1]
+      have e2 : plug E t' = plug (ECtx.comp E E1) (.label (.labLit l2) v) := by
+        rw [plug_comp, hT2]
+      exact ⟨ECtx.comp E E1, l1, l3, l2, v, e1, e2, hcur1, hclr1⟩
+
+/-- Every high excursion ends in a `reset`: the last ideal step
+    goes from a compartment `.comp l1 l3 l2 (.done v)` to
+    `.label (.labLit l2) v`, restoring `⟨l1, l3⟩`. (The reset's
+    source `z` is reachable from the excursion's start by the
+    `HighSteps` derivation itself; this lemma exposes only the
+    last step's shape, which is what §24.3 consumes.) -/
+theorem highSteps_last_step {ell : Label} {x y : LIOCfg × IdealStore}
+    (h : HighSteps ell x y) :
+    ∃ (z : LIOCfg × IdealStore),
+      IdealStep ell z y ∧
+      ∃ (E : ECtx) (l1 l3 l2 : Label) (v : Term),
+        z.1.term = plug E (.comp l1 l3 l2 (.done v)) ∧
+        y.1.term = plug E (.label (.labLit l2) v) ∧
+        y.1.lcur = l1 ∧ y.1.lclr = l3 := by
+  induction h with
+  | last hhigh hlow hStep =>
+      cases hStep with
+      | internal hStep' =>
+          obtain ⟨E, l1, l3, l2, v, hT, hT', hcur, hclr⟩ :=
+            lcur_lower_only_reset hStep' hlow hhigh
+          exact ⟨_, IdealStep.internal hStep', E, l1, l3, l2, v, hT, hT', hcur, hclr⟩
+      | store hStep' =>
+          obtain ⟨E, l1, l3, l2, v, hT, hT', hcur, hclr⟩ :=
+            lcur_lower_only_reset hStep' hlow hhigh
+          exact ⟨_, IdealStep.store hStep', E, l1, l3, l2, v, hT, hT', hcur, hclr⟩
+      | fetchValid hσ hStep' =>
+          obtain ⟨E, l1, l3, l2, v, hT, hT', hcur, hclr⟩ :=
+            lcur_lower_only_reset hStep' hlow hhigh
+          exact ⟨_, IdealStep.fetchValid hσ hStep', E, l1, l3, l2, v, hT, hT', hcur, hclr⟩
+      | fetchInvalidNothing hσ hStep' =>
+          obtain ⟨E, l1, l3, l2, v, hT, hT', hcur, hclr⟩ :=
+            lcur_lower_only_reset hStep' hlow hhigh
+          exact ⟨_, IdealStep.fetchInvalidNothing hσ hStep', E, l1, l3, l2, v,
+            hT, hT', hcur, hclr⟩
+      | fetchInvalidLabel hσ hStep' =>
+          obtain ⟨E, l1, l3, l2, v, hT, hT', hcur, hclr⟩ :=
+            lcur_lower_only_reset hStep' hlow hhigh
+          exact ⟨_, IdealStep.fetchInvalidLabel hσ hStep', E, l1, l3, l2, v,
+            hT, hT', hcur, hclr⟩
+  | cons _hhigh _hStep _h2 ih =>
+      obtain ⟨z, hStepLast, E, l1, l3, l2, v, hT, hT', hcur, hclr⟩ := ih
+      exact ⟨z, hStepLast, E, l1, l3, l2, v, hT, hT', hcur, hclr⟩
+
+/-! #### §24.3 — The reset lemma (two-step) and its one-step failure
+
+    The reset at the end of a high excursion restores the saved
+    labels `⟨l1, l3⟩`, which the both-high premise does NOT
+    constrain — that is the `reset_breaks_bothHigh` gap. The
+    repair is two-step, not one-step:
+    - the reset's target `l2` IS constrained: the reset premise
+      `labelLe lcur l2` with high `lcur` forces `l2` high
+      (`reset_target_high`);
+    - the step AFTER the reset is `label`, which fires exactly by
+      the compartment invariant (`labelLe l1 l2`, `labelLe l2 l3`
+      from `WellTyped_comp_inv`) and produces
+      `.ret (.val (.labeled v l2))` — and a labeled value at a
+      HIGH label is low-equivalent across runs iff the value
+      types agree (`valLowEquivC.labeled`'s high-label disjunct),
+      giving `reset_label_lowEquiv`.
+    The type-tag hypothesis (`valType v1 = valType v2`) is the
+    remaining obligation for `runAlignment`: discharging it needs
+    a typed judgment with subject reduction (the minimal
+    `WellTyped` of §24.1 carries no types), and is out of scope
+    here — it is stated explicitly, not hidden.
+    The one-step statement, by contrast, is FALSE even for
+    well-typed terms satisfying the compartment ordering
+    (`reset_breaks_bothHigh_wellTyped`): the post-reset terms
+    `.label (.labLit l2) v1` vs `.label (.labLit l2) v2` are
+    compared by the componentwise `termLowEquivC.label`, which
+    has NO high-label exception (unlike `valLowEquivC.labeled`),
+    so differing inner values break it. The old counterexample's
+    compartment violated the ordering (`labelLe p q` fails for
+    incomparable atoms); the new one satisfies it
+    (`p ⊑ p∧q`, `p∧q ⊑ p∧q`) — typing alone cannot repair the
+    one-step lemma. -/
+
+/-- The reset's target is high: the reset premise
+    `labelLe lcur l2` with high `lcur` forces high `l2`
+    (high-ness propagates upward along `⊑`). -/
+theorem reset_target_high {lcur l2 : Label} {ell : Label}
+    (h : labelLe lcur l2) (hhigh : ¬ confLe lcur.C ell.C) :
+    ¬ confLe l2.C ell.C := by
+  intro hLow
+  exact hhigh (imp_trans hLow h.1)
+
+/-- The two-step reset lemma: after the reset, the following
+    `label` step (which fires by the compartment invariant)
+    produces labeled values at the HIGH target label `l2`, and
+    those are low-equivalent across runs iff the value types
+    agree. The reset steps themselves do not enter the proof —
+    they are the context in which `runAlignment` applies this
+    lemma (via `highSteps_last_step`); the hypotheses here are
+    exactly what the induction must discharge: `l2` high (from
+    `reset_target_high`) and equal value types (needs a typed
+    judgment — see the §24.3 header). -/
+theorem reset_label_lowEquiv {ell : Label} {l1 l3 l2 : Label} {v1 v2 : Val}
+    (h2high : ¬ confLe l2.C ell.C) (hType : valType v1 = valType v2) :
+    cfgLowEquiv ell ⟨l1, l3, .ret (.val (.labeled v1 l2))⟩
+                     ⟨l1, l3, .ret (.val (.labeled v2 l2))⟩ := by
+  apply cfgLowEquiv.low
+  apply termLowEquivC.ret
+  apply termLowEquivC.val
+  exact valLowEquivC.labeled (fun hLow => absurd hLow h2high) hType
+
+/-- The one-step both-high-with-reset statement is FALSE even for
+    well-typed terms satisfying the compartment ordering: the
+    reset restores LOW saved labels `⟨p, p∧q⟩` (the ordering
+    `p ⊑ p∧q ⊑ p∧q` holds), so the post-reset configuration is
+    low while the other run stays high — and the two post-step
+    configurations are not low-equivalent. This is the
+    well-typed refinement of `reset_breaks_bothHigh`: the old
+    counterexample's compartment violated the ordering, the new
+    one's does not, so typing alone cannot repair the one-step
+    lemma — the two-step `reset_label_lowEquiv` is the true
+    statement. -/
+theorem reset_breaks_bothHigh_wellTyped :
+    ∃ (ell : Label) (c1 c2 c1' c2' : LIOCfg) (α1 α2 : Event),
+      WellTyped c1.term ∧ WellTyped c2.term ∧
+      cfgLowEquiv ell c1 c2 ∧ LIOStep ell c1 α1 c1' ∧ LIOStep ell c2 α2 c2' ∧
+      evLowEquivC ell α1 α2 ∧ ¬ cfgLowEquiv ell c1' c2' := by
+  have hHigh : ¬ confLe (⟨[["q"]], [], []⟩ : Label).C
+      (⟨[["p"]], [], []⟩ : Label).C := by
+    intro h
+    have hDec := (labelLeDec_iff ⟨[["q"]], [], []⟩ ⟨[["p"]], [], []⟩).mpr
+      ⟨h, imp_refl _, imp_refl _⟩
+    exact Bool.false_ne_true hDec
+  have hLow : confLe (⟨[["p"]], [], []⟩ : Label).C
+      (⟨[["p"]], [], []⟩ : Label).C :=
+    imp_refl _
+  have hOrd1 : labelLe (⟨[["p"]], [], []⟩ : Label)
+      (⟨[["p"], ["q"]], [], []⟩ : Label) :=
+    ⟨imp_and_left [["p"]] [["q"]], imp_refl _, imp_refl _⟩
+  have hOrd2 : labelLe (⟨[["p"], ["q"]], [], []⟩ : Label)
+      (⟨[["p"], ["q"]], [], []⟩ : Label) :=
+    labelLe_refl _
+  have hResetPrem : labelLe (⟨[["q"]], [], []⟩ : Label)
+      (⟨[["p"], ["q"]], [], []⟩ : Label) :=
+    ⟨imp_and_right [["p"]] [["q"]], imp_refl _, imp_refl _⟩
+  refine ⟨⟨[["p"]], [], []⟩,
+    ⟨⟨[["q"]], [], []⟩, ⟨[["q"]], [], []⟩,
+      .comp ⟨[["p"]], [], []⟩ ⟨[["p"], ["q"]], [], []⟩
+        ⟨[["p"], ["q"]], [], []⟩ (.done (.val (.str "a")))⟩,
+    ⟨⟨[["q"]], [], []⟩, ⟨[["q"]], [], []⟩, .getLabel⟩,
+    ⟨⟨[["p"]], [], []⟩, ⟨[["p"], ["q"]], [], []⟩,
+      .label (.labLit ⟨[["p"], ["q"]], [], []⟩) (.val (.str "a"))⟩,
+    ⟨⟨[["q"]], [], []⟩, ⟨[["q"]], [], []⟩, .ret (.labLit ⟨[["q"]], [], []⟩)⟩,
+    .skip, .skip, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · exact .comp (.done .val) hOrd1 hOrd2
+  · exact .getLabel
+  · exact .high hHigh hHigh hHigh hHigh
+  · exact .reset hResetPrem
+  · exact .getLabel
+  · exact .skip
+  · intro hEq
+    rcases cfgLowEquiv_cases hEq with ⟨h1, -, -⟩ | ⟨h1, -, -, -⟩
+    · exact absurd h1 (by decide)
+    · exact h1 hLow
+
+/-! #### §24.4 — Saved-labels provenance: the compartment-entries history
+
+    (2026-12-01. This section formalises the provenance of the
+    reset's saved labels — the second of the two obligations §24.3
+    named for the `runAlignment` induction. The facts it establishes:
+
+    (1) HISTORY. Every `toLabeled` step creates exactly one
+    compartment entry, recording the labels saved at creation
+    (`CompEntry`, `StepEntriesD`, `CompHist`): the saved current and
+    clearance labels are the creating step's current labels, and
+    `createdLow` records whether creation ran at a low current
+    label. A function cannot extract entries from a step proof —
+    `LIOStep` is a `Prop`, and matching on it into `Type` is
+    forbidden — so the extraction is an inductive predicate
+    (`StepEntriesD`), one constructor per step rule, with a totality
+    lemma (`stepEntriesD_total`) and a functionality lemma
+    (`stepEntriesD_functional`). It is stated over `DirectStep`,
+    not `LIOStep`: the `LIOStep` version has a `ctx` constructor
+    whose indices contain `plug E t`, and `cases` on a derivation
+    for a non-`ctx` step then fails — dependent elimination cannot
+    solve `.toLabeled ... = plug E t` (satisfiable with
+    `E = .hole`, so not refutable; only the step argument
+    discriminates, and `cases` unifies the configuration indices
+    first). Over `DirectStep` there is no context constructor, so
+    every index is a constructor term and `cases` discharges
+    mismatches by no-confusion. The history (`CompHist`) stores
+    each step's direct step explicitly (via `step_decomp`) for
+    this reason.
+
+    (2) PROVENANCE. Every compartment triple occurring in a
+    reachable term was either in the starting term or was created
+    along the run: its entry is in the history (`compHist_covers`,
+    via `compTriples_directStep`). In particular a reset redex with a LOW
+    saved current label has its entry in the history, and that entry
+    was created at a LOW configuration (`resetSaved_createdLow`):
+    the saved labels are low-phase labels. The converse is NOT
+    claimed, and is false in general: a compartment created during
+    a high excursion can save a current label that is low in the
+    confidentiality component but high in the full label order (an
+    `unlabel` joins a low current label with a label whose
+    integrity is bad, so the join is `labelLe`-high but
+    `confLe`-low) — so "low-saved" does not imply "low-created".
+    The provenance is one-directional: low-created ⇒ low-saved.
+
+    (3) SHARED POOL. During a high excursion, no low-saved
+    compartment is created or destroyed except by the final reset
+    (`lowCompTriples_step`, `highSteps_last_resetTriple`): a
+    `toLabeled` at a high current label creates a high-saved
+    compartment, and every other step preserves low-triple
+    membership. So the compartment whose reset ends an excursion
+    was already present, with low saved labels, at the excursion's
+    start (`resetTriple_of_highSteps`). Two runs starting
+    low-equivalent have the same low triples at the excursion
+    start (`compTriples_of_termLowEquivC`), so their final resets
+    draw from the SAME pool of low-created compartments
+    (`resetTriple_sharedPool`).
+
+    (4) BOTH-HIGH DISCHARGE. `directStep_bothHigh_all` extends
+    `directStep_bothHigh` to allow resets whose saved labels are
+    high (the saved clearance is high too, by the compartment
+    ordering `l1 ⊑ l2 ⊑ l3` and transitivity of `confLe`); the
+    `LIOStep` form (`lioStep_bothHigh`) discharges
+    `lowEquiv_step_bothHigh`'s no-reset condition for every
+    excursion step except a reset restoring a low saved label —
+    and such a reset is exactly the excursion-ending case, where
+    the two-step lemma (`reset_label_lowEquiv`) takes over, given
+    the same entry (`resetSaved_agree_of_sameEntry`).
+
+    WHAT IS STILL NOT PROVED. The history records each run's
+    entries, but it does not say the two runs reset the SAME entry:
+    two different low-created compartments can share one triple
+    (e.g. the same `toLabeled` in a loop), and the two runs'
+    high computations can steer control flow differently — an `if_`
+    on a high boolean can send the runs into different compartments
+    — so the final resets could restore different low-created
+    labels. Closing that gap needs the containment argument: the
+    evaluation during an excursion stays inside the innermost
+    low-created compartment on the redex path, and an excursion
+    starting outside any compartment never returns to low (its
+    only way down is a reset, and only a low-created compartment
+    restores low labels). That stack discipline over evaluation
+    contexts is the remaining obstruction for the full
+    `runAlignment`; the history and the shared pool above are the
+    groundwork it builds on. -/
+
+/-- A compartment entry: the labels saved when a `toLabeled` step
+    created a compartment, and whether the creating step ran at a
+    low current label. -/
+structure CompEntry where
+  savedCur : Label
+  savedClr : Label
+  target : Label
+  createdLow : Bool
+  deriving DecidableEq, Repr
+
+/-- The entries created by one direct step, as a relation. A
+    function cannot be defined by matching on a step proof (a
+    `Prop`) into `Type`, so the extraction is an inductive
+    predicate, one constructor per step rule: `toLabeled` creates
+    exactly one entry; every other rule creates none. It is
+    stated over `DirectStep`, not `LIOStep`: the `LIOStep` version
+    has a `ctx` constructor whose indices contain `plug E t`, and
+    `cases` on a derivation for a non-`ctx` step then fails —
+    dependent elimination cannot solve `.toLabeled ... = plug E t`
+    (the equation is satisfiable, with `E = .hole`, so it is not
+    refutable; only the step argument discriminates, and `cases`
+    unifies the configuration indices first). Over `DirectStep`
+    there is no context constructor, so every index is a
+    constructor term and `cases` discharges mismatches by
+    no-confusion (`stepEntriesD_functional`). -/
+inductive StepEntriesD (ell : Label) : ∀ {c c' : LIOCfg} {α : Event},
+    DirectStep ell c α c' → List CompEntry → Prop
+  | toLabeled {lcur lclr : Label} {l1 : Label} {t : Term}
+      (h1 : labelLe lcur l1) (h2 : labelLe l1 lclr) :
+      StepEntriesD ell (@DirectStep.toLabeled ell lcur lclr l1 t h1 h2)
+        [{ savedCur := lcur, savedClr := lclr, target := l1,
+           createdLow := labelLeDec lcur ell }]
+  | beta {lcur lclr : Label} {t1 t2 : Term} (hv : isValue t2 = true) :
+      StepEntriesD ell (@DirectStep.beta ell lcur lclr t1 t2 hv) []
+  | fix {lcur lclr : Label} {t : Term} :
+      StepEntriesD ell (@DirectStep.fix ell lcur lclr t) []
+  | ifTrue {lcur lclr : Label} {t2 t3 : Term} :
+      StepEntriesD ell (@DirectStep.ifTrue ell lcur lclr t2 t3) []
+  | ifFalse {lcur lclr : Label} {t2 t3 : Term} :
+      StepEntriesD ell (@DirectStep.ifFalse ell lcur lclr t2 t3) []
+  | retStep {lcur lclr : Label} {v : Term} (hv : isValue v = true) :
+      StepEntriesD ell (@DirectStep.retStep ell lcur lclr v hv) []
+  | bind {lcur lclr : Label} {v t2 : Term} :
+      StepEntriesD ell (@DirectStep.bind ell lcur lclr v t2) []
+  | label {lcur lclr : Label} {l1 : Label} {v : Val}
+      (h1 : labelLe lcur l1) (h2 : labelLe l1 lclr) :
+      StepEntriesD ell (@DirectStep.label ell lcur lclr l1 v h1 h2) []
+  | labelOf {lcur lclr : Label} {v : Val} {l : Label} :
+      StepEntriesD ell (@DirectStep.labelOf ell lcur lclr v l) []
+  | unlabel {lcur lclr : Label} {v : Val} {l : Label}
+      (h : labelLe (labelJoin lcur l) lclr) :
+      StepEntriesD ell (@DirectStep.unlabel ell lcur lclr v l h) []
+  | getLabel {lcur lclr : Label} :
+      StepEntriesD ell (@DirectStep.getLabel ell lcur lclr) []
+  | getClearance {lcur lclr : Label} :
+      StepEntriesD ell (@DirectStep.getClearance ell lcur lclr) []
+  | lowerClearance {lcur lclr : Label} {l1 : Label}
+      (h1 : labelLe lcur l1) (h2 : labelLe l1 lclr) :
+      StepEntriesD ell (@DirectStep.lowerClearance ell lcur lclr l1 h1 h2) []
+  | labelJoinOp {lcur lclr : Label} {l1 l2 : Label} :
+      StepEntriesD ell (@DirectStep.labelJoinOp ell lcur lclr l1 l2) []
+  | labelMeetOp {lcur lclr : Label} {l1 l2 : Label} :
+      StepEntriesD ell (@DirectStep.labelMeetOp ell lcur lclr l1 l2) []
+  | reset {lcur lclr : Label} {l1 l3 l2 : Label} {v : Term}
+      (h : labelLe lcur l2) :
+      StepEntriesD ell (@DirectStep.reset ell lcur lclr l1 l3 l2 v h) []
+  | store {lcur lclr : Label} {k : Val} {v : Val} {l1 : Label}
+      (h1 : labelLe lcur ell) (h2 : labelLe lcur l1) :
+      StepEntriesD ell (@DirectStep.store ell lcur lclr k v l1 h1 h2) []
+  | fetchValid {lcur lclr : Label} {k : Val} {vd : Val} {ld : Label}
+      {v : Val} {l : Label}
+      (hA : availLe ell.A ld.A) (h : labelLe l ld) :
+      StepEntriesD ell (@DirectStep.fetchValid ell lcur lclr k vd ld v l hA h) []
+  | fetchInvalidNothing {lcur lclr : Label} {k : Val} {vd : Val} {ld : Label}
+      (hA : availLe ell.A ld.A) :
+      StepEntriesD ell (@DirectStep.fetchInvalidNothing ell lcur lclr k vd ld hA) []
+  | fetchInvalidLabel {lcur lclr : Label} {k : Val} {vd : Val} {ld : Label}
+      {v : Val} {l : Label}
+      (hA : availLe ell.A ld.A) (h : ¬ labelLe l ld) :
+      StepEntriesD ell
+        (@DirectStep.fetchInvalidLabel ell lcur lclr k vd ld v l hA h) []
+
+/-- Every direct step has an entry list. -/
+theorem stepEntriesD_total {ell : Label} {c c' : LIOCfg} {α : Event}
+    (d : DirectStep ell c α c') : ∃ e, StepEntriesD ell d e := by
+  cases d with
+  | toLabeled h1 h2 => exact ⟨_, .toLabeled h1 h2⟩
+  | beta hv => exact ⟨[], .beta hv⟩
+  | fix => exact ⟨[], .fix⟩
+  | ifTrue => exact ⟨[], .ifTrue⟩
+  | ifFalse => exact ⟨[], .ifFalse⟩
+  | retStep hv => exact ⟨[], .retStep hv⟩
+  | bind => exact ⟨[], .bind⟩
+  | label h1 h2 => exact ⟨[], .label h1 h2⟩
+  | labelOf => exact ⟨[], .labelOf⟩
+  | unlabel h => exact ⟨[], .unlabel h⟩
+  | getLabel => exact ⟨[], .getLabel⟩
+  | getClearance => exact ⟨[], .getClearance⟩
+  | lowerClearance h1 h2 => exact ⟨[], .lowerClearance h1 h2⟩
+  | labelJoinOp => exact ⟨[], .labelJoinOp⟩
+  | labelMeetOp => exact ⟨[], .labelMeetOp⟩
+  | reset h => exact ⟨[], .reset h⟩
+  | store h1 h2 => exact ⟨[], .store h1 h2⟩
+  | fetchValid hA h => exact ⟨[], .fetchValid hA h⟩
+  | fetchInvalidNothing hA => exact ⟨[], .fetchInvalidNothing hA⟩
+  | fetchInvalidLabel hA h => exact ⟨[], .fetchInvalidLabel hA h⟩
+
+/-- Every entry a direct step creates was created at that step's
+    source current label. -/
+theorem stepEntriesD_createdLow {ell : Label} {lcur lclr : Label} {r : Term}
+    {c' : LIOCfg} {α : Event} {d : DirectStep ell ⟨lcur, lclr, r⟩ α c'}
+    {e : CompEntry} {es : List CompEntry}
+    (he : StepEntriesD ell d es) (hmem : e ∈ es) :
+    e.savedCur = lcur ∧ e.createdLow = labelLeDec lcur ell := by
+  cases he with
+  | toLabeled _ _ =>
+      rw [List.mem_singleton] at hmem
+      rw [hmem]
+      exact ⟨rfl, rfl⟩
+  | beta _ => simp at hmem
+  | fix => simp at hmem
+  | ifTrue => simp at hmem
+  | ifFalse => simp at hmem
+  | retStep _ => simp at hmem
+  | bind => simp at hmem
+  | label _ _ => simp at hmem
+  | labelOf => simp at hmem
+  | unlabel _ => simp at hmem
+  | getLabel => simp at hmem
+  | getClearance => simp at hmem
+  | lowerClearance _ _ => simp at hmem
+  | labelJoinOp => simp at hmem
+  | labelMeetOp => simp at hmem
+  | reset _ => simp at hmem
+  | store _ _ => simp at hmem
+  | fetchValid _ _ => simp at hmem
+  | fetchInvalidNothing _ => simp at hmem
+  | fetchInvalidLabel _ _ => simp at hmem
+
+/-- The entry list of a direct step is determined by the step. -/
+theorem stepEntriesD_functional {ell : Label} {c c' : LIOCfg} {α : Event}
+    {d : DirectStep ell c α c'} {es es' : List CompEntry}
+    (h1 : StepEntriesD ell d es) (h2 : StepEntriesD ell d es') : es = es' := by
+  revert h2
+  induction h1 with
+  | toLabeled _ _ => intro h2; cases h2 <;> rfl
+  | beta _ => intro h2; cases h2 <;> rfl
+  | fix => intro h2; cases h2 <;> rfl
+  | ifTrue => intro h2; cases h2 <;> rfl
+  | ifFalse => intro h2; cases h2 <;> rfl
+  | retStep _ => intro h2; cases h2 <;> rfl
+  | bind => intro h2; cases h2 <;> rfl
+  | label _ _ => intro h2; cases h2 <;> rfl
+  | labelOf => intro h2; cases h2 <;> rfl
+  | unlabel _ => intro h2; cases h2 <;> rfl
+  | getLabel => intro h2; cases h2 <;> rfl
+  | getClearance => intro h2; cases h2 <;> rfl
+  | lowerClearance _ _ => intro h2; cases h2 <;> rfl
+  | labelJoinOp => intro h2; cases h2 <;> rfl
+  | labelMeetOp => intro h2; cases h2 <;> rfl
+  | reset _ => intro h2; cases h2 <;> rfl
+  | store _ _ => intro h2; cases h2 <;> rfl
+  | fetchValid _ _ => intro h2; cases h2 <;> rfl
+  | fetchInvalidNothing _ => intro h2; cases h2 <;> rfl
+  | fetchInvalidLabel _ _ => intro h2; cases h2 <;> rfl
+
+/-- The compartment-creation history of a run: `CompHist ell c0 c H`
+    says that along some run from `c0` to `c`, the compartments
+    created (in order) are exactly `H`. Each step contributes the
+    entries of its direct step, via the canonical decomposition
+    (`step_decomp`): the `LIOStep` version of the extraction cannot
+    be made functional, so the history stores the direct step `d`
+    explicitly. -/
+inductive CompHist (ell : Label) : LIOCfg → LIOCfg → List CompEntry → Prop
+  | refl {c : LIOCfg} : CompHist ell c c []
+  | step {c c' c'' : LIOCfg} {α : Event} {H e : List CompEntry}
+      {E : ECtx} {r r' : Term}
+      (h : LIOStep ell c α c')
+      (hsrc : c.term = plug E r) (htgt : c'.term = plug E r')
+      (hok : E.ok = true)
+      (d : DirectStep ell ⟨c.lcur, c.lclr, r⟩ α ⟨c'.lcur, c'.lclr, r'⟩)
+      (he : StepEntriesD ell d e)
+      (hH : CompHist ell c' c'' H) :
+      CompHist ell c c'' (e ++ H)
+
+/-- Every reachable configuration has a history. -/
+theorem compHist_of_reach {ell : Label} {c0 c : LIOCfg}
+    (h : LIOReach ell c0 c) : ∃ H, CompHist ell c0 c H := by
+  induction h with
+  | refl => exact ⟨[], .refl⟩
+  | step hStep _ ih =>
+      obtain ⟨E, r, r', hEq, hEq', hOk, d⟩ := step_decomp hStep
+      obtain ⟨e, he⟩ := stepEntriesD_total d
+      obtain ⟨H, hH⟩ := ih
+      exact ⟨e ++ H, .step hStep hEq hEq' hOk d he hH⟩
+
+/-- A history entry with a low saved current label was created at a
+    low configuration. -/
+theorem entry_createdLow_of_lowSaved {ell : Label} {c0 c : LIOCfg}
+    {H : List CompEntry} (hH : CompHist ell c0 c H) {e : CompEntry}
+    (he : e ∈ H) (hLow : labelLe e.savedCur ell) :
+    e.createdLow = true := by
+  induction hH with
+  | refl => simp at he
+  | step _ _ _ _ _ heStep _ ih =>
+      rw [List.mem_append] at he
+      cases he with
+      | inl he1 =>
+          obtain ⟨hsc, hcl⟩ := stepEntriesD_createdLow heStep he1
+          have hle := hsc ▸ hLow
+          rw [hcl]
+          exact (labelLeDec_iff _ _).mpr hle
+      | inr he2 => exact ih he2
+/-! #### §24.4.2 — Provenance: every compartment triple in a reachable term -/
+
+/-- All compartment triples occurring in a term, in order — the
+    analogue of `compLabels`, but carrying the full triple (saved
+    current, saved clearance, target) that the reset rule restores,
+    not just the saved current label. -/
+def compTriples : Term → List (Label × Label × Label)
+  | .var _ => []
+  | .lam t => compTriples t
+  | .app t1 t2 => compTriples t1 ++ compTriples t2
+  | .fix t => compTriples t
+  | .if_ t1 t2 t3 => compTriples t1 ++ compTriples t2 ++ compTriples t3
+  | .ret t => compTriples t
+  | .done t => compTriples t
+  | .bind t1 t2 => compTriples t1 ++ compTriples t2
+  | .label t1 t2 => compTriples t1 ++ compTriples t2
+  | .labelOf t => compTriples t
+  | .unlabel t => compTriples t
+  | .lowerClearance t => compTriples t
+  | .toLabeled t1 t2 => compTriples t1 ++ compTriples t2
+  | .comp l1 l3 l2 t => (l1, l3, l2) :: compTriples t
+  | .store t1 t2 => compTriples t1 ++ compTriples t2
+  | .fetch t1 t2 => compTriples t1 ++ compTriples t2
+  | .joinOp t1 t2 => compTriples t1 ++ compTriples t2
+  | .meetOp t1 t2 => compTriples t1 ++ compTriples t2
+  | _ => []
+
+/-- The compartment triples contributed by a context itself. -/
+def compTriplesECtx : ECtx → List (Label × Label × Label)
+  | .hole => []
+  | .appL E t2 => compTriplesECtx E ++ compTriples t2
+  | .appR v E => compTriples v ++ compTriplesECtx E
+  | .ifC E t2 t3 => compTriplesECtx E ++ compTriples t2 ++ compTriples t3
+  | .bindL E t2 => compTriplesECtx E ++ compTriples t2
+  | .labelL E t2 => compTriplesECtx E ++ compTriples t2
+  | .labelR v E => compTriples v ++ compTriplesECtx E
+  | .labelOfC E => compTriplesECtx E
+  | .unlabelC E => compTriplesECtx E
+  | .lowerClearanceC E => compTriplesECtx E
+  | .toLabeledL E t2 => compTriplesECtx E ++ compTriples t2
+  | .compC l1 l3 l2 E => (l1, l3, l2) :: compTriplesECtx E
+  | .storeL E t2 => compTriplesECtx E ++ compTriples t2
+  | .storeR v E => compTriples v ++ compTriplesECtx E
+  | .fetchL E t2 => compTriplesECtx E ++ compTriples t2
+  | .fetchR v E => compTriples v ++ compTriplesECtx E
+  | .joinL E t2 => compTriplesECtx E ++ compTriples t2
+  | .joinR v E => compTriples v ++ compTriplesECtx E
+  | .meetL E t2 => compTriplesECtx E ++ compTriples t2
+  | .meetR v E => compTriples v ++ compTriplesECtx E
+
+/-- Membership characterization of `compTriples` under plugging: a
+    triple in the plugged term comes either from the context itself
+    or from the plugged term. -/
+theorem compTriples_plug_mem (E : ECtx) (t : Term) (x : Label × Label × Label) :
+    x ∈ compTriples (plug E t) ↔
+      x ∈ compTriplesECtx E ∨ x ∈ compTriples t := by
+  induction E with
+  | hole => simp [plug, compTriples, compTriplesECtx]
+  | appL E t2 ih =>
+      simp only [plug, compTriples, compTriplesECtx, List.mem_append, ih]
+      by_cases h1 : x ∈ compTriplesECtx E <;>
+        by_cases h2 : x ∈ compTriples t <;>
+        by_cases h3 : x ∈ compTriples t2 <;> simp_all
+  | appR v E ih =>
+      simp only [plug, compTriples, compTriplesECtx, List.mem_append, ih]
+      by_cases h1 : x ∈ compTriples v <;>
+        by_cases h2 : x ∈ compTriplesECtx E <;>
+        by_cases h3 : x ∈ compTriples t <;> simp_all
+  | ifC E t2 t3 ih =>
+      simp only [plug, compTriples, compTriplesECtx, List.mem_append, ih]
+      by_cases h1 : x ∈ compTriplesECtx E <;>
+        by_cases h2 : x ∈ compTriples t <;>
+        by_cases h3 : x ∈ compTriples t2 <;>
+        by_cases h4 : x ∈ compTriples t3 <;> simp_all
+  | bindL E t2 ih =>
+      simp only [plug, compTriples, compTriplesECtx, List.mem_append, ih]
+      by_cases h1 : x ∈ compTriplesECtx E <;>
+        by_cases h2 : x ∈ compTriples t <;>
+        by_cases h3 : x ∈ compTriples t2 <;> simp_all
+  | labelL E t2 ih =>
+      simp only [plug, compTriples, compTriplesECtx, List.mem_append, ih]
+      by_cases h1 : x ∈ compTriplesECtx E <;>
+        by_cases h2 : x ∈ compTriples t <;>
+        by_cases h3 : x ∈ compTriples t2 <;> simp_all
+  | labelR v E ih =>
+      simp only [plug, compTriples, compTriplesECtx, List.mem_append, ih]
+      by_cases h1 : x ∈ compTriples v <;>
+        by_cases h2 : x ∈ compTriplesECtx E <;>
+        by_cases h3 : x ∈ compTriples t <;> simp_all
+  | labelOfC E ih =>
+      simp only [plug, compTriples, compTriplesECtx, ih]
+  | unlabelC E ih =>
+      simp only [plug, compTriples, compTriplesECtx, ih]
+  | lowerClearanceC E ih =>
+      simp only [plug, compTriples, compTriplesECtx, ih]
+  | toLabeledL E t2 ih =>
+      simp only [plug, compTriples, compTriplesECtx, List.mem_append, ih]
+      by_cases h1 : x ∈ compTriplesECtx E <;>
+        by_cases h2 : x ∈ compTriples t <;>
+        by_cases h3 : x ∈ compTriples t2 <;> simp_all
+  | compC l1 l3 l2 E ih =>
+      simp only [plug, compTriples, compTriplesECtx, List.mem_cons, ih]
+      by_cases h1 : x = (l1, l3, l2) <;>
+        by_cases h2 : x ∈ compTriplesECtx E <;>
+        by_cases h3 : x ∈ compTriples t <;> simp_all
+  | storeL E t2 ih =>
+      simp only [plug, compTriples, compTriplesECtx, List.mem_append, ih]
+      by_cases h1 : x ∈ compTriplesECtx E <;>
+        by_cases h2 : x ∈ compTriples t <;>
+        by_cases h3 : x ∈ compTriples t2 <;> simp_all
+  | storeR v E ih =>
+      simp only [plug, compTriples, compTriplesECtx, List.mem_append, ih]
+      by_cases h1 : x ∈ compTriples v <;>
+        by_cases h2 : x ∈ compTriplesECtx E <;>
+        by_cases h3 : x ∈ compTriples t <;> simp_all
+  | fetchL E t2 ih =>
+      simp only [plug, compTriples, compTriplesECtx, List.mem_append, ih]
+      by_cases h1 : x ∈ compTriplesECtx E <;>
+        by_cases h2 : x ∈ compTriples t <;>
+        by_cases h3 : x ∈ compTriples t2 <;> simp_all
+  | fetchR v E ih =>
+      simp only [plug, compTriples, compTriplesECtx, List.mem_append, ih]
+      by_cases h1 : x ∈ compTriples v <;>
+        by_cases h2 : x ∈ compTriplesECtx E <;>
+        by_cases h3 : x ∈ compTriples t <;> simp_all
+  | joinL E t2 ih =>
+      simp only [plug, compTriples, compTriplesECtx, List.mem_append, ih]
+      by_cases h1 : x ∈ compTriplesECtx E <;>
+        by_cases h2 : x ∈ compTriples t <;>
+        by_cases h3 : x ∈ compTriples t2 <;> simp_all
+  | joinR v E ih =>
+      simp only [plug, compTriples, compTriplesECtx, List.mem_append, ih]
+      by_cases h1 : x ∈ compTriples v <;>
+        by_cases h2 : x ∈ compTriplesECtx E <;>
+        by_cases h3 : x ∈ compTriples t <;> simp_all
+  | meetL E t2 ih =>
+      simp only [plug, compTriples, compTriplesECtx, List.mem_append, ih]
+      by_cases h1 : x ∈ compTriplesECtx E <;>
+        by_cases h2 : x ∈ compTriples t <;>
+        by_cases h3 : x ∈ compTriples t2 <;> simp_all
+  | meetR v E ih =>
+      simp only [plug, compTriples, compTriplesECtx, List.mem_append, ih]
+      by_cases h1 : x ∈ compTriples v <;>
+        by_cases h2 : x ∈ compTriplesECtx E <;>
+        by_cases h3 : x ∈ compTriples t <;> simp_all
+
+/-- Shifting a term does not change its compartment triples. -/
+theorem compTriples_shift (c : Nat) (t : Term) :
+    compTriples (Term.shift c t) = compTriples t := by
+  induction t generalizing c with
+  | var n => simp only [Term.shift, compTriples]; split <;> rfl
+  | lam _t ih => exact ih (c + 1)
+  | fix _t ih => exact ih (c + 1)
+  | app t1 t2 ih1 ih2 => simp [Term.shift, compTriples, ih1, ih2]
+  | if_ t1 t2 t3 ih1 ih2 ih3 => simp [Term.shift, compTriples, ih1, ih2, ih3]
+  | ret _t ih => exact ih c
+  | done _t ih => exact ih c
+  | bind t1 t2 ih1 ih2 => simp [Term.shift, compTriples, ih1, ih2]
+  | label t1 t2 ih1 ih2 => simp [Term.shift, compTriples, ih1, ih2]
+  | labelOf _t ih => exact ih c
+  | unlabel _t ih => exact ih c
+  | lowerClearance _t ih => exact ih c
+  | toLabeled t1 t2 ih1 ih2 => simp [Term.shift, compTriples, ih1, ih2]
+  | comp l1 _l3 _l2 t ih => simp [Term.shift, compTriples, ih]
+  | store t1 t2 ih1 ih2 => simp [Term.shift, compTriples, ih1, ih2]
+  | fetch t1 t2 ih1 ih2 => simp [Term.shift, compTriples, ih1, ih2]
+  | joinOp t1 t2 ih1 ih2 => simp [Term.shift, compTriples, ih1, ih2]
+  | meetOp t1 t2 ih1 ih2 => simp [Term.shift, compTriples, ih1, ih2]
+  | getLabel => rfl
+  | getClearance => rfl
+  | labLit l => rfl
+  | val v => rfl
+
+/-- Substituting into a term introduces no new compartment triples:
+    every triple of the result comes from the term or the substitute. -/
+theorem compTriples_subst_mem (t : Term) (n : Nat) (s : Term)
+    (x : Label × Label × Label) :
+    x ∈ compTriples (Term.subst t n s) →
+      x ∈ compTriples t ∨ x ∈ compTriples s := by
+  induction t generalizing n s with
+  | var m =>
+      intro h
+      by_cases hm : m = n
+      · subst hm
+        simp only [Term.subst, ↓reduceIte] at h
+        exact Or.inr h
+      · have h2 : Term.subst (.var m) n s = .var (m - 1) ∨
+            Term.subst (.var m) n s = .var m := by
+          simp only [Term.subst, hm, ↓reduceIte]
+          by_cases hm2 : m > n
+          · rw [if_pos hm2]; exact Or.inl rfl
+          · rw [if_neg hm2]; exact Or.inr rfl
+        rcases h2 with h2 | h2 <;> rw [h2] at h <;> simp [compTriples] at h
+  | lam t ih =>
+      intro h
+      simp only [Term.subst, compTriples] at h
+      rcases ih (n + 1) (Term.shift 0 s) h with h | h
+      · exact Or.inl h
+      · rw [compTriples_shift] at h; exact Or.inr h
+  | fix t ih =>
+      intro h
+      simp only [Term.subst, compTriples] at h
+      rcases ih (n + 1) (Term.shift 0 s) h with h | h
+      · exact Or.inl h
+      · rw [compTriples_shift] at h; exact Or.inr h
+  | app t1 t2 ih1 ih2 =>
+      intro h
+      simp only [Term.subst, compTriples, List.mem_append] at h ⊢
+      rcases h with h | h
+      · rcases ih1 n s h with h | h
+        · exact Or.inl (Or.inl h)
+        · exact Or.inr h
+      · rcases ih2 n s h with h | h
+        · exact Or.inl (Or.inr h)
+        · exact Or.inr h
+  | if_ t1 t2 t3 ih1 ih2 ih3 =>
+      intro h
+      simp only [Term.subst, compTriples, List.mem_append] at h ⊢
+      rcases h with h | h
+      · rcases h with h | h
+        · rcases ih1 n s h with h | h
+          · exact Or.inl (Or.inl (Or.inl h))
+          · exact Or.inr h
+        · rcases ih2 n s h with h | h
+          · exact Or.inl (Or.inl (Or.inr h))
+          · exact Or.inr h
+      · rcases ih3 n s h with h | h
+        · exact Or.inl (Or.inr h)
+        · exact Or.inr h
+  | ret t ih =>
+      intro h
+      simp only [Term.subst, compTriples] at h ⊢
+      exact ih n s h
+  | done t ih =>
+      intro h
+      simp only [Term.subst, compTriples] at h ⊢
+      exact ih n s h
+  | bind t1 t2 ih1 ih2 =>
+      intro h
+      simp only [Term.subst, compTriples, List.mem_append] at h ⊢
+      rcases h with h | h
+      · rcases ih1 n s h with h | h
+        · exact Or.inl (Or.inl h)
+        · exact Or.inr h
+      · rcases ih2 n s h with h | h
+        · exact Or.inl (Or.inr h)
+        · exact Or.inr h
+  | label t1 t2 ih1 ih2 =>
+      intro h
+      simp only [Term.subst, compTriples, List.mem_append] at h ⊢
+      rcases h with h | h
+      · rcases ih1 n s h with h | h
+        · exact Or.inl (Or.inl h)
+        · exact Or.inr h
+      · rcases ih2 n s h with h | h
+        · exact Or.inl (Or.inr h)
+        · exact Or.inr h
+  | labelOf t ih =>
+      intro h
+      simp only [Term.subst, compTriples] at h ⊢
+      exact ih n s h
+  | unlabel t ih =>
+      intro h
+      simp only [Term.subst, compTriples] at h ⊢
+      exact ih n s h
+  | lowerClearance t ih =>
+      intro h
+      simp only [Term.subst, compTriples] at h ⊢
+      exact ih n s h
+  | toLabeled t1 t2 ih1 ih2 =>
+      intro h
+      simp only [Term.subst, compTriples, List.mem_append] at h ⊢
+      rcases h with h | h
+      · rcases ih1 n s h with h | h
+        · exact Or.inl (Or.inl h)
+        · exact Or.inr h
+      · rcases ih2 n s h with h | h
+        · exact Or.inl (Or.inr h)
+        · exact Or.inr h
+  | comp l1 l3 l2 t ih =>
+      intro h
+      simp only [Term.subst, compTriples, List.mem_cons] at h ⊢
+      rcases h with h | h
+      · rw [h]; exact Or.inl (Or.inl rfl)
+      · rcases ih n s h with h | h
+        · exact Or.inl (Or.inr h)
+        · exact Or.inr h
+  | store t1 t2 ih1 ih2 =>
+      intro h
+      simp only [Term.subst, compTriples, List.mem_append] at h ⊢
+      rcases h with h | h
+      · rcases ih1 n s h with h | h
+        · exact Or.inl (Or.inl h)
+        · exact Or.inr h
+      · rcases ih2 n s h with h | h
+        · exact Or.inl (Or.inr h)
+        · exact Or.inr h
+  | fetch t1 t2 ih1 ih2 =>
+      intro h
+      simp only [Term.subst, compTriples, List.mem_append] at h ⊢
+      rcases h with h | h
+      · rcases ih1 n s h with h | h
+        · exact Or.inl (Or.inl h)
+        · exact Or.inr h
+      · rcases ih2 n s h with h | h
+        · exact Or.inl (Or.inr h)
+        · exact Or.inr h
+  | joinOp t1 t2 ih1 ih2 =>
+      intro h
+      simp only [Term.subst, compTriples, List.mem_append] at h ⊢
+      rcases h with h | h
+      · rcases ih1 n s h with h | h
+        · exact Or.inl (Or.inl h)
+        · exact Or.inr h
+      · rcases ih2 n s h with h | h
+        · exact Or.inl (Or.inr h)
+        · exact Or.inr h
+  | meetOp t1 t2 ih1 ih2 =>
+      intro h
+      simp only [Term.subst, compTriples, List.mem_append] at h ⊢
+      rcases h with h | h
+      · rcases ih1 n s h with h | h
+        · exact Or.inl (Or.inl h)
+        · exact Or.inr h
+      · rcases ih2 n s h with h | h
+        · exact Or.inl (Or.inr h)
+        · exact Or.inr h
+  | getLabel => intro h; simp [compTriples] at h
+  | getClearance => intro h; simp [compTriples] at h
+  | labLit l => intro h; simp [compTriples] at h
+  | val v => intro h; simp [compTriples] at h
+
+/-! #### §24.4.3 — One-step triple preservation and provenance -/
+
+
+/-- One direct step preserves compartment-triple membership,
+    except for the triple it creates (a `toLabeled` step). -/
+theorem compTriples_directStep {ell : Label} {c c' : LIOCfg} {α : Event}
+    (d : DirectStep ell c α c') (x : Label × Label × Label) :
+    x ∈ compTriples c'.term →
+      x ∈ compTriples c.term ∨
+        ∃ e, StepEntriesD ell d [e] ∧ x = (e.savedCur, e.savedClr, e.target) := by
+  cases d with
+  | toLabeled h1 h2 =>
+      intro hmem
+      simp only [compTriples, List.mem_cons] at hmem
+      rcases hmem with h | h
+      · right
+        refine ⟨_, .toLabeled h1 h2, ?_⟩
+        exact h
+      · left
+        simp only [compTriples, List.nil_append]
+        exact h
+  | beta _ =>
+      intro hmem
+      rcases compTriples_subst_mem _ _ _ _ hmem with h | h
+      · left; simp only [compTriples, List.mem_append]; exact Or.inl h
+      · left; simp only [compTriples, List.mem_append]; exact Or.inr h
+  | fix =>
+      intro hmem
+      rcases compTriples_subst_mem _ _ _ _ hmem with h | h
+      · left; simp only [compTriples]; exact h
+      · left; simp only [compTriples] at h ⊢; exact h
+  | ifTrue =>
+      intro hmem
+      left
+      simp only [compTriples, List.nil_append, List.mem_append]
+      exact Or.inl hmem
+  | ifFalse =>
+      intro hmem
+      left
+      simp only [compTriples, List.nil_append, List.mem_append]
+      exact Or.inr hmem
+  | retStep _ =>
+      intro hmem
+      left
+      exact hmem
+  | bind =>
+      intro hmem
+      left
+      simp only [compTriples, List.mem_append] at hmem ⊢
+      rcases hmem with h | h
+      · exact Or.inr h
+      · exact Or.inl h
+  | label _ _ =>
+      intro hmem
+      simp [compTriples] at hmem
+  | labelOf =>
+      intro hmem
+      simp [compTriples] at hmem
+  | unlabel _ =>
+      intro hmem
+      simp [compTriples] at hmem
+  | getLabel =>
+      intro hmem
+      simp [compTriples] at hmem
+  | getClearance =>
+      intro hmem
+      simp [compTriples] at hmem
+  | lowerClearance _ _ =>
+      intro hmem
+      simp [compTriples] at hmem
+  | labelJoinOp =>
+      intro hmem
+      simp [compTriples] at hmem
+  | labelMeetOp =>
+      intro hmem
+      simp [compTriples] at hmem
+  | reset _ =>
+      intro hmem
+      left
+      simp only [compTriples, List.nil_append, List.mem_cons] at hmem ⊢
+      exact Or.inr hmem
+  | store _ _ =>
+      intro hmem
+      simp [compTriples] at hmem
+  | fetchValid _ _ =>
+      intro hmem
+      simp [compTriples] at hmem
+  | fetchInvalidNothing _ =>
+      intro hmem
+      simp [compTriples] at hmem
+  | fetchInvalidLabel _ _ =>
+      intro hmem
+      simp [compTriples] at hmem
+
+/-- Provenance: every compartment triple in a reachable term was
+    either in the starting term or was created along the run — its
+    entry is in the history. -/
+theorem compHist_covers {ell : Label} {c0 c : LIOCfg} {H : List CompEntry}
+    (hH : CompHist ell c0 c H) (x : Label × Label × Label)
+    (hmem : x ∈ compTriples c.term) :
+    x ∈ compTriples c0.term ∨
+      ∃ e, e ∈ H ∧ x = (e.savedCur, e.savedClr, e.target) := by
+  revert hmem
+  induction hH with
+  | refl =>
+      intro hmem
+      exact Or.inl hmem
+  | step _ hsrc htgt _ d he _ ih =>
+      intro hmem
+      rcases ih hmem with h' | h'
+      · rw [htgt, compTriples_plug_mem] at h'
+        rcases h' with h'' | h''
+        · left
+          rw [hsrc, compTriples_plug_mem]
+          exact Or.inl h''
+        · rcases compTriples_directStep d x h'' with h''' | h'''
+          · left
+            rw [hsrc, compTriples_plug_mem]
+            exact Or.inr h'''
+          · obtain ⟨e, heStep, hx⟩ := h'''
+            right
+            have hEq := stepEntriesD_functional he heStep
+            refine ⟨e, ?_, hx⟩
+            rw [hEq]
+            exact List.mem_append.mpr (Or.inl (List.mem_singleton_self e))
+      · obtain ⟨e, heH, hx⟩ := h'
+        exact Or.inr ⟨e, List.mem_append.mpr (Or.inr heH), hx⟩
+
+/-- A reset redex whose saved current label is low, and whose triple
+    was not already in the starting term, was created during a low
+    phase: its entry is in the history, and that entry's
+    `createdLow` is true. -/
+theorem resetSaved_createdLow {ell : Label} {c0 c : LIOCfg}
+    {H : List CompEntry} (hH : CompHist ell c0 c H)
+    {l1 l3 l2 : Label}
+    (hmem : (l1, l3, l2) ∈ compTriples c.term)
+    (hNotStart : (l1, l3, l2) ∉ compTriples c0.term)
+    (hLow : labelLe l1 ell) :
+    ∃ e ∈ H, e.savedCur = l1 ∧ e.savedClr = l3 ∧ e.target = l2 ∧
+      e.createdLow = true := by
+  rcases compHist_covers hH _ hmem with h | h
+  · exact absurd h hNotStart
+  · obtain ⟨e, heH, hx⟩ := h
+    simp only [Prod.mk.injEq] at hx
+    obtain ⟨h1, h2, h3⟩ := hx
+    refine ⟨e, heH, h1.symm, h2.symm, h3.symm, ?_⟩
+    exact entry_createdLow_of_lowSaved hH heH (h1 ▸ hLow)
+
+/-! #### §24.4.4 — Low triples are preserved by high steps -/
+
+/-- The low compartment triples of a term: those whose saved
+    current label is low. -/
+def lowCompTriples (ell : Label) (t : Term) : List (Label × Label × Label) :=
+  (compTriples t).filter (fun x => labelLeDec x.1 ell)
+
+/-- A step taken at a high current label preserves low-triple
+    membership: the only triple a step can create has saved current
+    label equal to the step's (high) current label, so it is not
+    low. -/
+theorem lowCompTriples_step_of_high {ell : Label} {c c' : LIOCfg} {α : Event}
+    (h : LIOStep ell c α c') (hHigh : ¬ labelLe c.lcur ell)
+    (x : Label × Label × Label) :
+    x ∈ lowCompTriples ell c'.term → x ∈ lowCompTriples ell c.term := by
+  intro hmem
+  simp only [lowCompTriples, List.mem_filter] at hmem
+  obtain ⟨hmem', hlow⟩ := hmem
+  obtain ⟨E, r, r', hEq, hEq', _hOk, d⟩ := step_decomp h
+  rw [hEq', compTriples_plug_mem] at hmem'
+  rcases hmem' with h'' | h''
+  · simp only [lowCompTriples, List.mem_filter]
+    refine ⟨?_, hlow⟩
+    rw [hEq, compTriples_plug_mem]
+    exact Or.inl h''
+  · rcases compTriples_directStep d x h'' with h''' | h'''
+    · simp only [lowCompTriples, List.mem_filter]
+      refine ⟨?_, hlow⟩
+      rw [hEq, compTriples_plug_mem]
+      exact Or.inr h'''
+    · obtain ⟨e, he, hx⟩ := h'''
+      obtain ⟨hsc, _⟩ := stepEntriesD_createdLow he (List.mem_singleton_self e)
+      have hx1 : x.1 = e.savedCur := by rw [hx]
+      have hle : labelLe c.lcur ell := by
+        rw [← hsc, ← hx1]
+        exact (labelLeDec_iff _ _).mp hlow
+      exact absurd hle hHigh
+
+/-- An ideal step taken at a high current label preserves
+    low-triple membership. -/
+theorem lowCompTriples_idealStep {ell : Label} {x y : LIOCfg × IdealStore}
+    (h : IdealStep ell x y) (hHigh : ¬ labelLe x.1.lcur ell)
+    (z : Label × Label × Label) :
+    z ∈ lowCompTriples ell y.1.term → z ∈ lowCompTriples ell x.1.term := by
+  cases h with
+  | internal hStep => exact lowCompTriples_step_of_high hStep hHigh z
+  | store hStep => exact lowCompTriples_step_of_high hStep hHigh z
+  | fetchValid _ hStep => exact lowCompTriples_step_of_high hStep hHigh z
+  | fetchInvalidNothing _ hStep => exact lowCompTriples_step_of_high hStep hHigh z
+  | fetchInvalidLabel _ hStep => exact lowCompTriples_step_of_high hStep hHigh z
+
+/-- Low-equivalent terms have the same compartment triples (the
+    equivalence is componentwise, with equal labels everywhere). -/
+theorem compTriples_of_termLowEquivC {ell : Label} {t1 t2 : Term}
+    (h : termLowEquivC ell t1 t2) : compTriples t1 = compTriples t2 := by
+  induction h with
+  | var => rfl
+  | lam _ ih => exact ih
+  | app _ _ ih1 ih2 => simp [compTriples, ih1, ih2]
+  | fix _ ih => exact ih
+  | if_ _ _ _ ih1 ih2 ih3 => simp [compTriples, ih1, ih2, ih3]
+  | ret _ ih => exact ih
+  | done _ ih => exact ih
+  | bind _ _ ih1 ih2 => simp [compTriples, ih1, ih2]
+  | label _ _ ih1 ih2 => simp [compTriples, ih1, ih2]
+  | labelOf _ ih => exact ih
+  | unlabel _ ih => exact ih
+  | getLabel => rfl
+  | getClearance => rfl
+  | lowerClearance _ ih => exact ih
+  | toLabeled _ _ ih1 ih2 => simp [compTriples, ih1, ih2]
+  | comp _ ih => simp [compTriples, ih]
+  | store _ _ ih1 ih2 => simp [compTriples, ih1, ih2]
+  | fetch _ _ ih1 ih2 => simp [compTriples, ih1, ih2]
+  | labLit => rfl
+  | joinOp _ _ ih1 ih2 => simp [compTriples, ih1, ih2]
+  | meetOp _ _ ih1 ih2 => simp [compTriples, ih1, ih2]
+  | val _ => rfl
+
+/-- The `IdealStep` form of `lcur_lower_only_reset`: a step that
+    lowers the current label to low, from high, is a reset (possibly
+    under a context). -/
+theorem idealStep_lower_only_reset {ell : Label} {x y : LIOCfg × IdealStore}
+    (h : IdealStep ell x y) (hlow : labelLe y.1.lcur ell)
+    (hhigh : ¬ labelLe x.1.lcur ell) :
+    ∃ (E : ECtx) (l1 l3 l2 : Label) (v : Term),
+      x.1.term = plug E (.comp l1 l3 l2 (.done v)) ∧
+      y.1.term = plug E (.label (.labLit l2) v) ∧
+      y.1.lcur = l1 ∧ y.1.lclr = l3 := by
+  cases h with
+  | internal hStep' =>
+      obtain ⟨E, l1, l3, l2, v, hT, hT', hcur, hclr⟩ :=
+        lcur_lower_only_reset hStep' hlow hhigh
+      exact ⟨E, l1, l3, l2, v, hT, hT', hcur, hclr⟩
+  | store hStep' =>
+      obtain ⟨E, l1, l3, l2, v, hT, hT', hcur, hclr⟩ :=
+        lcur_lower_only_reset hStep' hlow hhigh
+      exact ⟨E, l1, l3, l2, v, hT, hT', hcur, hclr⟩
+  | fetchValid _ hStep' =>
+      obtain ⟨E, l1, l3, l2, v, hT, hT', hcur, hclr⟩ :=
+        lcur_lower_only_reset hStep' hlow hhigh
+      exact ⟨E, l1, l3, l2, v, hT, hT', hcur, hclr⟩
+  | fetchInvalidNothing _ hStep' =>
+      obtain ⟨E, l1, l3, l2, v, hT, hT', hcur, hclr⟩ :=
+        lcur_lower_only_reset hStep' hlow hhigh
+      exact ⟨E, l1, l3, l2, v, hT, hT', hcur, hclr⟩
+  | fetchInvalidLabel _ hStep' =>
+      obtain ⟨E, l1, l3, l2, v, hT, hT', hcur, hclr⟩ :=
+        lcur_lower_only_reset hStep' hlow hhigh
+      exact ⟨E, l1, l3, l2, v, hT, hT', hcur, hclr⟩
+
+/-- The compartment whose reset ends a high excursion was already
+    present, with low saved labels, at the excursion's start. -/
+theorem resetTriple_of_highSteps {ell : Label} {x y : LIOCfg × IdealStore}
+    (h : HighSteps ell x y) :
+    ∃ (E : ECtx) (l1 l3 l2 : Label) (v : Term),
+      (l1, l3, l2) ∈ lowCompTriples ell x.1.term ∧
+      y.1.term = plug E (.label (.labLit l2) v) ∧
+      y.1.lcur = l1 ∧ y.1.lclr = l3 := by
+  induction h with
+  | last hhigh hlow hStep =>
+      obtain ⟨E, l1, l3, l2, v, hT, hT', hcur, hclr⟩ :=
+        idealStep_lower_only_reset hStep hlow hhigh
+      refine ⟨E, l1, l3, l2, v, ?_, hT', hcur, hclr⟩
+      simp only [lowCompTriples, List.mem_filter]
+      refine ⟨?_, (labelLeDec_iff _ _).mpr ?_⟩
+      · rw [hT, compTriples_plug_mem]
+        exact Or.inr (by simp [compTriples])
+      · rw [← hcur]; exact hlow
+  | cons hhigh hStep _ ih =>
+      obtain ⟨E, l1, l3, l2, v, hmem, hT', hcur, hclr⟩ := ih
+      exact ⟨E, l1, l3, l2, v, lowCompTriples_idealStep hStep hhigh _ hmem,
+        hT', hcur, hclr⟩
+
+/-- Two high excursions starting from low-equivalent terms draw
+    their final resets from the SAME pool of low-created
+    compartments (the two runs' start terms have equal low triples).
+    They need not reset the SAME compartment — that is the remaining
+    gap for `runAlignment` (see the §24.4 header). -/
+theorem resetTriple_sharedPool {ell : Label}
+    {x1 y1 x2 y2 : LIOCfg × IdealStore}
+    (h1 : HighSteps ell x1 y1) (h2 : HighSteps ell x2 y2)
+    (hLow : termLowEquivC ell x1.1.term x2.1.term) :
+    (∃ (E1 : ECtx) (l1 l3 l2 : Label) (v1 : Term),
+      (l1, l3, l2) ∈ lowCompTriples ell x1.1.term ∧
+      (l1, l3, l2) ∈ lowCompTriples ell x2.1.term ∧
+      y1.1.term = plug E1 (.label (.labLit l2) v1) ∧
+      y1.1.lcur = l1 ∧ y1.1.lclr = l3) ∧
+    (∃ (E2 : ECtx) (l1 l3 l2 : Label) (v2 : Term),
+      (l1, l3, l2) ∈ lowCompTriples ell x1.1.term ∧
+      (l1, l3, l2) ∈ lowCompTriples ell x2.1.term ∧
+      y2.1.term = plug E2 (.label (.labLit l2) v2) ∧
+      y2.1.lcur = l1 ∧ y2.1.lclr = l3) := by
+  have hEq : lowCompTriples ell x2.1.term = lowCompTriples ell x1.1.term := by
+    simp [lowCompTriples, compTriples_of_termLowEquivC hLow]
+  obtain ⟨E1, l1, l3, l2, v1, hmem1, hT1', hcur1, hclr1⟩ :=
+    resetTriple_of_highSteps h1
+  obtain ⟨E2, l1', l3', l2', v2, hmem2, hT2', hcur2, hclr2⟩ :=
+    resetTriple_of_highSteps h2
+  refine ⟨⟨E1, l1, l3, l2, v1, hmem1, ?_, hT1', hcur1, hclr1⟩,
+          ⟨E2, l1', l3', l2', v2, ?_, hmem2, hT2', hcur2, hclr2⟩⟩
+  · rw [hEq]; exact hmem1
+  · rw [← hEq]; exact hmem2
+
+/-! #### §24.4.5 — The ordering of every compartment in a well-typed term -/
+
+/-- Every compartment triple in a well-typed term satisfies the
+    compartment ordering `l1 ⊑ l2 ⊑ l3`. -/
+theorem compTriples_ordered {t : Term} (hT : WellTyped t)
+    (x : Label × Label × Label) (hmem : x ∈ compTriples t) :
+    labelLe x.1 x.2.2 ∧ labelLe x.2.2 x.2.1 := by
+  revert hmem
+  induction hT with
+  | val => intro hmem; simp [compTriples] at hmem
+  | var => intro hmem; simp [compTriples] at hmem
+  | lam _ ih => intro hmem; exact ih hmem
+  | app _ _ ih1 ih2 =>
+      intro hmem
+      simp only [compTriples, List.mem_append] at hmem
+      rcases hmem with h | h
+      · exact ih1 h
+      · exact ih2 h
+  | fix _ ih => intro hmem; exact ih hmem
+  | if_ _ _ _ ih1 ih2 ih3 =>
+      intro hmem
+      simp only [compTriples, List.mem_append] at hmem
+      rcases hmem with h | h
+      · rcases h with h | h
+        · exact ih1 h
+        · exact ih2 h
+      · exact ih3 h
+  | ret _ ih => intro hmem; exact ih hmem
+  | done _ ih => intro hmem; exact ih hmem
+  | bind _ _ ih1 ih2 =>
+      intro hmem
+      simp only [compTriples, List.mem_append] at hmem
+      rcases hmem with h | h
+      · exact ih1 h
+      · exact ih2 h
+  | label _ _ ih1 ih2 =>
+      intro hmem
+      simp only [compTriples, List.mem_append] at hmem
+      rcases hmem with h | h
+      · exact ih1 h
+      · exact ih2 h
+  | labelOf _ ih => intro hmem; exact ih hmem
+  | unlabel _ ih => intro hmem; exact ih hmem
+  | getLabel => intro hmem; simp [compTriples] at hmem
+  | getClearance => intro hmem; simp [compTriples] at hmem
+  | lowerClearance _ ih => intro hmem; exact ih hmem
+  | toLabeled _ _ ih1 ih2 =>
+      intro hmem
+      simp only [compTriples, List.mem_append] at hmem
+      rcases hmem with h | h
+      · exact ih1 h
+      · exact ih2 h
+  | comp _ h1 h2 ih =>
+      intro hmem
+      simp only [compTriples, List.mem_cons] at hmem
+      rcases hmem with h | h
+      · rw [h]
+        exact ⟨h1, h2⟩
+      · exact ih h
+  | store hKey _ ih =>
+      intro hmem
+      simp only [compTriples, List.mem_append] at hmem
+      rcases hmem with h | h
+      · obtain ⟨s, hs⟩ := hKey
+        rw [hs] at h
+        simp [compTriples] at h
+      · exact ih h
+  | fetch hKey _ ih =>
+      intro hmem
+      simp only [compTriples, List.mem_append] at hmem
+      rcases hmem with h | h
+      · obtain ⟨s, hs⟩ := hKey
+        rw [hs] at h
+        simp [compTriples] at h
+      · exact ih h
+  | labLit => intro hmem; simp [compTriples] at hmem
+  | joinOp _ _ ih1 ih2 =>
+      intro hmem
+      simp only [compTriples, List.mem_append] at hmem
+      rcases hmem with h | h
+      · exact ih1 h
+      · exact ih2 h
+  | meetOp _ _ ih1 ih2 =>
+      intro hmem
+      simp only [compTriples, List.mem_append] at hmem
+      rcases hmem with h | h
+      · exact ih1 h
+      · exact ih2 h
+
+/-! #### §24.4.6 — Discharging the no-reset condition -/
+
+/-- A `reset` direct step either stays both-high (its saved
+    labels are high too, by the compartment ordering and
+    transitivity of `imp`) or restores a low saved current label —
+    the excursion-ending case. (Highness of the source is not
+    needed: the post-state labels are the saved ones.) -/
+theorem directStep_reset_bothHigh_or_low {ell : Label} {lcur lclr : Label}
+    {l1 l3 l2 : Label} {v : Term} {α : Event} {c' : LIOCfg}
+    (hOrd : labelLe l1 l2 ∧ labelLe l2 l3)
+    (d : DirectStep ell ⟨lcur, lclr, .comp l1 l3 l2 (.done v)⟩ α c') :
+    (¬ confLe c'.lcur.C ell.C ∧ ¬ confLe c'.lclr.C ell.C) ∨ confLe l1.C ell.C := by
+  cases d with
+  | reset _ =>
+      by_cases hLow : confLe l1.C ell.C
+      · exact Or.inr hLow
+      · left
+        refine ⟨hLow, ?_⟩
+        intro h3c
+        have h13 : labelLe l1 l3 := labelLe_trans hOrd.1 hOrd.2
+        have h3c' : imp ell.C l3.C := h3c
+        have h13' : imp l3.C l1.C := h13.1
+        exact hLow (imp_trans h3c' h13')
+
+/-- One excursion step from a high configuration, in a well-typed
+    term, either stays both-high or is a reset restoring a low
+    saved current label. -/
+theorem lioStep_bothHigh_one {ell : Label} {c c' : LIOCfg} {α : Event}
+    (s : LIOStep ell c α c')
+    (h1 : ¬ confLe c.lcur.C ell.C) (h3 : ¬ confLe c.lclr.C ell.C)
+    (hWT : WellTyped c.term) :
+    (¬ confLe c'.lcur.C ell.C ∧ ¬ confLe c'.lclr.C ell.C) ∨
+      ∃ (E : ECtx) (l1 l3 l2 : Label) (v : Term),
+        c.term = plug E (.comp l1 l3 l2 (.done v)) ∧ confLe l1.C ell.C := by
+  obtain ⟨E, r, r', hEq, _hEq', _hOk, d⟩ := step_decomp s
+  by_cases hr : ∃ (l1 l3 l2 : Label) (v : Term), r = .comp l1 l3 l2 (.done v)
+  · obtain ⟨l1, l3, l2, v, hr⟩ := hr
+    have hmem : (l1, l3, l2) ∈ compTriples c.term := by
+      rw [hEq, compTriples_plug_mem]
+      right
+      rw [hr]
+      simp [compTriples]
+    obtain ⟨h12, h23⟩ := compTriples_ordered hWT _ hmem
+    rw [hr] at d
+    rcases directStep_reset_bothHigh_or_low ⟨h12, h23⟩ d with h' | h'
+    · exact Or.inl h'
+    · exact Or.inr ⟨E, l1, l3, l2, v, hEq.trans (congrArg (plug E) hr), h'⟩
+  · have hb := directStep_bothHigh h1 h3 d (by
+      intro l1 l3 l2 v heq
+      exact hr ⟨l1, l3, l2, v, heq⟩)
+    exact Or.inl hb
+
+/-- The both-high discharge: two steps from low-equivalent
+    configurations, in well-typed terms, either land in
+    low-equivalent configurations or at least one of them is a reset
+    restoring a low saved current label — the excursion-ending case
+    `lowEquiv_step_bothHigh`'s no-reset condition excludes. In
+    particular, every excursion step that is not such a reset
+    preserves the both-high clause. -/
+theorem lioStep_bothHigh {ell : Label} {c1 c2 c1' c2' : LIOCfg}
+    {α1 α2 : Event}
+    (h : cfgLowEquiv ell c1 c2)
+    (s1 : LIOStep ell c1 α1 c1') (s2 : LIOStep ell c2 α2 c2')
+    (hα : evLowEquivC ell α1 α2)
+    (hWT1 : WellTyped c1.term) (hWT2 : WellTyped c2.term) :
+    cfgLowEquiv ell c1' c2' ∨
+      (∃ (E1 : ECtx) (l1 l3 l2 : Label) (v1 : Term),
+        c1.term = plug E1 (.comp l1 l3 l2 (.done v1)) ∧ confLe l1.C ell.C) ∨
+      (∃ (E2 : ECtx) (l1 l3 l2 : Label) (v2 : Term),
+        c2.term = plug E2 (.comp l1 l3 l2 (.done v2)) ∧ confLe l1.C ell.C) := by
+  cases h with
+  | low hT => exact Or.inl (lowEquiv_step hT s1 s2 hα)
+  | high h1 h2 h3 h4 =>
+      rcases lioStep_bothHigh_one s1 h1 h3 hWT1 with h1' | h1'
+      · rcases lioStep_bothHigh_one s2 h2 h4 hWT2 with h2' | h2'
+        · exact Or.inl (.high h1'.1 h2'.1 h1'.2 h2'.2)
+        · exact Or.inr (Or.inr h2')
+      · exact Or.inr (Or.inl h1')
+
+/-! #### §24.4.7 — The conditional two-run agreement -/
+
+/-- If the two runs reset the SAME compartment entry (same saved
+    labels and target) under low-equivalent contexts, then after the
+    following `label` steps the configurations are low-equivalent
+    (modulo the type-tag hypothesis of `reset_label_lowEquiv`,
+    which the minimal `WellTyped` does not carry — see §24.3).
+    This is the conditional form of the agreement `runAlignment`'s
+    both-high clause needs; the unconditional version additionally
+    needs the same-entry claim (the two runs reset the same
+    compartment) and the context agreement (the contexts around
+    that compartment are low-equivalent) — both are the remaining
+    stack-discipline obstruction, not proved here. -/
+theorem resetSaved_agree_of_sameEntry {ell : Label} {l1 l3 l2 : Label}
+    {v1 v2 : Val} {E1 E2 : ECtx}
+    (hE : ctxLowEquivC ell E1 E2)
+    (h2high : ¬ confLe l2.C ell.C) (hType : valType v1 = valType v2) :
+    cfgLowEquiv ell ⟨l1, l3, plug E1 (.ret (.val (.labeled v1 l2)))⟩
+                     ⟨l1, l3, plug E2 (.ret (.val (.labeled v2 l2)))⟩ := by
+  apply cfgLowEquiv.low
+  apply plug_congr
+  · exact hE
+  · apply termLowEquivC.ret
+    apply termLowEquivC.val
+    exact valLowEquivC.labeled (fun hLow => absurd hLow h2high) hType
