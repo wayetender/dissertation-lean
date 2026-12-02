@@ -26,7 +26,7 @@
   transcription of Appendix B. Nothing below is presented as a
   verbatim quotation of the dissertation.
 
-  What is formalised here (pilot):
+  What is formalised here:
   * §2 / Figs. 1–3: DC-labels as pairs ⟨C, I⟩ of positive CNF
     formulas; the confidentiality lattice (⊑c is ⇒ reversed,
     ⊔c = ∧, ⊓c = ∨, ⊥c = True, ⊤c = False) and the integrity
