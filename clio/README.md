@@ -24,8 +24,8 @@ subject to ℓ.
 
 Lean 4.10, core Lean only — no Mathlib, no `Set`, no `sorry`.
 Two files: `Clio.lean` (the deterministic core) and
-`CTAGame.lean` (43,718 lines: the games, the LIO semantics as a
-step function, and the reduction). Section numbers §13–§48 below
+`CTAGame.lean` (49,686 lines: the games, the LIO semantics as a
+step function, and the reduction). Section numbers §13–§55 below
 are our work order in the Lean file, not dissertation
 sections.
 
@@ -57,6 +57,13 @@ sections.
 | `wholeTy`; compC `InnerPlugCompat` (§46) | `innerPlugCompat_of_runStartsCompat`, `bothHigh_terminal` |
 | Corrected step agreement refuted (clearance gap); corrected multi-step induction (§47) | `lfStepAgreementKeylessCorrected_false`, `stepPGoI_agree_keyless` |
 | Lemma D plumbing: clearance projection/agreement (§48) | `pureStep_clrAgree`, `realStepFn_pure_branch` |
+| Lemma D: clearance transfer; corrected agreement in Full form (§49) | `realStepFn_clearance_agree`, `LFStepAgreementKeylessCorrected2Full` |
+| Transfer refuted; corrected side condition; check agreement (§50) | `sideCondTransfer_false`, `LFVerifyResolves`, `StoreSigsQueriedCorrected` |
+| Corrected transfer refuted again; `StoreSigsQueried` refuted; weak assembly (§51) | `storeSigsQueried_false`, `sideCondTransferW_false`, `LFStepAgreementKeylessCorrected2FullW` |
+| G1+G2 repair; transfer proved; conditional `LFSimAgrees` assembled (§52) | `sideCondTransferW2L`, `lfSimAgrees_of_hypotheses` |
+| `probB6_negligible` in conditional form; `q = 0` case; readable-put hybrid (§53) | `hybridTelescope_zero`, `probB6_negligible_of_gapZero`, `probB6_negligible_of_readGap` |
+| `StoreSigsQueriedCorrected` + `LFSimVerifying` from `CryptoCorrect` + `KeyPair`; replay negligibility false as stated (§54) | `storeSigsQueriedCorrected_of_cryptoCorrect`, `lfSimVerifying_of_hypotheses`, `verifying_entry_of_plain` |
+| Read-hypotheses discharged, conditional/slack form (§55) | `probB6_negligible_of_readGap_discharged`, `probB6_negligible_of_readGap_slack` |
 
 Formulas are CNF (`Principal := String`, a clause is
 `List Principal`, a formula is `List Clause`), with semantic
@@ -86,7 +93,10 @@ asymptotic form adds the diagonal hypotheses
 (`UniformDiagonalCPA_B`, `DiagonalEUF`, `PolyHybridCount`,
 `CTAExperimentsTotalWeight`). The stated `ctaBound_lio` with
 the original `cpaWrapper` is *not* proved — only the B'
-(re-encryption) version is.
+(re-encryption) version is. §53 proves `probB6_negligible`
+in conditional form (`probB6_negligible_of_readGap`) from
+four undischarged named hypotheses (`ReadTelescope`,
+`ReadGapLeCPA`, `UniformDiagonalReadCPA`, `PolyReadCount`).
 
 **Theorem 5.4 (Leveraged Forgery)** is proved as
 `LF_secure_of_uniform` — in conditional form. The link
@@ -120,7 +130,26 @@ so `LFSimAgreesCorrected` as stated is vacuous; the real
 target is the conditional form from
 `LFStepAgreementKeylessCorrected2` (corrected step agreement
 plus `ClearanceAgrees`), with the multi-step induction
-`stepPGoI_agree_keyless` proved from the same clearance. The verifying win — the
+`stepPGoI_agree_keyless` proved from the same clearance. §49
+proves it in the `Full` form
+(`LFStepAgreementKeylessCorrected2Full`), with Lemma D
+(`stepPGo_clearance_agree_full`); the original as stated
+needs the stronger `ClearanceAgreesFull` (boundary plus every
+`runUntilLow` intermediate) plus `P0.lookup p = none`. §52
+proves the conditional `LFSimAgrees`
+(`lfSimAgrees_of_hypotheses`) from the named bundle
+`LFSimAgreesHypotheses`, via the repaired transfer
+`sideCondTransferW2L` (G1: fetch coverage over the S-updated
+config; G2: the side condition weakened to stop at low).
+`StoreSigsQueriedCorrected` is proved in §54
+(`storeSigsQueriedCorrected_of_cryptoCorrect`) from
+enc-injectivity, i.e. `CryptoCorrect` + `KeyPair`, and
+`LFSimVerifying` is proved there too
+(`lfSimVerifying_of_hypotheses`, via `verifying_entry_of_plain`).
+Replay negligibility, by contrast, is FALSE as stated: a replay
+win is achievable with probability 1, since the store's own
+message lands in the query log (obstruction documented in §54.3;
+the Lean refutation is not yet attempted). The verifying win — the
 first `p`-signature is checked directly on the trace — is
 needed because in the simulation `p`'s keystore entry is
 keyless, so a plain win could come from a value whose
@@ -153,59 +182,65 @@ is not a hypothesis of the final theorem. Still named
 hypotheses: `LayerHybridBridge`, `CpaWrapperBIsPpt`,
 `CheckGapNegligible`.
 
-## What the audit found
+## Interesting findings along the way
 
-Several statements turned out false, and each falsehood was
-proved rather than forced. These are findings about the Lean
-sketch, not about the paper: the paper's theorems concern the
-real semantics, and the sketch abstracts away exactly the
-content their proofs use.
+Formalising the argument kept turning up surprises — statements
+that looked true and weren't, each proved false rather than
+forced. (These are findings about the Lean sketch, not the
+paper: the paper's theorems concern the real semantics, and
+the sketch abstracts away exactly the content their proofs
+use.)
 
-- The game-sketch Theorems 5.3/5.4 as stated in `CTAGame.lean`
-  are **false** (the model is too thin), with an explicit
-  counterexample — so there is no proof of them to find there.
-- The **exact** probabilistic Lemma B.6 is **false**: a
-  distinguisher wins with probability 1 at `hybridCount = 0`
+- **The sketch can't carry the theorems.** The game-sketch
+  Theorems 5.3/5.4 as first stated are **false** — the model
+  is too thin, with an explicit counterexample. There is no
+  proof of them to find there; the real semantics is where
+  the content lives.
+- **Exact Lemma B.6 is false.** A distinguisher wins with
+  probability 1 at `hybridCount = 0`
   (`probB6_exact_false`). Only the negligible form is the
   consistent reading, and its proof *is* the main reduction.
   The paper is caught between its two low-equivalence rules:
   the printed rule makes the exact form true but breaks
   lock-step preservation; the corrected rule preserves
   lock-step but breaks exact distributional agreement. Naive
-  run alignment is **false** for the same reason (store keys
-  can be high labeled strings).
-- The exact gap-bound identification is **impossible in this
-  framework for any wrapper design**: the distinguisher knows
-  the keys and the plaintexts, and distributions are finite
-  lists, so it checks support membership directly. Keystore
-  embedding is obstructed the same way (`embedObstruction`):
-  a non-genuine entry breaks the store-layer round trip.
+  run alignment fails for the same reason — store keys can
+  be high labeled strings.
+- **The exact gap identification is impossible for any
+  wrapper.** The distinguisher knows the keys and the
+  plaintexts, and distributions are finite lists, so it
+  checks support membership directly. Keystore embedding is
+  obstructed the same way (`embedObstruction`): a
+  non-genuine entry breaks the store-layer round trip.
   Re-encryption (Design B') restates the assumption in pure
   key-privacy form (`EncKeyReind`); it does not remove it.
-- The naive total-variation bound is **false** for arbitrary
-  distinguishers (counterexample: `pure true` vs `pure false`
-  gives a difference of 2, not 1); the provable form carries a
+- **The naive total-variation bound is false** for arbitrary
+  distinguishers (`pure true` vs `pure false` gives a
+  difference of 2, not 1); the provable form carries a
   constant factor per distinguisher. Step 3's simulation was
   first proved **vacuous** (the signing oracle was never
   invoked — `eufWrapper_advantage_zero`), then fixed by
-  routing on "first principal that has a key or is `p`". In
-  the end Step 3 is **not needed for the bound**: the EUF sum
-  is nonnegative slack, and the telescope's last-hybrid
-  identification is exact, so the gap it bridges is already 0.
-- Subject reduction (§35) is **disjunctive**: a step preserves
-  the type, *or* it is a `FetchMismatch` — `fetchValid` returns
-  an arbitrary value unconstrained by the fetch's default. The
-  repair is a store-typing invariant, still open. A genuine bug
-  was found and repaired in §35: `Term.shift` / `Term.subst`
-  treated `.fix` as a binder; it binds nothing.
-- The type-tag (§36) is **false as stated**: two whole terms of
-  the same type with the same (low-equivalent) context can have
-  comp redexes whose done-bodies have different ground types
-  (`compTypeTag_false`) — a `lam` side-term's domain type is
-  free when its bound variable is unused. The hole's type *is*
-  determined, but by the whole type plus the context plus the
-  frame types (`holeTy`); the corrected tag is proved
-  (`compTypeTag_corrected`), modulo a shared frame-type list.
+  routing on "first principal that has a key or is `p`" —
+  and in the end Step 3 turned out **not needed for the
+  bound**: the EUF sum is nonnegative slack, and the
+  telescope's last-hybrid identification is exact, so the
+  gap it bridges is already 0.
+- **Subject reduction is disjunctive** (§35): a step
+  preserves the type, *or* it is a `FetchMismatch` —
+  `fetchValid` returns an arbitrary value unconstrained by
+  the fetch's default. The repair is a store-typing
+  invariant. Along the way a genuine bug surfaced and was
+  repaired: `Term.shift` / `Term.subst` treated `.fix` as a
+  binder; it binds nothing.
+- **The type-tag is false as stated** (§36): two whole terms
+  of the same type with the same (low-equivalent) context
+  can have comp redexes whose done-bodies have different
+  ground types (`compTypeTag_false`) — a `lam` side-term's
+  domain type is free when its bound variable is unused.
+  The hole's type *is* determined, but by the whole type
+  plus the context plus the frame types (`holeTy`); the
+  corrected tag is proved (`compTypeTag_corrected`), modulo
+  a shared frame-type list.
 
 ## What remains
 
@@ -221,22 +256,53 @@ agreement `τ1 = τ2` is proved (§38, `wholeType_agree`), and
 `PlugsShareFrameTys` as stated is *not* dischargeable from
 term-level hypotheses at all (the §36.2 counterexample; the
 fix is the relational judgment `TypedAgree`, §39).
-the final reset (needs an I/A-boundedness argument);
-`ExcursionsReturn` (typing gives no step bound; `fix` admits
-nontermination); the two boundary gaps (`i = 0`
-marginalisation; the last gap needs `probB6_negligible`, the
-main reduction); the `q = 0` case; the named ppt hypotheses
+C-highness of `lcur` at the final reset (needs an
+I/A-boundedness argument); `ExcursionsReturn` (typing gives no
+step bound; `fix` admits nontermination); the boundary gaps:
+`i = 0` is now bounded by the B' wrapper
+(`hybridGap_zero_le_cpa_B`, §53, under `EncKeyReindZero`)
+and the `q = 0` case is the `i = 0` gap
+(`hybridTelescope_zero`, §53) — but
+`BoundaryGapsLeCPA_B`'s first conjunct is FALSE at `q = 0`
+(`cpaWrapperB_zero_advantage_zero`, §53: the gap is the
+whole advantage while the wrapper advantage is 0); the last
+gap is now proved in conditional form
+(`probB6_negligible_of_gapZero` /
+`probB6_negligible_of_readGap`, §53) and the four
+read-hypotheses are discharged, §55 — but only in
+conditional/slack form: `probB6_negligible_of_readGap_discharged`
+still needs `ReadTraceAgreeZero` (the §19.3 probabilistic
+Lemma B.6 content) and `ReadGapLastLeCPA` (the last read
+gap's marginalisation), and the honest final form is the F5
+slack version (`probB6_negligible_of_readGap_slack`, no
+in-range exact re-keying hypothesis — exact
+`ReadEncKeyReind` does not follow from IK-CPA); strict
+`PolyReadCount` is FALSE for arbitrary strategies, only the
+eventual form holds; the named ppt hypotheses
 (`LayerHybridBridge`, `CpaWrapperBIsPpt`,
-`CheckGapNegligible`) and the sampled-vs-exhibited EUF gap;
-exhibited EUF gap; proving the conditional `LFSimAgrees`
-from `LFStepAgreementKeylessCorrected2` (the one-step
-relational lemma plus liftings plus the joint transfer
-induction — §48 proved the projection/agreement plumbing;
-the converse of `TermClrAgree_proj_eq` is FALSE, so
-`findRedex` agreement needs a direct induction),
-`StoreSigsQueried` provenance, l.I-resolution hypothesis,
-`LFSimVerifying`, and replay negligibility for Thm 5.4;
-`CodecLength`; `AlignedPut` discharge.
+`CheckGapNegligible`) and the sampled-vs-exhibited EUF gap; the conditional `LFSimAgrees`
+is assembled, §52 (`lfSimAgrees_of_hypotheses` from the
+named bundle `LFSimAgreesHypotheses`, via the repaired
+transfer `sideCondTransferW2L` — G1 repaired by S-aware fetch
+coverage, G2 by weakening the side condition to stop at low;
+the original `SideCondTransferW2` as stated is NOT proved,
+and the earlier transfers are FALSE as stated, §50–§51; the
+check-agreement lemmas are proved conditional on
+`LFVerifyResolves`), `StoreSigsQueried` provenance (the
+as-stated form is FALSE, §51 — `storeSigsQueried_false`;
+the corrected form is proved, §54, from `CryptoCorrect` +
+`KeyPair`), `LFSimVerifying` (proved, §54), and replay
+negligibility, which is FALSE as stated (§54.3 obstruction;
+Lean refutation not yet attempted), for Thm 5.4; `CodecLength`;
+`AlignedPut` discharge. File hygiene: a Tier 1 dead-code
+deletion landed 2026-12-02 — 153 declarations, 3,535 lines,
+verified by split compilation with unchanged axiom sets; the
+file stands at 49,686 lines. (The first attempt the same day
+was blocked: the survey misclassified `mem_catKeys` and
+`mem_allAssigns` as dead — both are used by live code through
+`.mp`/`.mpr` projections the survey's reference check missed;
+the corrected re-verification also excluded `toyModel`,
+referenced by a `#check`, and `LFSimAgreesDischarge`, Tier 2.)
 
 ## Two small notes on the statements
 
@@ -271,6 +337,12 @@ lean Clio.lean     # exits 0, no errors
 lean CTAGame.lean  # exits 0, no errors
 ```
 
+The file is now ~49,700 lines; a single-file `lean
+CTAGame.lean` run needs more than 6 GB of memory (on a 6 GB
+machine it is verified by split compilation instead: the
+first ~40,000 lines compiled to an `.olean`, then the rest
+elaborated against it).
+
 There is no `sorry` anywhere. Axioms, checked with
 `#print axioms <theorem>`: the deterministic core is
 `[propext, Quot.sound]`; the main theorems
@@ -288,7 +360,35 @@ at all. The §36 tag results are `[propext]`
 `[propext, Quot.sound]`. The §47 refutation
 `lfStepAgreementKeylessCorrected_false` and the induction
 `stepPGoI_agree_keyless` are `[propext, Quot.sound]`. The
-§48 plumbing `pureStep_clrAgree` is `[propext]`.
+§48 plumbing `pureStep_clrAgree` is `[propext]`. The §49
+Lemma D results (`realStepFn_clearance_agree`,
+`stepPGo_clearance_agree_full`,
+`LFStepAgreementKeylessCorrected2Full`) are
+`[propext, Classical.choice, Quot.sound]`. The §50
+refutation `sideCondTransfer_false` and the
+check-agreement lemmas (`deserialize_keyless`,
+`valuesOf_agree`, `hasFreshHighValue_agree`) are
+`[propext, Quot.sound]`. The §51 refutations
+`storeSigsQueried_false` (`[propext]`) and
+`sideCondTransferW_false` (`[propext, Quot.sound]`) and the
+weak assembly `LFStepAgreementKeylessCorrected2FullW`
+(`[propext, Classical.choice, Quot.sound]`). The §53
+results (`hybridTelescope_zero`, `hybridGap_zero_le_cpa_B`,
+`cpaWrapperB_zero_advantage_zero`) are
+`[propext, Quot.sound]`; `probB6_negligible_of_gapZero` and
+`probB6_negligible_of_readGap` are
+`[propext, Classical.choice, Quot.sound]`. The §52 transfer
+and assembly (`sideCondTransferW2L`,
+`lfSimAgrees_of_hypotheses`, `lfBody_agree`, `lfSimProb_eq`)
+are `[propext, Classical.choice, Quot.sound]`
+(`lfSimProb_eq` needs `maxHeartbeats 800000` — its `hpre`
+rfl times out in `whnf` at the default 200k). The §55
+results (`readTelescope_of_zero`, `readGapLeCPA_of_readGapConst`,
+`uniformDiagonalReadCPA_of_cpaSecurePpt`, `polyReadCount_ev`)
+are `[propext, Quot.sound]`;
+`probB6_negligible_of_readGap_discharged` and
+`probB6_negligible_of_readGap_slack` are
+`[propext, Classical.choice, Quot.sound]`.
 
 ## What is *not* formalised (yet)
 
@@ -315,7 +415,7 @@ at all. The §36 tag results are `[propext]`
   the LIO semantics as the step function (concrete term
   language, small-step rules, ideal and real store layers,
   serialization, concrete model `lioModel`); and the reduction
-  §§13–48.
+  §§13–55.
 - `lean-toolchain` — pins Lean 4.10.0.
 
 Sources: the dissertation and the CCS 2017 paper are at
