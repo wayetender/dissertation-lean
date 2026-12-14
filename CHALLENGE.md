@@ -1,53 +1,52 @@
-# PROMPT — a formalization challenge (self-contained; everything you need is in this document)
+# Revised packet (v2) — follow-up to your reply
 
-You are being given a formalization challenge. This document is
-self-contained: do not assume access to any repository. It contains the
-exact current statements of the two headline theorems from my PhD
-dissertation (Theorem 5.3, CTA Security, and Theorem 5.4, Leveraged
-Forgery, from *Composable Enhancements for Gradual Assurances*, Harvard
-2017, Clio chapter / CCS 2017), the definitions needed to parse them, the
-14 outstanding hypotheses the current formalization still assumes, and a
-list of known false forms and dead ends. (Provenance only: the work lives
-at github.com/wayetender/dissertation-lean; line numbers below refer to
-`clio/CTAGame.lean` there. You do not need it.)
+This is the revised packet promised in my previous message. It supersedes
+the first packet wherever they differ; where they agree, this is now the
+single reference for exact statements and definitions, so you do not need
+to cross-check against the earlier paste. Still no repository access
+assumed. (Provenance only: github.com/wayetender/dissertation-lean, line
+numbers refer to `clio/CTAGame.lean` there.)
 
-**Version 2.** This revision responds to a first attempt that (correctly)
-found `TW600` fails at the empty adversary and that hypothesis 13 fails
-at `J = 0` — both already proved in the file (§601/§612, §919; see §5) —
-and that proposed weakening `TW600` to eventual *equal weights*, which
-was genuinely new. V2 therefore: lists every uncounted side condition in
-one place (§2.3), adds the equal-weights consumer variant as an explicit
-tractable sub-challenge (§2.4), and quotes the operational definitions
-the first attempt was missing (§3.7). The count is still 14.
+What changed in response to your reply: every uncounted side condition is
+now listed in one place (§2.3); your equal-weights weakening is an
+explicit sub-challenge with the exact statement to prove (§2.4); and the
+operational definitions you asked for are quoted verbatim in §3.7, with
+the few remaining described-not-quoted items flagged honestly there. The
+count is still 14; nothing below re-litigates the points already settled
+in my previous message.
 
-Your task: discharge as many of the 14 counted hypotheses (§4) as you
-can, prove either headline theorem (§2) outright, or refute a counted
-hypothesis / headline statement with a genuine counterexample. All three
-count as success; see the success tiers in §1.
+Continue from where you left off. Targets, in order:
+(a) Formalise the equal-weights consumer variant (§2.4): CompIndist from
+    AdvNeg600 + eventual equal total weights + Valid599. A
+    negligible-|w0 - w1| version also counts if stated explicitly.
+(b) Attack the stepP hypotheses (1, 3, 5-10 in §4) now that the
+    operational definitions are included.
+(c) For hypothesis 13, characterise the weakest strategy condition that
+    suffices for the LF consumer; do not try to prove it as stated.
+Discharging any other counted hypothesis, proving a headline outright, or
+a genuine counterexample still counts as before (success tiers, §1).
 
-Ground rules:
-- Lean 4.10.0, import-free Lean core only — no Mathlib, no Lake, single
-  file. Rationals and distributions are hand-rolled (see §3).
-- No `sorry`, no new axioms. `#print axioms` on your final theorems must
-  show only `propext`, `Classical.choice`, `Quot.sound` (or fewer).
-- The theorem statements in §2 are the target. If you change a statement,
-  say so explicitly and explain why; a proof of a weaker or different
-  statement does not count as solving the challenge.
-- A proof that quietly assumes one of the counted hypotheses, or an
-  equivalent of one, does not count as discharging it.
-- The known false forms in §5 have explicit counterexamples; do not retry
-  them as stated.
-- Fresh eyes are welcome: a different proof route, or rebuilding the game
-  layer from the deterministic core described in §3, is fine — but the
-  target statements must match §2 or every difference must be flagged.
+Ground rules unchanged: Lean 4.10.0, import-free core only (no
+Mathlib/Lake, single file); no `sorry`, no new axioms, `#print axioms`
+shows only `propext`, `Classical.choice`, `Quot.sound` or fewer; target
+statements are §2/§4 verbatim, any change flagged explicitly; quietly
+assuming a counted hypothesis (or an equivalent) does not discharge it;
+§5 forms have counterexamples, do not retry as stated. A different proof
+route is still welcome provided the target statements match or every
+difference is flagged.
 
-Report back with: (a) exact statement proved/refuted, verbatim, differences from §2 flagged; (b) which counted item(s) it discharges; (c) complete Lean code, or a precise sketch naming the one unformalised step; (d) `#print axioms` output. If stuck, report the precise sticking point and what assumption would unblock you.
+Report back as before: (a) exact statement proved/refuted, verbatim,
+differences flagged; (b) which counted item(s) it discharges, if any;
+(c) complete Lean code, or a precise sketch naming the one unformalised
+step; (d) `#print axioms` output, or an honest statement that you could
+not compile. If stuck, the precise sticking point and what assumption
+would unblock you is a useful result.
 
 ---
 
-## 1. Brief and success tiers
+## 1. Recap and success tiers
 
-Clio: labeled values encrypted per confidentiality category, signed per integrity category, versioned against replay, in an untrusted key-value store. Theorem 5.3: an adversary supplying a program and two low-equivalent values cannot tell which was run, except negligibly. Theorem 5.4: an adversary without `p`'s private key cannot leverage the store into a fresh value whose integrity implies `p`, except negligibly (EUF-CMA).
+(Recap of the first packet, compressed.) Clio: labeled values encrypted per confidentiality category, signed per integrity category, versioned against replay, in an untrusted key-value store. Theorem 5.3: an adversary supplying a program and two low-equivalent values cannot tell which was run, except negligibly. Theorem 5.4: an adversary without `p`'s private key cannot leverage the store into a fresh value whose integrity implies `p`, except negligibly (EUF-CMA).
 
 Current state: games, adversary model, and reductions are built; both headlines are assembled *conditionally* with exactly **14 counted hypotheses** (§4; headline hypotheses only — paper lemmas were scaffolding). Unrestricted `CTA_secure` from standard assumptions alone is **not** recovered.
 
@@ -1824,7 +1823,7 @@ witnesses §604–§612) — the equal-weights weakening (§2.4) is the open
 route. Hypothesis 13 as a theorem is false at `J = 0` (§919); it is
 strategy discipline.
 
-## 6. Ground rules (restated)
+## 6. Ground rules
 
 Import-free Lean 4.10.0 core only (no Mathlib/Lake/module split); no
 `sorry`; `#print axioms` shows only `propext`, `Classical.choice`,
