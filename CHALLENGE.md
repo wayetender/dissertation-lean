@@ -10,8 +10,11 @@ numbers refer to `clio/CTAGame.lean` there.)
 What changed in response to your reply: every uncounted side condition is
 now listed in one place (§2.3); your equal-weights weakening is an
 explicit sub-challenge with the exact statement to prove (§2.4); and the
-operational definitions you asked for are quoted verbatim in §3.7, with
-the few remaining described-not-quoted items flagged honestly there. The
+operational definitions you asked for are quoted verbatim in §3.7, and
+§3.8 adds the `Frac` order/equivalence instances, `Frac.invSuccPow`,
+and the citable `Negligible`/`absDiff`/`Dist.prob` lemma statements for
+target (a), with the few remaining described-not-quoted items flagged
+honestly in §3. The
 count is still 14; nothing below re-litigates the points already settled
 in my previous message.
 
@@ -257,7 +260,7 @@ theorem compIndist600_of_advNeg_ew600
 
 ## 3. Definitions
 
-Lean blocks are verbatim unless marked "plain English" or "PROPOSED". §3.7 (v2) quotes the operational definitions and step semantics. Still described, not quoted: `findRedexInner`, `Term.subst`/`Term.shift` (de Bruijn), `ECtx`/`plug`/`isRedex`, `decLayers`/`verifyLayers` and label wrappers, `Frac` order/equivalence instances (`≈` is cross-multiplication), `Start`/`Clr` derivation beyond §3.7, and §3.6 dependencies. Name any missing exact form precisely in your report.
+Lean blocks are verbatim unless marked "plain English" or "PROPOSED"; in §3.8, lemma statements are verbatim with proofs omitted (cite by name). §3.7 (v2) quotes the operational definitions and step semantics; §3.8 quotes the `Frac` order/equivalence instances and `Frac.invSuccPow`. Still described, not quoted: `findRedexInner`, `Term.subst`/`Term.shift` (de Bruijn), `ECtx`/`plug`/`isRedex`, `decLayers`/`verifyLayers` and label wrappers, `Start`/`Clr` derivation beyond §3.7, and §3.6 dependencies. Name any missing exact form precisely in your report.
 
 ### 3.1 Probabilities: `Frac`, `Dist`, `Negligible`, `CompIndist`
 
@@ -1428,6 +1431,169 @@ def stepP {Msg Signature PubKey PrivKey : Type}
 (CTAGame.lean lines 3231–3232, 3240, 3286–3330, 3337–3344, 3348–3355, 3358–3365, 3373–3384.)
 
 `pureStep ell c r` (signature above; body described, not quoted) is the standard LIO pure-step function: beta/fix/if/ret/bind reductions, `label`/`unlabel`/`lowerClearance`/`toLabeled`/`comp` with `labelLeDec` premise checks (joining the current label on `unlabel`, restoring saved labels on `comp` completion), `labelOf`/`getLabel`/`getClearance`/`joinOp`/`meetOp`; `none` for non-pure redexes (store/fetch, handled in `realStepFn`) or failed premises; every successful pure step emits `.skip`.
+
+
+### 3.8 Equal-weights toolkit: `Frac` order/equivalence and citable lemmas (added for target (a))
+
+The definitions you asked for, verbatim. `Frac.absDiff`/`Frac.mul`/`Frac.add`/`Frac.sub` and `Dist.prob`/`Dist.bind`/`Dist.totalWeight` are already verbatim in §3.7; `ctaAdvantage` is verbatim in §3.4. The remaining pieces (inside `namespace Frac` in the file):
+
+```lean
+def invSuccPow (n c : Nat) : Frac :=
+  ⟨1, (n + 1) ^ c, Nat.pos_pow_of_pos c (Nat.succ_pos n)⟩
+
+instance : LT Frac where
+  lt a b := a.num * b.den < b.num * a.den
+
+instance : HasEquiv Frac where
+  Equiv a b := a.num * b.den = b.num * a.den
+
+instance : LE Frac where
+  le a b := a.num * b.den ≤ b.num * a.den
+```
+
+(CTAGame.lean lines 290–291, 311–312, 344–345, 449–450. So `a < b` iff `a.num * b.den < b.num * a.den`, `a ≤ b` iff `a.num * b.den ≤ b.num * a.den`, `a ≈ b` iff `a.num * b.den = b.num * a.den`, and `Frac.invSuccPow n c = 1/(n+1)^c`.)
+
+Existing lemmas you may cite by name — statements verbatim, proofs omitted. First batch inside `namespace Frac` (so cite as e.g. `Frac.equiv_trans`, `Frac.add_congr`, `Frac.absDiff_triangle`):
+
+```lean
+theorem equiv_refl (a : Frac) : a ≈ a := rfl
+
+theorem equiv_symm {a b : Frac} (h : a ≈ b) : b ≈ a := h.symm
+
+theorem equiv_of_eq {a b : Frac} (h : a = b) : a ≈ b := by
+
+theorem equiv_trans {a b c : Frac} (hab : a ≈ b) (hbc : b ≈ c) : a ≈ c := by
+
+theorem add_congr {a a' b b' : Frac} (ha : a ≈ a') (hb : b ≈ b') :
+    add a b ≈ add a' b' := by
+
+theorem mul_congr {a a' b b' : Frac} (ha : a ≈ a') (hb : b ≈ b') :
+    mul a b ≈ mul a' b' := by
+
+theorem mul_add_equiv (w a b : Frac) :
+    mul w (add a b) ≈ add (mul w a) (mul w b) := by
+
+theorem mul_zero_equiv (w : Frac) : mul w zero ≈ zero := by
+
+theorem absDiff_comm (a b : Frac) : absDiff a b = absDiff b a := by
+
+theorem le_refl (a : Frac) : a ≤ a := Nat.le_refl _
+
+theorem le_of_lt {a b : Frac} (h : a < b) : a ≤ b := Nat.le_of_lt h
+
+theorem le_trans {a b c : Frac} (hab : a ≤ b) (hbc : b ≤ c) : a ≤ c := by
+
+theorem lt_of_le_of_lt {a b c : Frac} (hab : a ≤ b) (hbc : b < c) :
+    a < c := by
+
+theorem lt_of_lt_of_le {a b c : Frac} (hab : a < b) (hbc : b ≤ c) :
+    a < c := by
+
+theorem add_lt_add {a b c d : Frac} (h1 : a < b) (h2 : c < d) :
+    add a c < add b d := by
+
+theorem absDiff_triangle (a b c : Frac) :
+    absDiff a c ≤ add (absDiff a b) (absDiff b c) := by
+```
+
+(CTAGame.lean lines 347, 349, 351, 355, 366–367, 382–383, 392–393, 400, 405, 452, 454, 467, 478–479, 492–493, 507–508, 624–625.)
+
+Second batch, already fully qualified in the file:
+
+```lean
+theorem Frac.mul_comm (a b : Frac) : Frac.mul a b = Frac.mul b a := by
+
+theorem Frac.add_le_add {a b c d : Frac} (hab : a ≤ b) (hcd : c ≤ d) :
+    Frac.add a c ≤ Frac.add b d := by
+
+theorem Frac.le_of_equiv {a b : Frac} (h : a ≈ b) : a ≤ b := Nat.le_of_eq h
+
+theorem Frac.equiv_of_le_le {a b : Frac} (h1 : a ≤ b) (h2 : b ≤ a) :
+    a ≈ b := Nat.le_antisymm h1 h2
+
+theorem Frac.absDiff_self_equiv_zero (a : Frac) :
+    Frac.absDiff a a ≈ Frac.zero := by
+
+theorem Frac.absDiff_self_le_zero (a : Frac) :
+    Frac.absDiff a a ≤ Frac.zero :=
+
+theorem Frac.absDiff_congr_right {a b b' : Frac} (h : b ≈ b') :
+    Frac.absDiff a b ≈ Frac.absDiff a b' := by
+
+theorem Frac.zero_le_absDiff (a b : Frac) : Frac.zero ≤ Frac.absDiff a b := by
+
+theorem Frac.absDiff_congr {a a' b b' : Frac} (ha : a ≈ a') (hb : b ≈ b') :
+    Frac.absDiff a b ≈ Frac.absDiff a' b' := by
+
+theorem Frac.mul_le_mul_left {w a b : Frac} (h : a ≤ b) :
+    Frac.mul w a ≤ Frac.mul w b := by
+
+theorem Frac.mul_le_mul_right {w a b : Frac} (h : a ≤ b) :
+    Frac.mul a w ≤ Frac.mul b w := by
+
+theorem Frac.absDiff_le_iff {a b c : Frac} :
+    Frac.absDiff a b ≤ c ↔ a ≤ Frac.add b c ∧ b ≤ Frac.add a c := by
+
+theorem Frac.add_mul_equiv (a b w : Frac) :
+    Frac.mul (Frac.add a b) w ≈ Frac.add (Frac.mul a w) (Frac.mul b w) := by
+
+theorem Frac.absDiff_add_mul_le {p q r s a b0 : Frac}
+    (hpr : Frac.add p r ≈ Frac.one) (hqs : Frac.add q s ≈ Frac.one)
+    (h : p ≤ q) :
+    Frac.absDiff (Frac.add (Frac.mul p a) (Frac.mul r b0))
+        (Frac.add (Frac.mul q a) (Frac.mul s b0)) ≤
+      Frac.mul (Frac.add a b0) (Frac.absDiff p q) := by
+```
+
+(CTAGame.lean lines 8383, 8393–8394, 8421, 8424–8425, 8428–8429, 8438–8439, 8445–8446, 9581, 21196–21197, 23149–23150, 23159–23160, 23337–23338, 23421–23422, 23454–23459. Note `Frac.absDiff_add_mul_le` is the existing triangle-style bound, but it assumes both weight-splits `≈ 1`; your route needs the version without that, which is the new work.)
+
+`Negligible` closure, citable by name:
+
+```lean
+theorem negligible_mono {f g : Nat → Frac} (h : ∀ n, f n ≤ g n)
+    (hg : Negligible g) : Negligible f := by
+
+theorem negligible_add {f g : Nat → Frac} (hf : Negligible f)
+    (hg : Negligible g) :
+    Negligible fun n => Frac.add (f n) (g n) := by
+
+theorem negligible_zero : Negligible fun _ : Nat => Frac.zero := by
+
+theorem negligible_mul_const {f : Nat → Frac} {C : Frac} (hf : Negligible f) :
+    Negligible fun n => Frac.mul C (f n) := by
+
+theorem negligible_mono_eventual571 {f g : Nat → Frac}
+    (h : ∃ N : Nat, ∀ n : Nat, N ≤ n → f n ≤ g n)
+    (hg : Negligible g) : Negligible f := by
+```
+
+(CTAGame.lean lines 864–865, 874–876, 1326, 23289–23290, 265581–265583. In particular `negligible_mul_const` is exactly your scaling lemma: constant factor `C`, threshold `max N C.num`, using `c+1` to absorb it — reuse it rather than reproving.)
+
+`Dist` probability lemmas, citable by name:
+
+```lean
+theorem Dist.prob_le_totalWeight (l : Dist α) (p : α → Bool) :
+    Dist.prob l p ≤ Dist.totalWeight l := by
+
+theorem Dist.prob_not_add (l : Dist Bool) :
+    Frac.add (Dist.prob l (fun b => b)) (Dist.prob l (fun b => !b)) ≈
+      Dist.totalWeight l := by
+
+theorem Dist.prob_bind_bool (X : Dist Bool) (D : Bool → Dist Bool) (p : Bool → Bool) :
+    Dist.prob (Dist.bind X D) p ≈
+      Frac.add (Frac.mul (Dist.prob X (fun b => b)) (Dist.prob (D true) p))
+        (Frac.mul (Dist.prob X (fun b => !b)) (Dist.prob (D false) p)) := by
+
+theorem Dist.absDiff_prob_bind_le (X Y : Dist Bool) (D : Bool → Dist Bool)
+    (hX : Dist.totalWeight X ≈ Frac.one) (hY : Dist.totalWeight Y ≈ Frac.one) :
+    Frac.absDiff (Dist.prob (Dist.bind X D) (fun b => b))
+        (Dist.prob (Dist.bind Y D) (fun b => b)) ≤
+      Frac.mul (Frac.add (Dist.prob (D true) (fun b => b))
+          (Dist.prob (D false) (fun b => b)))
+        (Frac.absDiff (Dist.prob X (fun b => b)) (Dist.prob Y (fun b => b))) := by
+```
+
+(CTAGame.lean lines 23553–23554, 23560–23562, 23595–23598, 23657–23663. `Dist.prob_bind_bool` is your step 1 already proved, in the `q_X` form: false-mass `Dist.prob X (fun b => !b)`, no truncated subtraction. `Dist.prob_not_add` is your step 2. `Dist.absDiff_prob_bind_le` is the existing consumer bound whose `≈ 1` hypotheses your version drops.)
 
 ## 4. The 14 counted outstanding hypotheses (full verbatim statements)
 
