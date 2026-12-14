@@ -11,6 +11,15 @@ list of known false forms and dead ends. (Provenance only: the work lives
 at github.com/wayetender/dissertation-lean; line numbers below refer to
 `clio/CTAGame.lean` there. You do not need it.)
 
+**Version 2.** This revision responds to a first attempt that (correctly)
+found `TW600` fails at the empty adversary and that hypothesis 13 fails
+at `J = 0` — both already proved in the file (§601/§612, §919; see §5) —
+and that proposed weakening `TW600` to eventual *equal weights*, which
+was genuinely new. V2 therefore: lists every uncounted side condition in
+one place (§2.3), adds the equal-weights consumer variant as an explicit
+tractable sub-challenge (§2.4), and quotes the operational definitions
+the first attempt was missing (§3.7). The count is still 14.
+
 Your task: discharge as many of the 14 counted hypotheses (§4) as you
 can, prove either headline theorem (§2) outright, or refute a counted
 hypothesis / headline statement with a genuine counterexample. All three
@@ -32,34 +41,15 @@ Ground rules:
   layer from the deterministic core described in §3, is fine — but the
   target statements must match §2 or every difference must be flagged.
 
-Report back with: (a) the exact statement you proved or refuted, verbatim,
-with any difference from §2 flagged explicitly; (b) which counted
-item(s) it discharges, if any; (c) the complete Lean code, or a precise
-proof sketch identifying the one step you could not formalise; (d) the
-`#print axioms` output. If you get stuck, report the precise point where
-you got stuck and what additional assumption would unblock you — that is
-also a useful result.
+Report back with: (a) exact statement proved/refuted, verbatim, differences from §2 flagged; (b) which counted item(s) it discharges; (c) complete Lean code, or a precise sketch naming the one unformalised step; (d) `#print axioms` output. If stuck, report the precise sticking point and what assumption would unblock you.
 
 ---
 
 ## 1. Brief and success tiers
 
-Clio extends LIO-style information-flow control with an untrusted key-value
-store: labeled values are encrypted per confidentiality category and signed
-per integrity category, serialized with version numbers against replay, and
-decrypted/verified on fetch. Theorem 5.3 (CTA security) says an adversary
-who supplies a program and two low-equivalent labeled values cannot tell
-which value was run, except negligibly. Theorem 5.4 (leveraged forgery)
-says an adversary who does not hold principal `p`'s private key cannot
-leverage the store into producing a fresh value whose integrity implies
-`p`, except negligibly, assuming EUF-CMA security of the signature scheme.
+Clio: labeled values encrypted per confidentiality category, signed per integrity category, versioned against replay, in an untrusted key-value store. Theorem 5.3: an adversary supplying a program and two low-equivalent values cannot tell which was run, except negligibly. Theorem 5.4: an adversary without `p`'s private key cannot leverage the store into a fresh value whose integrity implies `p`, except negligibly (EUF-CMA).
 
-Current state: the games, adversary model, and reductions are built; both
-headline theorems are assembled *conditionally*, with exactly **14 counted
-outstanding hypotheses** (§4; only hypotheses of the two headline theorems
-count — paper lemmas were proof scaffolding and are not counted).
-Unrestricted `CTA_secure` from standard assumptions alone is **not**
-recovered; the conditional frontier in §2 is the honest current state.
+Current state: games, adversary model, and reductions are built; both headlines are assembled *conditionally* with exactly **14 counted hypotheses** (§4; headline hypotheses only — paper lemmas were scaffolding). Unrestricted `CTA_secure` from standard assumptions alone is **not** recovered.
 
 What success looks like, in increasing order:
 
@@ -70,6 +60,10 @@ What success looks like, in increasing order:
    hypotheses that are standard cryptographic assumptions (CPA / IK-CPA /
    EUF-CMA security, crypto correctness) plus explicitly listed side
    conditions — nothing else smuggled in.
+1b. The equal-weights sub-challenge (§2.4): formalise the consumer
+   variant replacing `TW600` by eventual equal total weights. This is
+   smaller than discharging a counted hypothesis and counts as success
+   on its own.
 3. A genuine counterexample to a counted hypothesis or to a headline
    statement as formalised, with the exact point of failure identified.
    Several earlier statement forms turned out false (see §5).
@@ -97,8 +91,7 @@ def CTA_secure549 {Msg Signature PubKey PrivKey : Type}
   CompIndist (fun n => ctaExperiment (lioModel cs codec) P0 A ps j n false)
     (fun n => ctaExperiment (lioModel cs codec) P0 A ps j n true)
 ```
-(CTAGame.lean lines 257386–257398.)
-
+(lines 257386–257398)
 This is proved from the two-conjunct §600 bundle
 `CTAPptHypothesesM2_600 := AdvNeg600 ∧ TW600` by
 `cta_secure549_of_bundleM2_600`, where:
@@ -141,16 +134,7 @@ def Valid599 {Msg Signature PubKey PrivKey : Type}
       ((lioModel cs codec).authorityOf P0) c
 ```
 
-Plain English: fix a cryptosystem, codec, adversary `A`, initial keystore
-`P0`, protected principals `ps`, and step count `j`. If every choice `A`
-can return is valid (the two labeled values are low-equivalent w.r.t.
-`P0`'s authority), then the two experiments — run `A`'s program with value
-0 vs. value 1 for `j` steps in the real LIO/store semantics, hand the
-observed trace to `A`'s distinguisher — are computationally
-indistinguishable in the security parameter `n`. The counted content lives
-inside supplying `AdvNeg600` (advantage negligibility, via the hybrid/CPA
-reduction) and `TW600` (the experiments are eventually proper
-distributions); the assembly from those two is proved.
+Plain English: if every choice `A` returns is valid (low-equivalent values w.r.t. `P0`'s authority), the two experiments (run `A`'s program with value 0 vs 1, hand the trace to `A`'s distinguisher) are indistinguishable in `n`. Counted content: supplying `AdvNeg600` and `TW600`; assembly is proved.
 
 ### 2.2 Theorem 5.4 — Leveraged forgery, frontier form (§602)
 
@@ -174,8 +158,7 @@ def LFBound602 {Msg Signature PubKey PrivKey : Type}
           (Dist.prob (lfReplayExperimentGen cs codec A P0 p j j' n)
             (fun b => b)))
 ```
-(CTAGame.lean lines 283274–283291.)
-
+(lines 283274–283291)
 and the headline consumer, proved (proof by eventual monotonicity from
 `LFBound602`; statement verbatim, proof omitted):
 
@@ -192,8 +175,7 @@ theorem lfSecureFresh602_at {Msg Signature PubKey PrivKey : Type}
       Dist.prob (leveragedForgeryExperiment (lioModelPk539 cs codec)
         P0 A p j j' n) (fun b => b)
 ```
-(CTAGame.lean lines 283329–283338; signature only.)
-
+(lines 283329–283338; signature only)
 Plain English: if `p` is fresh (no entry in the initial keystore `P0` —
 hypothesis 14 in §4, and the headline is *false* without it), then the
 probability that the adversary wins the leveraged-forgery game is
@@ -201,13 +183,82 @@ negligible. The win probability is bounded by an EUF-CMA wrapper advantage
 plus a replay-experiment probability, and that sum is negligible. The
 counted content lives inside supplying `LFBound602`.
 
+
+### 2.3 Uncounted side conditions — the complete list
+
+The 14 counted hypotheses (§4) are not the only assumptions in play.
+Everything else the frontier assembly uses is listed here, in one place.
+None of these is counted, for the reason given; a proof that needs
+anything beyond this list plus §4 must flag it as a new assumption.
+
+*Properness (total weight ≈ 1).* `Dist` weights are arbitrary rationals,
+so properness is never automatic. Supplying `TW600` as stated needs,
+beyond counted hypotheses 11–12 (which cover only the step-weight part,
+guarded by `1 ≤ hybridCount` and valid choices):
+  (i) eventual properness of key generation,
+      `totalWeight (genKeystoreOf cs ps n) ≈ 1` for large `n`;
+  (ii) adversary properness, `∀ pubs, totalWeight (A pubs) ≈ 1`;
+  (iii) guess properness, `∀ R, totalWeight (A2 R) ≈ 1` for the
+      distinguisher `A2` in each choice `A` returns.
+These three are named essential in the file (§604 `tw604_of_components`,
+§608 `tw608_of_primitives`: "none in the bundles, each essential").
+`TW600` quantifies over *all* `A` with no properness guard, and indeed
+fails at the empty adversary `A := fun _ => []` (§601 `tw601_not_empty`;
+the empty adversary is even ppt, §612 `ppt612_adv601_not_supply`), while
+`Valid599` (choice-validity only) holds there vacuously and
+`CTA_secure549`/`AdvNeg600` hold. Hypotheses 1, 3–12 are vacuous or
+guarded-false at the empty adversary (`hybridCount = readCount = 0`);
+hypothesis 2 is scheme-only (below). The equal-weights variant (§2.4)
+is designed to make (i)–(iii) unnecessary.
+
+*Scheme well-formedness (counted, but side conditions in substance).* Hypotheses 2 and 12 are scheme/codec properties: 12 follows from global enc/sign properness `CryptoWeight294` (§3.7); 2 is length regularity, not implied by CPA (random padding). They stay counted under the headline-hypotheses rule — reclassifying is relabelling, not discharge. Note the asymmetry: enc/sign properness is counted (12), gen/adversary/guess properness is not.
+
+*Standard assumptions.* CPA/IK-CPA, EUF-CMA, and crypto correctness (decrypt-inverts-encrypt, verify-accepts-signatures at genuine key pairs) are assumed as usual (§3.4–3.5), not counted. `Cryptosystem` carries no properness/length fields.
+
+*Validity/freshness.* `Valid599` is an antecedent, not counted. Freshness is counted (14; headline false without it). Hypothesis 13, even `SupportsAt595`-guarded, fails at `J = 0`, `Q = []`, `S := fun _ => []` (§919) — strategy discipline, not a theorem.
+
+*Adversary model.* Budget-based ppt, existential cost model (§3.5, vacuous in the trivial direction); `CompIndist` over all distinguishers (§3.1); `Start(P) ⊑ Clr(P)` needs a private key (§5); step fuel 1024 is not in the paper (§3.7).
+
+### 2.4 Sub-challenge: the equal-weights consumer variant
+
+`TW600` is stronger than the consumer needs. The current consumer (`compIndist600_of_conjuncts` via `Dist.absDiff_prob_bind_le`) assumes both weights `≈ 1`, but with `p_X = Pr[X = true]`, `w_X = totalWeight X`: `Pr[bind X D = true] ≈ p_X·Pr[D true] + (w_X − p_X)·Pr[D false]` (`Dist.prob_bind_bool`, `Dist.prob_not_add`), so the difference is bounded by constants times `|p_false − p_true|` and `|w_false − w_true|`; `negligible_mul_const`/`negligible_add` absorb constants. Eventual equal weights suffice — strictly weaker (holds at the empty adversary), eliminating §2.3 (i)–(iii) from this route. No equal-weights lemma exists in the file yet:
+
+```lean
+-- PROPOSED (not in the file): the equal-weights replacement for TW600.
+def EW600 {Msg Signature PubKey PrivKey : Type}
+    [DecidableEq Msg]
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature)
+    (A : CTAAdversary (lioModel cs codec))
+    (P0 : Keystore PubKey PrivKey) (ps : List String) (j : Nat) :
+    Prop :=
+  ∃ N0 : Nat, ∀ n : Nat, N0 ≤ n →
+    Dist.totalWeight (ctaExperiment (lioModel cs codec) P0 A ps j n false) ≈
+      Dist.totalWeight (ctaExperiment (lioModel cs codec) P0 A ps j n true)
+```
+
+```lean
+-- PROPOSED (not in the file): the consumer variant to prove.
+-- A negligible-|w_false - w_true| hypothesis in place of EW600 also
+-- counts, if you state it explicitly.
+theorem compIndist600_of_advNeg_ew600
+    {Msg Signature PubKey PrivKey : Type} [DecidableEq Msg]
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature)
+    (A : CTAAdversary (lioModel cs codec))
+    (P0 : Keystore PubKey PrivKey) (ps : List String) (j : Nat)
+    (hAdv : AdvNeg600 cs codec A P0 ps j)
+    (hEW : EW600 cs codec A P0 ps j)
+    (hvalid : Valid599 cs codec A P0) :
+    CompIndist (fun n => ctaExperiment (lioModel cs codec) P0 A ps j n false)
+      (fun n => ctaExperiment (lioModel cs codec) P0 A ps j n true)
+```
+
+(Statement to prove, shown without proof.) Supplying `EW600` from the counted hypotheses is a further step; the consumer variant alone counts (tier 1b).
+
 ## 3. Definitions
 
-All Lean blocks in this section are verbatim from CTAGame.lean unless
-marked "plain English". Deeper primitives of the concrete semantics
-(the step function, store/fetch rules, version map) are described in
-plain English at the end of the section; everything named in §2 and §4
-is defined verbatim here or in §3.6.
+Lean blocks are verbatim unless marked "plain English" or "PROPOSED". §3.7 (v2) quotes the operational definitions and step semantics. Still described, not quoted: `findRedexInner`, `Term.subst`/`Term.shift` (de Bruijn), `ECtx`/`plug`/`isRedex`, `decLayers`/`verifyLayers` and label wrappers, `Frac` order/equivalence instances (`≈` is cross-multiplication), `Start`/`Clr` derivation beyond §3.7, and §3.6 dependencies. Name any missing exact form precisely in your report.
 
 ### 3.1 Probabilities: `Frac`, `Dist`, `Negligible`, `CompIndist`
 
@@ -241,17 +292,7 @@ def CompIndist (X Y : Nat → Dist Bool) : Prop :=
       (Dist.prob (Dist.bind (Y n) D) (fun b => b))
 ```
 
-Plain English: `Dist α` is a finite weighted list of outcomes.
-`Dist.prob d P` is the total weight of outcomes satisfying `P`;
-`Dist.totalWeight d` is the sum of all weights and must be `≈ Frac.one`
-for a proper distribution — a real obligation, not automatic (junk
-weights were an early obstruction). `Negligible f` means
-`∀ c, ∃ N, ∀ n ≥ N, f n < 1/(n+1)^c`. `CompIndist X Y` means: for every
-distinguisher `D : Bool → Dist Bool`, the advantage
-`|Pr[D(X_n)=1] − Pr[D(Y_n)=1]|` is negligible. Note: the paper quantifies
-over non-uniform ppt distinguishers; here the quantifier ranges over
-*all* distinguishers in the model, and ppt-ness is carried on the
-adversary side (§3.5). Flag it if your route changes this.
+Plain English: `Dist.prob d P` is the weight of outcomes satisfying `P`; `totalWeight` must be `≈ 1` for a proper distribution (a real obligation). `Negligible f`: eventually below every `1/(n+1)^c`. `CompIndist` quantifies over *all* distinguishers `D`, not only ppt ones; ppt-ness is on the adversary side (§3.5).
 
 ### 3.2 Cryptosystem and codec
 
@@ -305,13 +346,7 @@ def deserialize {Msg Signature PubKey PrivKey : Type}
           else none
 ```
 
-Plain English: `cs.enc`/`cs.dec`/`cs.sign`/`cs.verify` are the scheme
-operations (distributions over ciphertexts/signatures, key generation
-`cs.keygen`); `cs.len` is a length function. A `Codec` bundles/unbundles
-serialized messages (`codec.encode`, `codec.bundle`, `codec.unbundle`,
-`codec.decode`); `serialize` encrypts per confidentiality category and
-signs per integrity category, with a version number against replay;
-`deserialize` is the inverse check on fetch.
+Plain English: `serialize` signs per integrity category then encrypts per confidentiality category, with a version number; `deserialize` is the inverse check on fetch.
 
 ### 3.3 Labels, formulas, keystores (deterministic core)
 
@@ -398,21 +433,7 @@ def privPrins {PubKey PrivKey : Type} (P : Keystore PubKey PrivKey) :
   (P.filter (fun e => e.2.2.isSome)).map Prod.fst
 ```
 
-Plain English: principals are strings; a clause is a disjunction of
-principals, a CNF formula a conjunction of clauses; `imp F G` is semantic
-implication (every assignment satisfying `F` satisfies `G`); `cand` is
-conjunction (list append), `cor` disjunction (pairwise clause union).
-Labels are DC-label triples ⟨C, I, A⟩ (confidentiality, integrity,
-availability); `labelLe` is can-flow-to, `labelJoin`/`labelMeet` are
-lub/glb. A `Keystore` is an association list from principals to optional
-public/private key pairs; `P.lookup p` is list lookup. `Start(P)` /
-`Clr(P)` (plain English): the starting label and clearance derived from
-the keystore's min/max formulas over principals with/without private
-keys; `authorityOf` in the concrete model is `authorityLabel`, the label
-of what the keystore's holder is cleared to see. Known correction:
-Lemma B.9 (starting label is a floor) holds only under the
-logical-equivalence reading of the strict order, and
-`Start(P) ⊑ Clr(P)` needs a private-key side condition (see §5).
+Plain English: `imp` is semantic implication; `cand`/`cor` are conjunction/disjunction of CNF formulas; labels are ⟨C, I, A⟩ triples, `labelLe` is can-flow-to. `P.lookup p` is association-list lookup. Lemma B.9 holds only under the logical-equivalence reading; `Start(P) ⊑ Clr(P)` needs a private-key side condition (§5).
 
 ### 3.4 The model interface and the games
 
@@ -548,22 +569,7 @@ def lfReplayExperimentGen {Msg Signature PubKey PrivKey : Type} [DecidableEq Msg
     lfReplayExperiment cs codec A P0 p j j' n pk (cs.sign sk))
 ```
 
-Plain English: a `ClioModel` packages the language (terms, labeled
-values, store strategies, traces) and semantics (`step`: run a term for
-`j` steps under a store strategy, producing a distribution over
-distributions over observed traces — the inner distribution is the
-store/adversary interaction). The CTA experiment: generate fresh keys for
-`ps` at parameter `n`, combine with `P0`, let `A` see the public keys and
-return a choice `(t, v0, v1, S, A2)` (program, two labeled values, store
-strategy, distinguisher), run `t` applied to `v_b` for `j` steps under
-strategy `S`, feed the observed trace to `A2`. Choice validity
-(low-equivalence of `v0`, `v1` w.r.t. the authority label) is a side
-condition on the theorem, not checked inside the experiment. The
-leveraged-forgery experiment: generate a fresh key for `p`, adversary
-runs a program for `j` steps (high run), then a second program for `j'`
-steps starting from `Start(P0)` (low run); adversary wins iff the low
-trace contains a fresh high-integrity value (label integrity implying
-`p`) not present in the high trace (`freshHighValue` field of the model).
+Plain English: CTA experiment: generate keys for `ps`, `A` sees public keys and returns `(t, v0, v1, S, A2)`, run `t` on `v_b` for `j` steps under strategy `S`, feed trace to `A2`. Validity is a side condition, not checked inside. LF experiment: high run from `Start(P)`, low run from `Start(P0)`; win iff the low trace has a fresh high-integrity value implying `p`.
 
 ### 3.5 The concrete model and the ppt adversary model
 
@@ -685,18 +691,7 @@ def lioModelPk539 {Msg Signature PubKey PrivKey : Type}
   freshHighValue := fun P p R R' => hasFreshHighValuePk539 cs codec P p R R'
 ```
 
-Plain English: `lioModel cs codec` is the concrete LIO term language with
-real store semantics: labeled values are `Val × Label`; the store
-strategy is a function from distributions over interaction lists
-(`RealInt Msg`: store puts/gets with serialized messages) to
-distributions over interaction lists; `step` executes the term with
-current label/clearance, `store` serializes via §3.2 into the untrusted
-store, `fetch` deserializes and checks version numbers (replay/missing
-cases modelled). `lioModelPk539` is its pk-only corrected variant used
-on the LF side. The full step function is several hundred lines and is
-the one piece given here only in plain English; if your route needs its
-exact form, say so and it can be supplied — or rebuild it from the
-paper's Fig. 6–7 semantics and flag any difference.
+Plain English: `lioModel` is the concrete model (`step := stepP`, §3.7); `lioModelPk539` is its public-key variant for the LF headline.
 
 Adversary model — budget-based ppt. There is no machine model. A cost
 model assigns each adversary/strategy/distinguisher a budget function of
@@ -1104,13 +1099,343 @@ def StrategyReachStorePBoundary919
       (S rc.inters).map Prod.fst ≠ []
 ```
 
+
+### 3.7 Operational definitions (added in v2, verbatim)
+
+`Frac` operations (inside `namespace Frac` in the file; `Frac.zero` and
+`Frac.one` are `⟨0, 1, _⟩` and `⟨1, 1, _⟩`):
+
+```lean
+def add (a b : Frac) : Frac :=
+  ⟨a.num * b.den + b.num * a.den, a.den * b.den, Nat.mul_pos a.den_pos b.den_pos⟩
+
+def mul (a b : Frac) : Frac :=
+  ⟨a.num * b.num, a.den * b.den, Nat.mul_pos a.den_pos b.den_pos⟩
+
+def sub (a b : Frac) : Frac :=
+  ⟨a.num * b.den - b.num * a.den, a.den * b.den, Nat.mul_pos a.den_pos b.den_pos⟩
+
+def absDiff (a b : Frac) : Frac :=
+  if a.num * b.den ≤ b.num * a.den then sub b a else sub a b
+```
+(CTAGame.lean lines 294–295, 298–299, 303–304, 307–308.)
+
+
+`Dist` operations (inside `namespace Dist`; `Dist α` is `List (α × Frac)`):
+
+```lean
+def pure (a : α) : Dist α := [(a, Frac.one)]
+
+def bind (d : Dist α) (f : α → Dist β) : Dist β :=
+  List.bind d fun (a, w) => List.map (fun (b, w') => (b, Frac.mul w w')) (f a)
+
+
+def prob (d : Dist α) (p : α → Bool) : Frac :=
+  (List.filter (fun (a, _) => p a) d).foldr (fun (_, w) acc => Frac.add w acc) Frac.zero
+
+def totalWeight (d : Dist α) : Frac :=
+  d.foldr (fun (_, w) acc => Frac.add w acc) Frac.zero
+
+```
+(CTAGame.lean lines 682, 686–688, 692–693, 698–700.)
+
+
+Category keys and layered crypto:
+
+```lean
+def catKey {PubKey PrivKey : Type} (P : Keystore PubKey PrivKey)
+    (cl : Clause) : Option (PubKey × PrivKey) :=
+  match cl with
+  | [] => none
+  | p :: rest =>
+      match P.lookup p with
+      | some (pk, some sk) => some (pk, sk)
+      | _ => catKey P rest
+
+def catKeys {PubKey PrivKey : Type} (P : Keystore PubKey PrivKey)
+    (cls : List Clause) : List (PubKey × PrivKey) :=
+  cls.filterMap (catKey P)
+
+def encLayers {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey) :
+    List (PubKey × PrivKey) → Msg → Dist Msg
+  | [], m => Dist.pure m
+  | (pk, _sk) :: rest, m => Dist.bind (cs.enc pk m) (encLayers cs rest)
+
+def signLayers {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey) :
+    List (PubKey × PrivKey) → Msg → Dist (List Signature)
+  | [], _m => Dist.pure []
+  | (_pk, sk) :: rest, m =>
+      Dist.bind (cs.sign sk m) fun s =>
+        Dist.bind (signLayers cs rest m) fun ss =>
+          Dist.pure (s :: ss)
+
+def encForLabel {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (P : Keystore PubKey PrivKey) (l : Label) : Msg → Dist Msg :=
+  encLayers cs (catKeys P l.C)
+
+def signForLabel {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (P : Keystore PubKey PrivKey) (l : Label) : Msg → Dist (List Signature) :=
+  signLayers cs (catKeys P l.I)
+```
+(CTAGame.lean lines 2648–2655, 2659–2661, 2688–2692, 2763–2770, 2817–2820, 2827–2830.)
+
+`decLayers`/`verifyLayers`/`decForLabel`/`verifyForLabel` are the obvious inverses: decrypt layers in reverse order with the private keys; verify a signature list against the integrity keys, `true` on the empty list, `false` if signatures run out (described, not quoted).
+
+
+Global weight conditions referenced in §2.3:
+
+```lean
+def CryptoWeight294 {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey) : Prop :=
+  (∀ (pk : PubKey) (m : Msg),
+    Dist.totalWeight (cs.enc pk m) ≈ Frac.one) ∧
+  (∀ (sk : PrivKey) (m : Msg),
+    Dist.totalWeight (cs.sign sk m) ≈ Frac.one)
+```
+(lines 142244–142249)
+(`StrategyWeight294` is already quoted in §3.6.)
+
+
+Hybrid/read counts and positions:
+
+```lean
+def hybridCount {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature)
+    (A : CTAAdversary (lioModel cs codec)) (P0 : Keystore PubKey PrivKey)
+    (ps : List String) (j n : Nat) : Nat :=
+  max (maxHybridPositions ((lioModel cs codec).authorityOf P0)
+        (ctaTraceDist (lioModel cs codec) P0 A ps j n false))
+    (maxHybridPositions ((lioModel cs codec).authorityOf P0)
+        (ctaTraceDist (lioModel cs codec) P0 A ps j n true))
+
+def readCount {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature)
+    (A : CTAAdversary (lioModel cs codec)) (P0 : Keystore PubKey PrivKey)
+    (ps : List String) (j n : Nat) : Nat :=
+  max (maxReadPositions (ctaTraceDist (lioModel cs codec) P0 A ps j n false))
+    (maxReadPositions (ctaTraceDist (lioModel cs codec) P0 A ps j n true))
+
+def nthHybridPosition {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (P : Keystore PubKey PrivKey) (ell : Label) (R : List (RealInt Msg))
+    (i : Nat) : Option (Nat × Nat × Label × Val × Msg) :=
+  nthHybridPositionGo cs P (secretPuts ell R) i
+
+def readPutIndexOf {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (P : Keystore PubKey PrivKey) (R : List (RealInt Msg))
+    (i : Nat) : Option Nat :=
+  putIndexOfGo cs P (readPuts R) i
+```
+(CTAGame.lean lines 6820–6828, 39211–39217, 6917–6921, 41929–41933.)
+
+(`nthHybridPositionGo`, under `nthHybridPosition`, walks the secret puts counting layers per put; `readPutIndexOf` mirrors it over readable puts via `putIndexOfGo` — described, not quoted.)
+
+
+LF prefix and replay experiment:
+
+```lean
+def lfPrefix {Msg Signature PubKey PrivKey : Type} [DecidableEq Msg]
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature)
+    (A : LFAdversary (lioModel cs codec)) (P0 : Keystore PubKey PrivKey)
+    (p : Principal) (j j' n : Nat) (pk : PubKey)
+    (oracle : Msg → Dist Signature) :
+    Dist (Dist (List (RealInt Msg)) × List (RealInt Msg) ×
+      Dist (List (RealInt Msg)) × List Msg) := do
+  let M := lioModel cs codec
+  let P' ← M.genKeystore [p] n
+  let P := M.combine P0 P'
+  let Psim := P0 ++ [(p, (pk, none))]
+  let (t, S, A2) ← A (M.pub Psim)
+  let (inters, queriedH) ← stepPI cs codec oracle p Psim
+    (M.authorityOf P0) (M.startLabel P) t S j
+  let R ← inters
+  let (t', S') ← A2 R
+  let (inters', queriedL) ← stepPI cs codec oracle p Psim
+    (M.authorityOf P0) (M.startLabel P0) t' S' j'
+  pure (inters, R, inters', queriedH ++ queriedL)
+
+def lfReplayExperiment {Msg Signature PubKey PrivKey : Type} [DecidableEq Msg]
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature)
+    (A : LFAdversary (lioModel cs codec)) (P0 : Keystore PubKey PrivKey)
+    (p : Principal) (j j' n : Nat) (pk : PubKey)
+    (oracle : Msg → Dist Signature) : Dist Bool :=
+  distMap (fun (w, nr) => w && !nr) (lfOutcomeDist cs codec A P0 p j j' n pk oracle)
+```
+(CTAGame.lean lines 26023–26042, 26112–26118.)
+
+
+Step semantics. Configurations and contexts first (`Term` is in §3.5;
+`Term.subst`/`Term.shift` are standard de Bruijn operations, described
+not quoted; `findRedexInner` is the structural recursion that descends
+into subterms when the whole term is not itself a redex, returning the
+evaluation context and redex — described not quoted):
+
+```lean
+def isValue : Term → Bool
+  | .val _ => true
+  | .lam _ => true
+  | .labLit _ => true
+  | .done _ => true
+  | _ => false
+
+structure LIOCfg where
+  lcur : Label
+  lclr : Label
+  term : Term
+
+inductive Event where
+  | skip : Event
+  | put : Val → Label → Val → Event
+  | got : Val → Label → Val → Event
+  | nothing : Val → Event
+  deriving DecidableEq, Repr
+
+def clearanceLabel {PubKey PrivKey : Type}
+    (P : Keystore PubKey PrivKey) : Label :=
+  ⟨maxFormula P, minFormula P, minFormula P⟩
+
+def impDec (F G : CNF) : Bool :=
+  (allAssigns (impDecPrins F G)).all fun assign =>
+    (!evalCNF (valOf (impDecPrins F G) assign) F) ||
+    evalCNF (valOf (impDecPrins F G) assign) G
+
+def labelLeDec (l l' : Label) : Bool :=
+  impDec l'.C l.C && impDec l.I l'.I && impDec l.A l'.A
+
+structure RealCfg (Msg PubKey PrivKey : Type) where
+  cfg : LIOCfg
+  inters : Dist (List (RealInt Msg))
+  versions : Val → Nat
+  keystore : Keystore PubKey PrivKey
+
+def distMap {α β : Type} (f : α → β) (d : Dist α) : Dist β :=
+  d.map fun (a, w) => (f a, w)
+
+def realStoreOf {Msg : Type} (inters : List (RealInt Msg)) :
+    Val → Option (Msg × Label) :=
+  inters.foldl (fun σ i =>
+    match i with
+    | .skip => σ
+    | .putBits c l k => realUpdate σ k (c, l)) (fun _ => none)
+```
+(CTAGame.lean lines 1857–1862, 2089–2092, 2097–2102, 1737–1739, 3029–3032, 3063–3064, 3110–3114, 3118–3119, 3128–3133.)
+
+`ECtx` (evaluation contexts, described not quoted): `hole`, and one constructor per evaluation position — `appL/appR`, `ifC`, `bindL`, `labelL/labelR`, `labelOfC`, `unlabelC`, `lowerClearanceC`, `toLabeledL`, `compC` (carrying the three labels), `storeL/storeR`, `fetchL/fetchR`, `joinL/joinR`, `meetL/meetR` — each wrapping a sub-context and the sibling subterms. `plug E t` rebuilds the term with `t` in the hole, constructor by constructor in the obvious way. `isRedex` recognises exactly the redex shapes `pureStep`/`realStepFn` handle: beta (value argument), `fix` of a lambda, `if` on a boolean value, `ret` of a value, `bind` of `done`, `label`/`labelOf`/`unlabel`/`lowerClearance`/`joinOp`/`meetOp` on literal labels/values, `getLabel`, `getClearance`, `toLabeled` on a literal label, `comp` of `done`, and `store`/`fetch` on value key and labeled value; `false` otherwise.
+
+
+The step functions themselves:
+
+```lean
+def findRedex (t : Term) : Option (ECtx × Term) :=
+  if isRedex t then some (.hole, t) else findRedexInner t
+
+def pureStep (_ell : Label) (c : LIOCfg) (r : Term) : Option (LIOCfg × Event) :=
+
+def realStepFn {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature) (ell : Label)
+    (rc : RealCfg Msg PubKey PrivKey) : Dist (RealCfg Msg PubKey PrivKey) :=
+  match findRedex rc.cfg.term with
+  | none => Dist.pure rc
+  | some (E, r) =>
+      match r with
+      | .store (.val k) (.val (.labeled v l1)) =>
+          if labelLeDec rc.cfg.lcur ell && labelLeDec rc.cfg.lcur l1 then
+            let n := rc.versions k + 1
+            Dist.bind (serialize cs codec rc.keystore l1 v k n) fun c =>
+              Dist.pure
+                { cfg := ⟨rc.cfg.lcur, rc.cfg.lclr,
+                    plug E (.ret (.val .unit))⟩,
+                  inters := distMap (fun R => R ++ [.putBits c l1 k]) rc.inters,
+                  versions := fun k' => if k' = k then n else rc.versions k',
+                  keystore := rc.keystore }
+          else Dist.pure rc
+      | .fetch (.val k) (.val (.labeled vd ld)) =>
+          if impDec ell.A ld.A then
+            Dist.bind rc.inters fun R =>
+              let σ := realStoreOf R
+              match σ k with
+              | none =>
+                  Dist.pure { rc with cfg :=
+                    ⟨rc.cfg.lcur, rc.cfg.lclr, plug E (.ret (.val (.labeled vd ld)))⟩ }
+              | some (c, _l) =>
+                  match deserialize cs codec rc.keystore ld c k (rc.versions k) with
+                  | none =>
+                      Dist.pure { rc with cfg :=
+                        ⟨rc.cfg.lcur, rc.cfg.lclr, plug E (.ret (.val (.labeled vd ld)))⟩ }
+                  | some (v, l') =>
+                      if labelLeDec l' ld then
+                        Dist.pure { rc with cfg :=
+                          ⟨rc.cfg.lcur, rc.cfg.lclr, plug E (.ret (.val (.labeled v l')))⟩ }
+                      else
+                        Dist.pure { rc with cfg :=
+                          ⟨rc.cfg.lcur, rc.cfg.lclr, plug E (.ret (.val (.labeled vd ld)))⟩ }
+          else Dist.pure rc
+      | _ =>
+          match pureStep ell rc.cfg r with
+          | some (c', .skip) =>
+              Dist.pure { rc with cfg := ⟨c'.lcur, c'.lclr, plug E c'.term⟩ }
+          | _ => Dist.pure rc
+
+def runUntilLow {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature) (ell : Label) :
+    Nat → RealCfg Msg PubKey PrivKey → Dist (RealCfg Msg PubKey PrivKey)
+  | 0, rc => Dist.pure rc
+  | fuel + 1, rc =>
+      if labelLeDec rc.cfg.lcur ell then Dist.pure rc
+      else Dist.bind (realStepFn cs codec ell rc) (runUntilLow cs codec ell fuel)
+
+def lowStepFn {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature) (ell : Label)
+    (S : Dist (List (RealInt Msg)) → Dist (List (RealInt Msg)))
+    (fuel : Nat) (rc : RealCfg Msg PubKey PrivKey) :
+    Dist (RealCfg Msg PubKey PrivKey) :=
+  Dist.bind (realStepFn cs codec ell { rc with inters := S rc.inters })
+    (runUntilLow cs codec ell fuel)
+
+def stepPGo {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature) (ell : Label)
+    (S : Dist (List (RealInt Msg)) → Dist (List (RealInt Msg)))
+    (fuel : Nat) : Nat → Dist (RealCfg Msg PubKey PrivKey) →
+      Dist (RealCfg Msg PubKey PrivKey)
+  | 0, d => d
+  | j' + 1, d => stepPGo cs codec ell S fuel j' (Dist.bind d (lowStepFn cs codec ell S fuel))
+
+def stepP {Msg Signature PubKey PrivKey : Type}
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature) (P : Keystore PubKey PrivKey)
+    (ell : Label) (lcur0 : Label) (t : Term)
+    (S : Dist (List (RealInt Msg)) → Dist (List (RealInt Msg))) (j : Nat) :
+    Dist (Dist (List (RealInt Msg))) :=
+  let init : RealCfg Msg PubKey PrivKey :=
+    { cfg := ⟨lcur0, clearanceLabel P, t⟩,
+      inters := Dist.pure [],
+      versions := fun _ => 0,
+      keystore := P }
+  distMap (fun rc => rc.inters) (stepPGo cs codec ell S 1024 j (Dist.pure init))
+```
+(CTAGame.lean lines 3231–3232, 3240, 3286–3330, 3337–3344, 3348–3355, 3358–3365, 3373–3384.)
+
+`pureStep ell c r` (signature above; body described, not quoted) is the standard LIO pure-step function: beta/fix/if/ret/bind reductions, `label`/`unlabel`/`lowerClearance`/`toLabeled`/`comp` with `labelLeDec` premise checks (joining the current label on `unlabel`, restoring saved labels on `comp` completion), `labelOf`/`getLabel`/`getClearance`/`joinOp`/`meetOp`; `none` for non-pure redexes (store/fetch, handled in `realStepFn`) or failed premises; every successful pure step emits `.skip`.
+
 ## 4. The 14 counted outstanding hypotheses (full verbatim statements)
 
 Each has been repeatedly restricted to exactly what its headline consumer
 uses; the number in the name is the work-order section that introduced
 that form. Hypotheses 1–12 feed the CTA side (`AdvNeg600`/`TW600`);
 13–14 feed the LF side (`LFBound602`).
-
 ### Hypothesis 1: `UniformityEvSepGuard915`
 
 ```lean
@@ -1128,9 +1453,8 @@ def UniformityEvSepGuard915
       (2 < readCount cs codec A P0 ps j n →
         ReadChoiceSupport849 cs codec A P0 ps j n (skelR n))
 ```
-(CTAGame.lean lines 792751–792763.)
-
-Plain English: eventual choice-support skeleton constancy, separate write/read skeletons, count-guarded. Open: uniform strategy support is a genuine stipulation; no supply route known.
+(lines 792751–792763)
+Eventual choice-support skeleton constancy, count-guarded. Open: genuine stipulation.
 ### Hypothesis 2: `CodecLength928`
 
 ```lean
@@ -1170,9 +1494,8 @@ def CodecLength928
           cs.len (codec.bundle
             (codec.encode (v1, k, n')) ss1))
 ```
-(CTAGame.lean lines 794076–794110.)
-
-Plain English: serialized-message length control at arising instances (encryption/signing length charges). Open: codec length is primitive scheme supply.
+(lines 794076–794110)
+Plain English: serialized-message length control at arising instances (encryption/signing length charges). Open: codec length is primitive scheme supply. This is a scheme well-formedness side condition in substance (see §2.3): it does not follow from CPA security — randomly padded ciphertexts violate the first conjunct — but it stays counted under the headline-hypotheses rule.
 ### Hypothesis 3: `VersionEqSameEvArisingTypedAt929`
 
 ```lean
@@ -1222,9 +1545,8 @@ def VersionEqSameEvArisingTypedAt929
               ((lioModel cs codec).authorityOf P0)
               R0 R1 i
 ```
-(CTAGame.lean lines 794654–794698.)
-
-Plain English: version equality at same-label/same-key hybrid positions (the `AlignedPut` remainder), eventual, arising, typed, at the consumer's signature. Open: alignment of the two hybrid runs' puts is not proved in general.
+(lines 794654–794698)
+Version equality at same-label/same-key hybrid positions (`AlignedPut` remainder). Open: hybrid-run put alignment.
 ### Hypothesis 4: `SerializeTypeInjTypedEvAdv925`
 
 ```lean
@@ -1252,9 +1574,8 @@ def SerializeTypeInjTypedEvAdv925
       SerializeTypeInjTyped895 cs codec
         (P0 ++ P') Sig
 ```
-(CTAGame.lean lines 793564–793586.)
-
-Plain English: serialize type-injectivity at typed witnesses, eventual, adversary-reached sampled keystores (also feeds `AlignedPut`). Open: injectivity is codec supply, false for some codecs.
+(lines 793564–793586)
+Serialize type-injectivity at typed witnesses. Open: codec supply, false for some codecs.
 ### Hypothesis 5: `ReadVersionEqSameEvArisingInj922`
 
 ```lean
@@ -1296,9 +1617,8 @@ def ReadVersionEqSameEvArisingInj922
       ReadVersionEqSame882 cs codec (P0 ++ P')
         R0 R1 i
 ```
-(CTAGame.lean lines 793066–793102.)
-
-Plain English: read-side version equality (the read-wrapper remainder), eventual/arising/injectivity-guarded. Open: same alignment problem on the read side.
+(lines 793066–793102)
+Read-side version equality. Open: same alignment problem, read side.
 ### Hypothesis 6: `ReadRunsAlignedEvConstGap927`
 
 ```lean
@@ -1321,9 +1641,8 @@ def ReadRunsAlignedEvConstGap927
 
 #print axioms ReadRunsAlignedEvConstGap927
 ```
-(CTAGame.lean lines 793769–793786.)
-
-Plain English: read runs stay aligned eventually, guarded by gap-constancy antecedents. Open: read-gap alignment supply.
+(lines 793769–793786)
+Read runs stay aligned eventually. Open: read-gap alignment.
 ### Hypothesis 7: `ReadGapLastOnly917`
 
 ```lean
@@ -1341,9 +1660,8 @@ def ReadGapLastOnly917 {Msg Signature PubKey PrivKey : Type}
       cpaAdvantage cs (readWrapperB cs codec A P0 ps j n
         (readCount cs codec A P0 ps j n - 1)) n
 ```
-(CTAGame.lean lines 790044–790056.)
-
-Plain English: last-read-gap bound at parameters with ≥2 readable positions. Open: gap bound supply.
+(lines 790044–790056)
+Last-read-gap bound. Open: gap bound supply.
 ### Hypothesis 8: `RatioEvAt926`
 
 ```lean
@@ -1358,9 +1676,8 @@ def RatioEvAt926
   ∃ N : Nat, RatioAt926 cs codec A P0
     ps j N
 ```
-(CTAGame.lean lines 795453–795462.)
-
-Plain English: read re-keying zero-ratio bound, eventual, exact consumed form. Open: re-keying error supply.
+(lines 795453–795462)
+Read re-keying zero-ratio bound. Open: re-keying error supply.
 ### Hypothesis 9: `ClauseFixedOrReadDisc930`
 
 ```lean
@@ -1376,9 +1693,8 @@ def ClauseFixedOrReadDisc930
   NoZeroClausePut489 cs codec A P0 ps j →
     ClauseFixedOrRead921 cs codec A P0 ps j
 ```
-(CTAGame.lean lines 795095–795105.)
-
-Plain English: clause-length bound (fixed exponent or few readable positions), guarded by no-zero-clause-put discipline. Open: clause bound is scheme/label supply.
+(lines 795095–795105)
+Clause-length bound. Open: scheme/label supply.
 ### Hypothesis 10: `TraceOrReadDisc933`
 
 ```lean
@@ -1394,9 +1710,8 @@ def TraceOrReadDisc933
   NoZeroClausePut489 cs codec A P0 ps j →
     TraceOrRead899 cs codec A P0 ps j
 ```
-(CTAGame.lean lines 796537–796547.)
-
-Plain English: traces are polynomially short or have few readable positions, at disciplined adversaries, eventually. Open: trace-length supply; the polynomial trace bound is the exact remaining trace stipulation.
+(lines 796537–796547)
+Polynomial trace bound or few readable positions. Open: trace-length supply.
 ### Hypothesis 11: `AdvStrategyWeightSerValidCount923`
 
 ```lean
@@ -1425,9 +1740,8 @@ def AdvStrategyWeightSerValidCount923
           (t, v0, v1, S, A2) →
         StrategyWeight294 S
 ```
-(CTAGame.lean lines 792150–792173.)
-
-Plain English: telescope strategy weight: eventual, serialize-good generated keystores, valid choices, positive hybrid count. Open: primitive scheme weight supply.
+(lines 792150–792173)
+Telescope strategy weight. Open: primitive weight supply.
 ### Hypothesis 12: `CryptoWeightMsgEvAdvCountValid935`
 
 ```lean
@@ -1461,9 +1775,8 @@ def CryptoWeightMsgEvAdvCountValid935
           Dist.totalWeight (cs.sign sk (codec.encode x))
             ≈ Frac.one)
 ```
-(CTAGame.lean lines 797237–797265.)
-
-Plain English: telescope enc/sign weight: eventual, sign-reachable bundles, adversary-reached generated keystores, positive count, valid choices. Open: primitive scheme weight supply. NOTE: this §935 form is from the current local file, past the pushed §922 snapshot; the pushed tree has its predecessor `CryptoWeightMsgEvAdvCount924`. This packet uses the current local form.
+(lines 797237–797265)
+Plain English: telescope enc/sign weight: eventual, sign-reachable bundles, adversary-reached generated keystores, positive count, valid choices. Open: primitive scheme weight supply. Scheme side condition in substance (see §2.3): it follows in one step from global enc/sign properness `CryptoWeight294` (§3.7); it stays counted under the headline-hypotheses rule. NOTE: this §935 form is from the current local file, past the pushed §922 snapshot; the pushed tree has its predecessor `CryptoWeightMsgEvAdvCount924`. This packet uses the current local form.
 ### Hypothesis 13: `StrategyReachStorePBoundarySupp931`
 
 ```lean
@@ -1481,9 +1794,8 @@ def StrategyReachStorePBoundarySupp931
     StrategyReachStorePBoundary919 cs codec
       ell lcur0 Q t S J p
 ```
-(CTAGame.lean lines 796863–796875.)
-
-Plain English: LF strategy discipline: boundary nonemptiness at store redexes whose label can mention `p`, at supported keystores inside coverage. Open: strategy supply; not outright true.
+(lines 796863–796875)
+Plain English: LF strategy discipline: boundary nonemptiness at store redexes whose label can mention `p`, at supported keystores inside coverage. Open: strategy supply; not outright true — it fails at `J = 0`, `Q = []`, `S := fun _ => []` with the initial configuration already a guarded store redex (§919 `not_boundary919`; the §931 supports-guarded form fails at the same witness, `SupportsAt595` being vacuous at `Q = []`). A useful result here is characterising the weakest strategy condition that suffices, not proving it as stated.
 ### Hypothesis 14: freshness `P0.lookup p = none`
 
 This one is not a named definition; it is the antecedent in `LFBound602`
@@ -1495,32 +1807,22 @@ Supplying the bound at fresh parameters is the remaining work.
 
 ## 5. Known dead ends — do not retry as stated
 
-Each of these was proved false, vacuous, or superseded; retrying the
-literal form wastes the attempt:
-
-- Lemma B.9 floor invariant under the *syntactic* strict order (false;
-  explicit counterexample known). Use the logical-equivalence reading.
-- `Start(P) ⊑ Clr(P)` without a private-key side condition (false).
-- Unrestricted `CTA_secure` from the original uniform bundle as first
-  stated; naive run alignment (false: a high labeled key can differ
-  across low-equivalent runs); one-step both-high low-equivalence
-  preservation (false even well-typed; two-step reset+label form is the
-  true one).
-- Exact-zero `probB6`; ∀-form `hGot`; the §200 trichotomy; `appL`
-  standalone / Corrected2-strength forms; `AlignedPut` in its §265 form;
-  the five bind conditions (§268); `NoRestoreStored` (§272);
-  `NoSecondLeave` (§274); corrected restore/second-leave (§311);
-  `MigIdx` (retired §261); `Corrected8`–`Corrected12`
-  (superseded/vacuous); `Corrected3` (false, §350); `TraceCovered345`
-  (impossible as stated, §348); `LFVerifyResolves` as stated (false;
-  p-free-integrity correction proved, integrity-mentions-`p` case is the
-  counted content).
-- Swap chains are load-bearing in the current proof; no direct-proof
-  shortcut has been found. Sanitizing-wrapper route is dead.
-- Codec converses (`DecImpliesEncAt817`, `CodecDecodeEncodeUnbundled824`,
-  `VerifyImpliesSignedEncoded828`, `CodecUnbundleEncVerifying831`) feed
-  only the `NoForgedStore` endpoint, not the headlines — retired from the
-  count; don't spend effort there unless aiming at that endpoint.
+Each was proved false, vacuous, or superseded: Lemma B.9 under the
+syntactic strict order; `Start(P) ⊑ Clr(P)` without a private-key side
+condition; unrestricted `CTA_secure` as first stated; naive run
+alignment; one-step both-high preservation (two-step reset+label is the
+true form); exact-zero `probB6`; ∀-form `hGot`; §200 trichotomy; `appL`
+standalone/Corrected2; `AlignedPut` §265; the five bind conditions
+(§268); `NoRestoreStored` (§272); `NoSecondLeave` (§274) and corrected
+forms (§311); `MigIdx` (retired §261); `Corrected3` (false, §350),
+`Corrected8`–`Corrected12` (superseded/vacuous); `TraceCovered345`
+(impossible, §348); `LFVerifyResolves` as stated. Swap chains are
+load-bearing; sanitizing-wrapper route is dead. Codec converses feed
+only the `NoForgedStore` endpoint, not the headlines. `TW600` for
+arbitrary adversaries is false (empty adversary, §601; essentiality
+witnesses §604–§612) — the equal-weights weakening (§2.4) is the open
+route. Hypothesis 13 as a theorem is false at `J = 0` (§919); it is
+strategy discipline.
 
 ## 6. Ground rules (restated)
 
