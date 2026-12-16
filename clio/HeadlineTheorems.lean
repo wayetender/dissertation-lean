@@ -12,8 +12,8 @@ their own.  Everything below is either a `#check` of a definition in
 `CTAGame.lean` or a restatement proved by an existing theorem there.
 No new proof content is introduced in this file.
 
-Snapshot: 2026-12-15, merged through §1304 of the work order in
-`CTAGame.lean` (1,035,130 lines).  Section numbers §N are this
+Snapshot: 2026-12-16, merged through §1714 in delivery order in
+`CTAGame.lean` (1,307,305 lines).  Section numbers §N are this
 project's work order, not dissertation sections.  The full section
 table is in `SECTIONS.md`; status and checking instructions are in
 `README.md`.
@@ -28,9 +28,15 @@ the model was too thin to support them, which is a finding about the
 sketch, not about the paper.  What is proved is a corrected,
 conditional, polynomial-time form of Theorem 5.3
 (`cta_secure_of_pptM_corrected`, §102, bundle §103) and conditional
-forms of Theorem 5.4 whose remaining content is the counted item 7
-below.  Across both headlines there are currently **7 outstanding
-counted hypotheses**: named conditions that the frontier assembly
+forms of Theorem 5.4.  Per Lucas's decision of 2026-12-15 the LF
+headline carries the scheme weight discipline (`SchemeTot1491`:
+encryption, signing and generation each have total weight at most
+1), which supplies the former LF mixed item; that item is retired.
+Per Lucas's decision of 2026-12-16 the headline also carries
+former item 3 in its natural form: arising read runs align
+(`ReadRunsArisingBound1052`).  That retires it by carry, not by
+discharge (count 6 → 5).  Across both headlines
+there are currently **5 outstanding counted hypotheses**: named conditions that the frontier assembly
 still carries and that the primitive guards (CPA/EUF security,
 correctness, codec length, disciplines, arising genuineness) have
 not been shown to supply.  They are listed with exact Lean names in
@@ -38,6 +44,26 @@ the last section of this file.  Only headline-theorem hypotheses are
 counted; paper lemmas were proof scaffolding and do not keep an item
 counted.
 -/
+
+/-! ## Divergence from the dissertation appendix simulation
+
+The dissertation's Lemma 8 simulation invariant is configuration
+low equivalence, equal version maps, and valid interaction
+distributions, preserved across inner steps and low steps under the
+same polynomial-time strategy; it allows negligible-probability
+failure and different unreadable-fetch rules.  This Lean headline
+model diverged from that foundation: adversary choices are not yet
+restricted to the dissertation's well-typed term/values, the
+strategy is an arbitrary distribution transformer rather than a
+ppt adversary constrained by indistinguishability, and carried
+read-run alignment is exact support alignment, stronger than the
+appendix's probabilistic invariant.  Hence secret-dependent
+branching/deviation is permitted by construction here and several
+consequences of the simulation appear as named hypotheses.  The
+count remains 5.  The pivot is to connect the existing
+low-equivalence/alignment machinery to typed choices, ppt strategy
+discipline, and probabilistic alignment, then recheck which
+outstanding hypotheses become consequences.  See `README.md`. -/
 
 /-! ## Theorem 5.3 (CTA Security): the original statement
 
@@ -125,8 +151,29 @@ this unrestricted form. -/
 
 /-! ## Theorem 5.4: the conditional forms that are proved
 
-The proved consumers take the counted item 7, `LFMixed1135`, as a
-hypothesis.  In plain language `LFMixed1135` says: there is a
+The merged consumers below take the former counted LF mixed form,
+`LFMixed1135`, as a hypothesis.  It is no longer counted: per
+Lucas's decision of 2026-12-15 the scheme weight discipline
+`SchemeTot1491` (encryption/signing/generation total weight ≤ 1)
+is carried in the LF headline, and §1491
+(`headline1491_of_scheme`, delivered, merge pending) supplies the
+headline from it, retiring the mixed item (count 7 → 6).
+
+Why this assumption is mild: `SchemeTot1491` only says
+encryption, signing, and key generation are proper
+subdistributions — total weight at most 1.  Real schemes have
+total weight exactly 1; allowing ≤ 1 even permits failure mass.
+The counterexamples that forced the issue needed encryption
+weight 2 per label clause, compounding to `2^k` over `k`
+clauses, which no actual randomized algorithm does: the model's
+explicit `Frac` weights otherwise allow amplification artifacts
+that a probability distribution cannot exhibit.  The formal
+caveat is that the discipline was not in the headline before, so
+the statement is stronger than it was; but if the paper's model
+implicitly treats these operations as distributions, carrying it
+is faithful rather than a new cryptographic assumption.
+
+In plain language `LFMixed1135` says: there is a
 negligible slack such that the diagonal EUF advantage of the
 sampled LF wrapper is negligible, the replay-win probability is
 negligible, and eventually either every positive-weight generated
@@ -150,7 +197,7 @@ into `CTAGame.lean`, so they are not referenced here. -/
 #check @LFSimLeSlackRoute1458
 
 /-- Theorem 5.4, conditional form with freshness, as proved in
-    §1420 (`lfHeadline1420`): counted item 7 plus
+    §1420 (`lfHeadline1420`): the former LF mixed form plus
     `P0.lookup p = none` give a negligible genuine-win
     probability. -/
 theorem headline54_mixed_fresh
@@ -171,7 +218,7 @@ theorem headline54_mixed_fresh
   lfHeadline1420 cs codec A P0 p j j' h hfresh
 
 /-- Theorem 5.4, conditional form with freshness deleted at slack
-    price, as proved in §1458 (`consumer1458`): counted item 7 plus
+    price, as proved in §1458 (`consumer1458`): the former LF mixed form plus
     the slack simulation route give a negligible genuine-win
     probability. -/
 theorem headline54_mixed_slackRoute
@@ -191,14 +238,25 @@ theorem headline54_mixed_slackRoute
         (fun b => b) :=
   consumer1458 cs codec A P0 p j j' h hroute
 
-/-! ## The 7 outstanding counted hypotheses
+/-! ## The 5 outstanding counted hypotheses
 
 These are the named conditions the frontier assembly still carries.
 Item 1 is the probB6/read-gap boundary content, item 2 the read
-wrapper, item 3 read alignment, item 4 the unified size discipline
-carried in the headline by Lucas's decision of 2026-12-14, item 5
-the version remainder, item 6 uniformity/ppt assembly, and item 7
-the LF mixed form above.  LF freshness is retired: correctness plus
+wrapper, item 3 the unified size discipline carried in the headline
+by Lucas's decision of 2026-12-14, item 4 the version remainder,
+and item 5 uniformity/ppt assembly.  Former item 3, read-run
+alignment (`ReadRunsArisingBound1052`), is retired by Lucas's
+decision of 2026-12-16 to carry it in the headline in its natural
+form: arising read runs align.  Carrying it is a statement
+decision, not a discharge.  Why it is mild: the read runs arising
+in the two executions being compared line up, so corresponding
+hybrid steps talk about corresponding reads.  That is a modeling
+assumption about adversary/program read structure, not proved
+from CPA security; without it hybrid steps need not correspond,
+and the counterexamples are misaligned read structures, not
+cryptographic breaks.  The former LF mixed item is
+retired by the carried scheme weight discipline `SchemeTot1491`
+(see Theorem 5.4 above).  LF freshness is retired: correctness plus
 nonempty signing support are carried in the LF headline instead
 (see the note above; restatement delivered, merge pending).
 
@@ -222,34 +280,29 @@ nonempty signing support are carried in the LF headline instead
    `ReadVersionMissingMass1063` — the read wrapper's
    version-missing mass is negligible: reads whose version does
    not match contribute negligibly.
-3. **Read-run alignment.**
-   `ReadRunsArisingBound1052` — under the uniform bound
-   hypotheses, arising read runs align (the read-side analogue of
-   run alignment).
-4. **Unified absolute size discipline.**
+3. **Unified absolute size discipline.**
    `AbsoluteTraceAndClauseSize1024` — output trace length and
    clause count are polynomially bounded.  No cost model here
    charges output trace length, label size or value types, so
    this is carried in the headline as one discipline.
-5. **Version missing mass.**
+4. **Version missing mass.**
    `VersionMissingMass1061` — the sampled wrapper's
    version-missing mass is negligible (the put-side version
    remainder).
-6. **Uniformity/ppt assembly.**
+5. **Uniformity/ppt assembly.**
    `SkeletonDeterministicBoundArising1056` /
    `UniformityArising1057` — two faces of one counted item: at
    genuinely arising instances the read skeleton is deterministic
    enough, and the uniformity data assemble, for the ppt
    consumer.
-7. **LF mixed form.** `LFMixed1135` — see Theorem 5.4 above.
-
-The definitions below merely package the seven at one CTA
-adversary/keystore/principals/step-count and one LF
-adversary/principal/step-counts, so the list can be `#check`ed and
+The definitions below merely package the five, together with the
+carried former item 3, at one CTA
+adversary/keystore/principals/step-count, so the list can be
+`#check`ed and
 analysed as a single proposition.  It is **not** claimed that this
 package alone implies either headline: the proved consumers above
 also spend bundle/guard hypotheses, and discharging or bypassing
-these seven from the primitive guards is exactly the open work. -/
+these five from the primitive guards is exactly the open work. -/
 
 #check @GapZeroNegligible
 #check @ReadVersionMissingMass1063
@@ -258,8 +311,6 @@ these seven from the primitive guards is exactly the open work. -/
 #check @VersionMissingMass1061
 #check @SkeletonDeterministicBoundArising1056
 #check @UniformityArising1057
-#check @LFMixed1135
-
 /-- Counted item 1, the boundary-gap negligibility carry, spelled
     out with merged definitions: the first boundary gap (when
     `2 ≤ hybridCount`) plus the last gap
@@ -281,31 +332,35 @@ def BoundaryGapCarry
     (hybridGap cs codec A P0 ps j n
       (hybridCount cs codec A P0 ps j n - 1))
 
-/-- The 7 outstanding counted hypotheses, packaged.  Items 1–6 at
-    the CTA adversary `A`, keystore `P0`, principals `ps` and step
-    count `j`; item 7 at the LF adversary `A'`, the same keystore,
-    principal `p` and step counts `j`, `j'`.  Packaging only: no
-    supply or headline implication is claimed. -/
-def CountedSeven
+/-- The 5 outstanding counted hypotheses, packaged with the
+    carried former item 3, at the CTA adversary `A`, keystore
+    `P0`, principals `ps` and step count `j`.  Per Lucas's
+    decision of 2026-12-16, former item 3 is carried in its
+    natural form, `ReadRunsArisingBound1052 cs codec A P0 ps j`
+    (arising read runs align); this retires it by carry, not
+    discharge (count 6 → 5).  The former LF mixed
+    item is retired by the carried scheme weight discipline
+    `SchemeTot1491`.  Packaging only: no supply or headline
+    implication is claimed. -/
+def CountedFive
     {Msg Signature PubKey PrivKey : Type}
     [DecidableEq Msg]
     (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
     (codec : Codec Msg Signature)
     (A : CTAAdversary (lioModel cs codec))
-    (A' : LFAdversary (lioModel cs codec))
     (P0 : Keystore PubKey PrivKey)
-    (ps : List String) (p : Principal) (j j' : Nat) : Prop :=
+    (ps : List String) (j : Nat) : Prop :=
   BoundaryGapCarry cs codec A P0 ps j ∧
   ReadVersionMissingMass1063 cs codec A P0 ps j ∧
   ReadRunsArisingBound1052 cs codec A P0 ps j ∧
   AbsoluteTraceAndClauseSize1024 cs codec A P0 ps j ∧
   VersionMissingMass1061 cs codec A P0 ps j ∧
   SkeletonDeterministicBoundArising1056 cs codec A P0 ps j ∧
-  UniformityArising1057 cs codec A P0 ps j ∧
-  LFMixed1135 cs codec A' P0 p j j'
+  UniformityArising1057 cs codec A P0 ps j
 
 #check @BoundaryGapCarry
-#check @CountedSeven
+#check @CountedFive
+#print axioms CountedFive
 #print axioms headline53_corrected
 #print axioms headline53_bundleM2
 #print axioms headline54_mixed_fresh
