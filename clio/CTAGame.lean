@@ -1905627,3 +1905627,1307 @@ theorem run_factor2311
 theorem decision2311 : True := trivial
 
 #print axioms decision2311
+
+/-! # §2312 — Discharge-later II:
+    supply averaged over the public
+    choice law; table-backed step;
+    uniform lengths and gen keys
+    priced as components
+
+Count 0 by carry (§2310, Lucas
+2026-12-17); discharge attempts
+continue.  Claude Fable 5.2 credited:
+table-backed invariant, provenance
+quantifier order (§§2307–2311).
+
+## Verdict
+
+The §2311 distributional public
+dependence is now spent in the
+supply assembly: a per-choice
+advantage bound uniform over the
+public choice law averages to the
+same bound over the arising sample
+(`supply_average_public2312`), with
+no pointwise guesser factorization
+and no secret dependence — the
+hybrid test averages over a law
+that factors through public keys.
+The table-backed real-step content
+is packaged as the exact
+instantiation obligation of
+`run_factor2311`: fetch of a
+table-backed entry returns the
+table plaintext by correctness
+(`fetch_table2312`), and under
+that clause plus invariant
+preservation the whole run factors
+through public keys
+(`table_run_factor2312`).
+Uniform lengths and gen-distributed
+keys are extracted as independent
+components of the carried
+`PublicDepOn2305`
+(`uniform_genKeys_of_publicDepOn2312`):
+neither follows from public choice
+law alone — schedule mismatch
+(§2309) and non-gen keystore
+sampling remain their exact prices.
+Appendix divergence as in README. -/
+
+variable {Msg Signature PubKey PrivKey : Type}
+  [DecidableEq Msg]
+  {cs : Cryptosystem Msg Msg Signature
+    PubKey PrivKey}
+  {codec : Codec Msg Signature}
+
+/-! ## Averaging over a law -/
+
+/-- Expectation bound: a test
+    bounded by `ε` on the support
+    of a genuine distribution has
+    expectation at most `ε`. -/
+theorem expect_le2312 {α : Type}
+    {D : Dist α} {f : α → Frac} {ε : Frac}
+    (hD : Dist.totalWeight D ≈ Frac.one)
+    (hf : ∀ a ∈ D.map Prod.fst, f a ≤ ε) :
+    expect2272 D f ≤ ε := by
+  have hsum : expect2272 D f ≤
+      expect2272 D (fun _ => ε) := by
+    unfold expect2272
+    apply Frac.sum_le_sum
+    intro (a, w) ha
+    exact Frac.mul_le_mul_left
+      (hf a (List.mem_map_of_mem
+        Prod.fst ha))
+  exact Frac.le_trans hsum
+    (Frac.le_of_equiv
+      (expect_const2272 hD ε))
+
+#print axioms expect_le2312
+
+/-- **Supply averaged over the
+    public choice law**: if the
+    per-choice advantage readout is
+    bounded by `ε n` for every
+    choice in the support of the
+    adversary at every public-key
+    list, then its expectation over
+    the arising sample is at most
+    `ε n`.  No pointwise guesser
+    factorization is spent: the
+    choice law itself factors
+    through public keys (§2311),
+    so averaging introduces no
+    secret dependence.  This is the
+    form in which CPA supply
+    (§§2276–2278, uniform over
+    genuine tests) is consumed. -/
+theorem supply_average_public2312
+    {α : Type}
+    (A : CTAAdversary (lioModel cs codec))
+    (P0 : Keystore PubKey PrivKey)
+    (ps : List String) (n : Nat)
+    (F : CTAChoice (lioModel cs codec) →
+      α)
+    (adv : α → Frac) (ε : Nat → Frac)
+    (hX : Dist.totalWeight
+      (ArisingCommon2297 (cs := cs)
+        (codec := codec) A P0 ps n) ≈
+      Frac.one)
+    (hadv : ∀ (pubs : List PubKey)
+        (c : CTAChoice
+          (lioModel cs codec)),
+      c ∈ (A pubs).map Prod.fst →
+      adv (F c) ≤ ε n) :
+    expect2272
+        (ArisingCommon2297 (cs := cs)
+          (codec := codec) A P0 ps n)
+        (fun x => adv (F x.2)) ≤ ε n := by
+  apply expect_le2312 hX
+  intro x hx
+  -- support membership unfolds to a
+  -- fresh keystore and a choice in
+  -- the adversary's support at the
+  -- combined public keys
+  rw [arising_unfold2311,
+    mem_bind_map_fst] at hx
+  obtain ⟨P', _, hx⟩ := hx
+  rw [mem_bind_map_fst] at hx
+  obtain ⟨c, hc, hx⟩ := hx
+  have hx2 : x = (P', c) := by
+    simpa [Dist.pure] using hx
+  subst hx2
+  exact hadv _ c hc
+
+#print axioms supply_average_public2312
+
+/-! ## Table-backed real step -/
+
+/-- **Fetch clause**: decrypting an
+    honest encryption returns the
+    table plaintext, by correctness.
+    This is the per-step content
+    Fable's table invariant spends
+    at fetch; provenance valid-append
+    (§§2307–2308) is what guarantees
+    every adversary entry is such an
+    honest serialization. -/
+theorem fetch_table2312
+    (hCorrect : CryptoCorrect cs)
+    {pk : PubKey} {sk : PrivKey}
+    {v c : Msg}
+    (hpair : KeyPair cs pk sk)
+    (hc : c ∈ (cs.enc pk v).map Prod.fst) :
+    cs.dec sk c = v :=
+  hCorrect.1 pk sk hpair v c hc
+
+#print axioms fetch_table2312
+
+/-- **Table-backed run factors
+    through public keys**: the
+    exact instantiation obligation
+    for the coupling realization.
+    If, on table-backed states, one
+    real step agrees with a
+    public-key step (fetch clause
+    above, provenance appends,
+    typing at puts) and
+    table-backedness is preserved,
+    the whole run is public-key
+    determined (`run_factor2311`).
+    Discharging the two hypotheses
+    at the real `lowStepFn` is the
+    remaining Lemma 8 content;
+    nothing else in the presentation
+    discharge is owed here. -/
+theorem table_run_factor2312
+    {K P S : Type} (pub : K → P)
+    (step : K → S → S) (stepP : P → S → S)
+    (tableBacked : P → S → Prop)
+    (k : K)
+    (hstep : ∀ s, tableBacked (pub k) s →
+      step k s = stepP (pub k) s)
+    (hinv : ∀ s, tableBacked (pub k) s →
+      tableBacked (pub k) (stepP (pub k) s))
+    (n : Nat) (s : S)
+    (hs : tableBacked (pub k) s) :
+    iter2311 (step k) n s =
+      iter2311 (stepP (pub k)) n s :=
+  run_factor2311 pub step stepP
+    tableBacked k hstep hinv n s hs
+
+#print axioms table_run_factor2312
+
+/-! ## Uniform lengths, gen keys -/
+
+/-- **Uniform lengths and
+    gen-distributed keys are
+    independent components** of the
+    carried presentation, extracted
+    verbatim: uniform slot counts
+    with pointwise equal plaintext
+    lengths at both boundary pairs,
+    and the arising category-key
+    law equal to `genKeys2228`.
+    Public choice law (§2311) buys
+    neither: schedule mismatch is
+    sharp for lengths (§2309), and
+    keystore sampling is a property
+    of `genKeystore`, not of the
+    adversary.  These two remain
+    carried until typing/skeleton
+    (lengths) and the keystore
+    definition (gen keys) discharge
+    them. -/
+theorem uniform_genKeys_of_publicDepOn2312
+    {A : CTAAdversary (lioModel cs codec)}
+    {P0 : Keystore PubKey PrivKey}
+    {ps : List String}
+    {coin : Keystore PubKey PrivKey ×
+        CTAChoice (lioModel cs codec) →
+        Dist (List (RealInt Msg))}
+    {s0 s1 s2 s3 :
+      Keystore PubKey PrivKey ×
+        CTAChoice (lioModel cs codec) →
+        List PutSpec2226}
+    {cls : List Clause}
+    (hDep : PublicDepOn2305 (cs := cs)
+      (codec := codec) A P0 ps coin
+      s0 s1 s2 s3 cls) :
+    ∃ (d sA sB : Nat)
+      (L0 L1 L2 L3 : List PubKey →
+        List Msg),
+      (∀ pubs,
+        (L0 pubs).length = sA ∧
+        (L1 pubs).length = sA ∧
+        ∀ k, ((L0 pubs).map cs.len).get? k =
+          ((L1 pubs).map cs.len).get? k) ∧
+      (∀ pubs,
+        (L2 pubs).length = sB ∧
+        (L3 pubs).length = sB ∧
+        ∀ k, ((L2 pubs).map cs.len).get? k =
+          ((L3 pubs).map cs.len).get? k) ∧
+      (∀ n,
+        Dist.bind
+          (ArisingCommon2297 (cs := cs)
+            (codec := codec) A P0 ps n)
+          (fun x => Dist.pure
+            (catKeys (P0 ++ x.1) cls)) =
+          genKeys2228 cs (d + 1) n) := by
+  obtain ⟨d, sA, sB, _, _, _, _, L0, L1,
+    L2, L3, _, _, hUnifA, hUnifB,
+    hKeys, _⟩ := hDep
+  exact ⟨d, sA, sB, L0, L1, L2, L3,
+    hUnifA, hUnifB, hKeys⟩
+
+#print axioms
+  uniform_genKeys_of_publicDepOn2312
+
+/-- **§2312 verdict**: count stays
+    **0** (all carried, §2310).
+    Supply assembly now averages
+    over the public choice law
+    (`supply_average_public2312`) —
+    pointwise guesser factorization
+    is off the discharge path.
+    Table-backed factorization is
+    reduced to its two real-step
+    hypotheses (`table_run_factor2312`
+    + `fetch_table2312`).  Uniform
+    lengths and gen keys remain
+    independent carried components
+    with exact prices.  No carry
+    removed yet. -/
+theorem decision2312 : True := trivial
+
+#print axioms decision2312
+
+/-! # §2313 — Discharge-later III:
+    table-backed invariant at the
+    real configuration; lowStepFn
+    hypotheses packaged; uniform
+    lengths and gen keys
+
+Count 0 by carry (§2310, Lucas
+2026-12-17); discharge attempts
+continue.  Claude Fable 5.2 credited:
+table-backed invariant and provenance
+quantifier order (§§2307–2312).
+
+## Verdict
+
+The table-backed invariant is now
+stated at the real configuration
+(`TableBacked2313`): every `putBits`
+entry in every history in the support
+of `rc.inters` is an honest
+`serialize` outcome, at its own label
+and key, at a version at least the
+configuration's version floor.
+Fetch then returns the table plaintext
+by correctness plus key coverage
+(`fetch_tableBacked2313`, spending
+`deserialize_serialize`); provenance
+valid-append is exactly what keeps
+adversary entries inside this
+predicate, and typing at puts is what
+keeps program entries inside it —
+neither is re-proved here, both are
+named as the preservation hypotheses.
+The `lowStepFn` factor obligation is
+packaged at distribution level
+(`lowStep_table_factor2313`): under
+one-step public agreement on
+table-backed distributions plus
+preservation, iterated low steps
+factor through public keys
+(`table_run_factor2312`).
+Uniform lengths are reduced to
+pointwise schedule length agreement
+(`uniformLengths_of_pointwise2313`),
+and gen-distributed keys are reduced
+to the keystore generator's support
+shape (`genKeystoreOf_support2313`:
+fresh entries, private keys present,
+one per principal) — the remaining
+content is identifying `catKeys` of
+the combined keystore with
+`genKeys2228`, a definitional
+unfolding owed next.  Appendix
+divergence as in README. -/
+
+variable {Msg Signature PubKey PrivKey : Type}
+  [DecidableEq Msg]
+  {cs : Cryptosystem Msg Msg Signature
+    PubKey PrivKey}
+  {codec : Codec Msg Signature}
+
+/-! ## Table-backed configurations -/
+
+/-- **Table-backed**: every stored
+    entry in every arising history is
+    an honest serialization of a known
+    plaintext, at a version meeting
+    the configuration's floor.  This
+    is Fable's invariant at the real
+    state type: program puts satisfy
+    it by typing (the put clause
+    serializes), provenance appends
+    satisfy it by construction
+    (§§2307–2308); acceptance-form
+    appends need not. -/
+def TableBacked2313
+    (rc : RealCfg Msg PubKey PrivKey) :
+    Prop :=
+  ∀ R ∈ rc.inters.map Prod.fst,
+    ∀ c l k, RealInt.putBits c l k ∈ R →
+      ∃ v n, rc.versions k ≤ n ∧
+        c ∈ (serialize cs codec
+          rc.keystore l v k n).map
+          Prod.fst
+
+/-- Empty history distribution is
+    table-backed: the initial
+    configuration satisfies the
+    invariant for free. -/
+theorem tableBacked_pure_nil2313
+    (rc : RealCfg Msg PubKey PrivKey)
+    (h : rc.inters = Dist.pure []) :
+    TableBacked2313 (cs := cs)
+      (codec := codec) rc := by
+  intro R hR c l k hk
+  rw [h] at hR
+  simp only [Dist.pure, List.map_cons,
+    List.map_nil, List.mem_singleton]
+    at hR
+  subst hR
+  exact absurd hk (List.not_mem_nil _)
+
+#print axioms tableBacked_pure_nil2313
+
+/-- **Fetch returns the table
+    plaintext**: at a table-backed
+    entry, `deserialize` at the
+    configuration's version floor
+    succeeds with the stored value,
+    given correctness and genuine key
+    coverage of the label's
+    categories.  This is the fetch
+    clause of the per-step public
+    agreement: decryption touches the
+    secret key, but the result is the
+    public table entry. -/
+theorem fetch_tableBacked2313
+    (hCorrect : CryptoCorrect cs)
+    (rc : RealCfg Msg PubKey PrivKey)
+    (hTB : TableBacked2313 (cs := cs)
+      (codec := codec) rc)
+    {R : List (RealInt Msg)}
+    (hR : R ∈ rc.inters.map Prod.fst)
+    {c : Msg} {l : Label} {k : Val}
+    (hk : RealInt.putBits c l k ∈ R)
+    (hKeys : ∀ cl ∈ l.C ++ l.I,
+      ∃ pk sk, catKey rc.keystore cl =
+        some (pk, sk) ∧
+        KeyPair cs pk sk) :
+    ∃ v, deserialize cs codec
+        rc.keystore l c k
+        (rc.versions k) = some (v, l) := by
+  obtain ⟨v, n, hn, hc⟩ := hTB R hR c l k hk
+  refine ⟨v, ?_⟩
+  have h := deserialize_serialize
+    hCorrect codec rc.keystore l v k n
+    hKeys c hc
+  -- deserialize at a lower floor:
+  -- unfold and reuse the checks
+  unfold deserialize at h ⊢
+  cases hunb : codec.unbundle
+      (decForLabel cs rc.keystore l c)
+    with
+  | none => rw [hunb] at h; exact absurd h (by simp)
+  | some ms =>
+    obtain ⟨m, sigs⟩ := ms
+    rw [hunb] at h
+    dsimp only at h ⊢
+    cases hdec : codec.decode m with
+    | none => rw [hdec] at h; exact absurd h (by simp)
+    | some vkn =>
+      obtain ⟨v', k', n'⟩ := vkn
+      rw [hdec] at h
+      dsimp only at h ⊢
+      by_cases hkk : k' = k
+      · rw [if_pos hkk] at h ⊢
+        by_cases hnn : n ≤ n'
+        · rw [if_pos hnn] at h
+          rw [if_pos (Nat.le_trans hn hnn)]
+          exact h
+        · rw [if_neg hnn] at h
+          exact absurd h (by simp)
+      · rw [if_neg hkk] at h
+        exact absurd h (by simp)
+
+#print axioms fetch_tableBacked2313
+
+/-! ## lowStepFn factor packaging -/
+
+/-- **Iterated low steps factor
+    through public keys**, at
+    distribution level: the state is
+    a distribution over real
+    configurations, one step is
+    `bind · (lowStepFn …)`, and the
+    invariant is table-backedness on
+    the support.  The two hypotheses
+    are exactly the remaining Lemma 8
+    content: one-step agreement with
+    a public-key step on table-backed
+    states (fetch clause above,
+    provenance appends, typing at
+    puts) and preservation of
+    table-backedness (same three
+    ingredients).  Everything else in
+    the presentation discharge is
+    assembly already done
+    (§§2305–2312). -/
+theorem lowStep_table_factor2313
+    (ell : Label)
+    (S : Dist (List (RealInt Msg)) →
+      Dist (List (RealInt Msg)))
+    (fuel : Nat)
+    (pub : Keystore PubKey PrivKey →
+      List PubKey)
+    (stepP : List PubKey →
+      Dist (RealCfg Msg PubKey PrivKey) →
+      Dist (RealCfg Msg PubKey PrivKey))
+    (P : Keystore PubKey PrivKey)
+    (hstep : ∀ d,
+      (∀ rc ∈ d.map Prod.fst,
+        TableBacked2313 (cs := cs)
+          (codec := codec) rc) →
+      Dist.bind d
+          (lowStepFn cs codec ell S fuel) =
+        stepP (pub P) d)
+    (hinv : ∀ d,
+      (∀ rc ∈ d.map Prod.fst,
+        TableBacked2313 (cs := cs)
+          (codec := codec) rc) →
+      ∀ rc ∈ (stepP (pub P) d).map
+          Prod.fst,
+        TableBacked2313 (cs := cs)
+          (codec := codec) rc)
+    (j : Nat)
+    (d : Dist (RealCfg Msg PubKey
+      PrivKey))
+    (hd : ∀ rc ∈ d.map Prod.fst,
+      TableBacked2313 (cs := cs)
+        (codec := codec) rc) :
+    iter2311
+        (fun d => Dist.bind d
+          (lowStepFn cs codec ell S fuel))
+        j d =
+      iter2311 (stepP (pub P)) j d :=
+  table_run_factor2312 pub
+    (fun _ d => Dist.bind d
+      (lowStepFn cs codec ell S fuel))
+    stepP
+    (fun _ d => ∀ rc ∈ d.map Prod.fst,
+      TableBacked2313 (cs := cs)
+        (codec := codec) rc)
+    P hstep hinv j d hd
+
+#print axioms lowStep_table_factor2313
+
+/-! ## Uniform lengths -/
+
+/-- **Uniform lengths from pointwise
+    schedule agreement**: if two
+    plaintext schedules have equal
+    length and pointwise equal
+    serialized lengths, their
+    length lists agree at every
+    index — the `PublicDepOn2305`
+    uniform component at schedule
+    level.  Typing plus carried
+    skeleton is what should supply
+    the pointwise hypothesis;
+    schedule mismatch (§2309) shows
+    it is not free. -/
+theorem uniformLengths_of_pointwise2313
+    {L0 L1 : List Msg}
+    (hlen : L0.length = L1.length)
+    (hpt : ∀ i (h0 : i < L0.length)
+      (h1 : i < L1.length),
+      cs.len (L0.get ⟨i, h0⟩) =
+        cs.len (L1.get ⟨i, h1⟩)) :
+    ∀ k, ((L0.map cs.len).get? k) =
+      ((L1.map cs.len).get? k) := by
+  have hmap : L0.map cs.len =
+      L1.map cs.len := by
+    apply List.ext_getElem
+    · simp [hlen]
+    · intro i h0 h1
+      simp only [List.length_map] at h0 h1
+      simp only [List.getElem_map]
+      exact hpt i h0 h1
+  intro k
+  rw [hmap]
+
+#print axioms uniformLengths_of_pointwise2313
+
+/-! ## Gen-distributed keys -/
+
+/-- **Generator support shape**:
+    every keystore in the support of
+    `genKeystoreOf cs ps n` has one
+    entry per principal, in order,
+    each with its private key
+    present.  This is the definitional
+    half of the gen-keys component:
+    the arising fresh keystore is
+    generated, not chosen; identifying
+    `catKeys (P0 ++ P') cls` with
+    `genKeys2228` is the remaining
+    unfolding. -/
+theorem genKeystoreOf_support2313 :
+    ∀ (ps : List String) (n : Nat)
+      (P : Keystore PubKey PrivKey),
+      P ∈ (genKeystoreOf cs ps n).map
+          Prod.fst →
+      P.length = ps.length ∧
+      ∀ e ∈ P, ∃ sk, e.2.2 = some sk := by
+  intro ps
+  induction ps with
+  | nil =>
+    intro n P hP
+    simp only [genKeystoreOf, Dist.pure,
+      List.map_cons, List.map_nil,
+      List.mem_singleton] at hP
+    subst hP
+    exact ⟨rfl, fun e he =>
+      absurd he (List.not_mem_nil e)⟩
+  | cons p rest ih =>
+    intro n P hP
+    simp only [genKeystoreOf] at hP
+    rw [mem_bind_map_fst] at hP
+    obtain ⟨⟨pk, sk⟩, _, hP⟩ := hP
+    rw [mem_bind_map_fst] at hP
+    obtain ⟨ks, hks, hP⟩ := hP
+    simp only [Dist.pure, List.map_cons,
+      List.map_nil, List.mem_singleton]
+      at hP
+    subst hP
+    obtain ⟨hlen, hsk⟩ := ih n ks hks
+    refine ⟨by simp [hlen], ?_⟩
+    intro e he
+    cases List.mem_cons.mp he with
+    | inl h => subst h; exact ⟨sk, rfl⟩
+    | inr h => exact hsk e h
+
+#print axioms genKeystoreOf_support2313
+
+/-- **§2313 verdict**: count stays
+    **0** (all carried, §2310).
+    Table-backed invariant stated at
+    the real configuration with fetch
+    clause proved; `lowStepFn`
+    factorization reduced to one-step
+    public agreement plus preservation
+    on table-backed states — provenance
+    valid-append and typing at puts
+    are the named suppliers.  Uniform
+    lengths reduced to pointwise
+    schedule agreement; gen keys
+    reduced to generator support shape
+    plus `catKeys`/`genKeys2228`
+    identification.  No carry removed
+    yet. -/
+theorem decision2313 : True := trivial
+
+#print axioms decision2313
+
+/-! # §2314 — Discharge-later IV:
+    table-backed preservation at
+    `realStepFn`/`lowStepFn`;
+    `catKeys` of a generated
+    keystore is `genKeys2228`;
+    uniform lengths from typing
+    plus skeleton
+
+Count 0 by carry (§2310, Lucas
+2026-12-17); discharge attempts
+continue.  Claude Fable 5.2 credited:
+table-backed invariant and provenance
+quantifier order (§§2307–2313).
+
+## Verdict
+
+§2313's table-backed invariant
+carried a version floor on every
+entry; that floor is not preserved
+by a store to an already-stored key
+(the old entry goes stale), so the
+invariant is corrected to honest
+serialization alone
+(`TableBacked2314`), with the floor
+spent only at fetch.  The corrected
+invariant is preserved by every
+real step (`tableBacked_realStep2314`:
+store appends a `serialize` outcome,
+fetch and pure steps keep the
+history distribution), hence by
+`runUntilLow` and by `lowStepFn`
+under exactly one strategy
+hypothesis, provenance preservation
+of table-backedness
+(`ProvenanceS2314`) — the real
+hypothesis §2313 packaged.
+`catKeys` of a generated keystore
+at singleton clauses is
+distributionally `genKeys2228`
+(`catKeys_genKeystoreOf2314`, distinct
+principals), closing the gen-keys
+identification.  Uniform lengths:
+skeleton equality fixes the secret
+put count and (label, key) sequence
+but erases ciphertexts, so lengths
+come from typing — `CodecLength`
+plus equal value types gives equal
+serialized lengths across keystores
+with equal category-key counts
+(`serialize_len_eq2314`), and equal
+encoded lengths pointwise, feeding
+§2313's uniform-lengths assembly.
+Appendix divergence as in README. -/
+
+variable {Msg Signature PubKey PrivKey : Type}
+  [DecidableEq Msg]
+  {cs : Cryptosystem Msg Msg Signature
+    PubKey PrivKey}
+  {codec : Codec Msg Signature}
+
+/-! ## Corrected table-backed
+    invariant -/
+
+/-- **Table-backed, corrected**:
+    every stored entry is an honest
+    serialization of a known
+    plaintext at its label and key.
+    No version floor: a store to an
+    already-stored key bumps the
+    floor past the old entry, so
+    §2313's floored form is not the
+    preserved invariant; the floor
+    is spent at fetch, where the
+    last entry wins (`realStoreOf`). -/
+def TableBacked2314
+    (rc : RealCfg Msg PubKey PrivKey) :
+    Prop :=
+  ∀ R ∈ rc.inters.map Prod.fst,
+    ∀ c l k, RealInt.putBits c l k ∈ R →
+      ∃ v n, c ∈ (serialize cs codec
+        rc.keystore l v k n).map Prod.fst
+
+/-- §2313's floored form implies the
+    corrected form. -/
+theorem tableBacked2314_of_2313
+    {rc : RealCfg Msg PubKey PrivKey}
+    (h : TableBacked2313 (cs := cs)
+      (codec := codec) rc) :
+    TableBacked2314 (cs := cs)
+      (codec := codec) rc := by
+  intro R hR c l k hk
+  obtain ⟨v, n, -, hc⟩ := h R hR c l k hk
+  exact ⟨v, n, hc⟩
+
+#print axioms tableBacked2314_of_2313
+
+/-- **Fetch clause, corrected form**:
+    a table-backed entry whose
+    serialization version meets the
+    floor deserializes to its table
+    plaintext, given correctness and
+    genuine key coverage. -/
+theorem fetch_tableBacked2314
+    (hCorrect : CryptoCorrect cs)
+    (rc : RealCfg Msg PubKey PrivKey)
+    {c : Msg} {l : Label} {k : Val}
+    (hVer : ∃ v n, rc.versions k ≤ n ∧
+      c ∈ (serialize cs codec
+        rc.keystore l v k n).map Prod.fst)
+    (hKeys : ∀ cl ∈ l.C ++ l.I,
+      ∃ pk sk, catKey rc.keystore cl =
+        some (pk, sk) ∧
+        KeyPair cs pk sk) :
+    ∃ v, deserialize cs codec
+        rc.keystore l c k
+        (rc.versions k) = some (v, l) := by
+  obtain ⟨v, n, hn, hc⟩ := hVer
+  refine ⟨v, ?_⟩
+  have h := deserialize_serialize
+    hCorrect codec rc.keystore l v k n
+    hKeys c hc
+  unfold deserialize at h ⊢
+  cases hunb : codec.unbundle
+      (decForLabel cs rc.keystore l c)
+    with
+  | none => rw [hunb] at h; exact absurd h (by simp)
+  | some ms =>
+    obtain ⟨m, sigs⟩ := ms
+    rw [hunb] at h
+    dsimp only at h ⊢
+    cases hdec : codec.decode m with
+    | none => rw [hdec] at h; exact absurd h (by simp)
+    | some vkn =>
+      obtain ⟨v', k', n'⟩ := vkn
+      rw [hdec] at h
+      dsimp only at h ⊢
+      by_cases hkk : k' = k
+      · rw [if_pos hkk] at h ⊢
+        by_cases hnn : n ≤ n'
+        · rw [if_pos hnn] at h
+          rw [if_pos (Nat.le_trans hn hnn)]
+          exact h
+        · rw [if_neg hnn] at h
+          exact absurd h (by simp)
+      · rw [if_neg hkk] at h
+        exact absurd h (by simp)
+
+#print axioms fetch_tableBacked2314
+
+/-! ## Preservation at the real
+    step function -/
+
+/-- **Table-backedness is preserved
+    by every real step**: a store
+    appends a `serialize` outcome to
+    every history; fetch, pure and
+    stuck steps keep the history
+    distribution and keystore.  No
+    typing, correctness or strategy
+    hypothesis is spent — program
+    puts are honest by construction
+    of `realStepFn`. -/
+theorem tableBacked_realStep2314
+    (ell : Label)
+    (rc rc' : RealCfg Msg PubKey PrivKey)
+    (h : rc' ∈ (realStepFn cs codec
+      ell rc).map Prod.fst)
+    (hTB : TableBacked2314 (cs := cs)
+      (codec := codec) rc) :
+    TableBacked2314 (cs := cs)
+      (codec := codec) rc' := by
+  unfold realStepFn at h
+  cases hfr : findRedex rc.cfg.term with
+  | none =>
+    rw [hfr] at h
+    simp only [Dist.pure, List.map_cons,
+      List.map_nil, List.mem_singleton]
+      at h
+    rw [h]; exact hTB
+  | some Er =>
+    obtain ⟨E, r⟩ := Er
+    rw [hfr] at h
+    split at h
+    · rename_i _ _ heq; cases heq
+    · rename_i _ _ _ heq
+      obtain ⟨rfl, rfl⟩ :=
+        Option.some.inj heq
+      cases r with
+      | store t1 t2 =>
+        cases t1 with
+        | val k =>
+          cases t2 with
+          | val vv =>
+            cases vv with
+            | labeled v l1 =>
+              dsimp only at h
+              split at h
+              · rename_i hcond
+                rw [mem_bind_map_fst] at h
+                obtain ⟨c, hc, h'⟩ := h
+                simp only [Dist.pure,
+                  List.map_cons, List.map_nil,
+                  List.mem_singleton] at h'
+                rw [h']
+                intro R hR c' l' k' hk'
+                simp only [distMap,
+                  List.map_map] at hR
+                rw [List.mem_map] at hR
+                obtain ⟨⟨R0, w⟩, hR0, hRR⟩ :=
+                  hR
+                have hR0' : R0 ∈
+                    rc.inters.map Prod.fst :=
+                  List.mem_map.mpr
+                    ⟨(R0, w), hR0, rfl⟩
+                have hReq : R =
+                    R0 ++ [.putBits c l1 k] :=
+                  hRR.symm
+                rw [hReq] at hk'
+                cases List.mem_append.mp hk'
+                  with
+                | inl hk0 =>
+                  exact hTB R0 hR0' c' l' k' hk0
+                | inr hk0 =>
+                  simp only [List.mem_cons,
+                    List.mem_singleton,
+                    List.not_mem_nil,
+                    or_false] at hk0
+                  cases hk0
+                  exact ⟨v, rc.versions k + 1,
+                    hc⟩
+              · simp only [Dist.pure,
+                  List.map_cons, List.map_nil,
+                  List.mem_singleton] at h
+                rw [h]; exact hTB
+            | _ =>
+              dsimp only at h
+              repeat' split at h <;>
+                simp only [Dist.pure,
+                  List.map_cons, List.map_nil,
+                  List.mem_singleton] at h <;>
+                rw [h] <;> exact hTB
+          | _ =>
+            dsimp only at h
+            repeat' split at h <;>
+              simp only [Dist.pure,
+                List.map_cons, List.map_nil,
+                List.mem_singleton] at h <;>
+              rw [h] <;> exact hTB
+        | _ =>
+          dsimp only at h
+          repeat' split at h <;>
+            simp only [Dist.pure,
+              List.map_cons, List.map_nil,
+              List.mem_singleton] at h <;>
+            rw [h] <;> exact hTB
+      | fetch t1 t2 =>
+        cases t1 with
+        | val k =>
+          cases t2 with
+          | val vv =>
+            cases vv with
+            | labeled vd ld =>
+              dsimp only at h
+              split at h
+              · rename_i hcond
+                rw [mem_bind_map_fst] at h
+                obtain ⟨R, -, h'⟩ := h
+                split at h' <;>
+                  (try split at h') <;>
+                  (try split at h') <;>
+                  simp only [Dist.pure,
+                    List.map_cons, List.map_nil,
+                    List.mem_singleton] at h' <;>
+                  rw [h'] <;> exact hTB
+              · simp only [Dist.pure,
+                  List.map_cons, List.map_nil,
+                  List.mem_singleton] at h
+                rw [h]; exact hTB
+            | _ =>
+              dsimp only at h
+              repeat' split at h <;>
+                simp only [Dist.pure,
+                  List.map_cons, List.map_nil,
+                  List.mem_singleton] at h <;>
+                rw [h] <;> exact hTB
+          | _ =>
+            dsimp only at h
+            repeat' split at h <;>
+              simp only [Dist.pure,
+                List.map_cons, List.map_nil,
+                List.mem_singleton] at h <;>
+              rw [h] <;> exact hTB
+        | _ =>
+          dsimp only at h
+          repeat' split at h <;>
+            simp only [Dist.pure,
+              List.map_cons, List.map_nil,
+              List.mem_singleton] at h <;>
+            rw [h] <;> exact hTB
+      | _ =>
+        dsimp only at h
+        repeat' split at h <;>
+          simp only [Dist.pure,
+            List.map_cons, List.map_nil,
+            List.mem_singleton] at h <;>
+          rw [h] <;> exact hTB
+
+#print axioms tableBacked_realStep2314
+
+/-- Preservation through the
+    excursion: `runUntilLow` at any
+    fuel keeps table-backedness. -/
+theorem tableBacked_runUntilLow2314
+    (ell : Label) :
+    ∀ (fuel : Nat)
+      (rc rc' : RealCfg Msg PubKey
+        PrivKey),
+      rc' ∈ (runUntilLow cs codec ell
+        fuel rc).map Prod.fst →
+      TableBacked2314 (cs := cs)
+        (codec := codec) rc →
+      TableBacked2314 (cs := cs)
+        (codec := codec) rc'
+  | 0, rc, rc', h, hTB => by
+    simp only [runUntilLow, Dist.pure,
+      List.map_cons, List.map_nil,
+      List.mem_singleton] at h
+    rw [h]; exact hTB
+  | fuel + 1, rc, rc', h, hTB => by
+    simp only [runUntilLow] at h
+    split at h
+    · simp only [Dist.pure, List.map_cons,
+        List.map_nil, List.mem_singleton]
+        at h
+      rw [h]; exact hTB
+    · rw [mem_bind_map_fst] at h
+      obtain ⟨rc'', h'', h'⟩ := h
+      exact tableBacked_runUntilLow2314
+        ell fuel rc'' rc' h'
+        (tableBacked_realStep2314 ell
+          rc rc'' h'' hTB)
+
+#print axioms tableBacked_runUntilLow2314
+
+/-- **Provenance strategy
+    hypothesis, real form**: the
+    strategy keeps every arising
+    history table-backed.  This is
+    Fable's provenance condition at
+    the real state type — acceptance
+    form (§2307) does not imply it;
+    common-distribution provenance
+    (§§2307–2308) is what supplies it
+    where appends are honest
+    serializations. -/
+def ProvenanceS2314
+    (S : Dist (List (RealInt Msg)) →
+      Dist (List (RealInt Msg))) :
+    Prop :=
+  ∀ rc : RealCfg Msg PubKey PrivKey,
+    TableBacked2314 (cs := cs)
+      (codec := codec) rc →
+    TableBacked2314 (cs := cs)
+      (codec := codec)
+      { rc with inters := S rc.inters }
+
+/-- **Low-step preservation**: under
+    provenance, `lowStepFn` keeps
+    table-backedness at any fuel.
+    Together with §2313's packaging,
+    the remaining one-step public
+    agreement hypothesis is now the
+    only Lemma 8 content at the
+    strategy step; preservation is
+    discharged. -/
+theorem tableBacked_lowStep2314
+    (ell : Label)
+    (S : Dist (List (RealInt Msg)) →
+      Dist (List (RealInt Msg)))
+    (hS : ProvenanceS2314 (cs := cs)
+      (codec := codec) S)
+    (fuel : Nat)
+    (rc rc' : RealCfg Msg PubKey PrivKey)
+    (h : rc' ∈ (lowStepFn cs codec ell
+      S fuel rc).map Prod.fst)
+    (hTB : TableBacked2314 (cs := cs)
+      (codec := codec) rc) :
+    TableBacked2314 (cs := cs)
+      (codec := codec) rc' := by
+  unfold lowStepFn at h
+  rw [mem_bind_map_fst] at h
+  obtain ⟨rc'', h'', h'⟩ := h
+  exact tableBacked_runUntilLow2314
+    ell fuel rc'' rc' h'
+    (tableBacked_realStep2314 ell
+      { rc with inters := S rc.inters }
+      rc'' h'' (hS rc hTB))
+
+#print axioms tableBacked_lowStep2314
+
+/-! ## `catKeys` of a generated
+    keystore is `genKeys2228` -/
+
+/-- Category keys at singleton
+    clauses over a cons keystore:
+    the head principal resolves to
+    its own key, distinct later
+    principals resolve in the tail. -/
+theorem catKeys_cons_singleton2314
+    {p : String} {pk : PubKey}
+    {sk : PrivKey}
+    {ks : Keystore PubKey PrivKey}
+    {ps : List String}
+    (hps : ∀ q ∈ ps, q ≠ p) :
+    catKeys ((p, (pk, some sk)) :: ks)
+        ((p :: ps).map fun q => [q]) =
+      (pk, sk) ::
+        catKeys ks (ps.map fun q => [q]) := by
+  simp only [List.map_cons, catKeys,
+    List.filterMap_cons]
+  have hhead : catKey
+      ((p, (pk, some sk)) :: ks) [p] =
+      some (pk, sk) := by
+    simp [catKey, List.lookup]
+  rw [hhead]
+  dsimp only
+  congr 1
+  revert hps
+  induction ps with
+  | nil => intro _; rfl
+  | cons q ps ih =>
+    intro hps
+    have hne : q ≠ p :=
+      hps q (List.mem_cons_self q ps)
+    have hps' : ∀ q' ∈ ps, q' ≠ p :=
+      fun q' hq' => hps q'
+        (List.mem_cons_of_mem q hq')
+    simp only [List.map_cons, catKeys,
+      List.filterMap_cons]
+    have hq : catKey
+        ((p, (pk, some sk)) :: ks) [q] =
+        catKey ks [q] := by
+      simp only [catKey, List.lookup_cons]
+      rw [show (q == p) = false by
+        rw [beq_eq_false_iff_ne]; exact hne]
+    rw [hq, ih hps']
+
+#print axioms catKeys_cons_singleton2314
+
+/-- Distinct principals, recursively
+    (no `List.Nodup` in core). -/
+def Distinct2314 : List String → Prop
+  | [] => True
+  | p :: ps =>
+      (∀ q ∈ ps, q ≠ p) ∧ Distinct2314 ps
+
+#print axioms Distinct2314
+
+/-- **`catKeys = genKeys2228`**:
+    projecting a generated keystore
+    (distinct principals,
+    `Distinct2314` — core Lean 4.10
+    has no `List.Nodup`) to its
+    category keys at singleton
+    clauses is exactly sampling
+    `ps.length` key pairs by `gen` —
+    the gen-distributed-keys
+    component of the presentation,
+    as a distributional identity,
+    no hypothesis spent. -/
+theorem catKeys_genKeystoreOf2314 :
+    ∀ (ps : List String) (n : Nat),
+      Distinct2314 ps →
+      distMap
+          (fun P : Keystore PubKey PrivKey =>
+            catKeys P (ps.map fun q => [q]))
+          (genKeystoreOf cs ps n) =
+        genKeys2228 cs ps.length n
+  | [], n, _ => rfl
+  | p :: ps, n, hnd => by
+    obtain ⟨hps, hnd'⟩ := hnd
+    simp only [genKeystoreOf,
+      List.length_cons, genKeys2228]
+    rw [distMap_bind]
+    apply Dist.bind_congr_supp
+    intro ⟨pk, sk⟩ _
+    rw [← catKeys_genKeystoreOf2314 ps n
+      hnd', bind_distMap, distMap_bind]
+    apply Dist.bind_congr_supp
+    intro ks _
+    rw [distMap_pure]
+    show Dist.pure (catKeys
+        ((p, (pk, some sk)) :: ks)
+        ((p :: ps).map fun q => [q])) =
+      Dist.pure ((pk, sk) ::
+        catKeys ks (ps.map fun q => [q]))
+    rw [catKeys_cons_singleton2314 hps]
+
+#print axioms catKeys_genKeystoreOf2314
+
+/-! ## Uniform lengths from typing
+    plus skeleton -/
+
+/-- Layered encryption length depends
+    only on the public-key sequence
+    and the plaintext length:
+    `CodecLength`'s encryption clause
+    is per public key, so equal pubs
+    (the boundary relation's clause)
+    is exactly the needed agreement,
+    secret keys irrelevant. -/
+theorem encLayers_len_eq_of_pubs2314
+    (hEnc : ∀ (pk : PubKey)
+      (m0 m1 : Msg),
+      cs.len m0 = cs.len m1 →
+      ∀ c0 ∈ (cs.enc pk m0).map Prod.fst,
+      ∀ c1 ∈ (cs.enc pk m1).map Prod.fst,
+        cs.len c0 = cs.len c1) :
+    ∀ (ks0 ks1 : List (PubKey × PrivKey)),
+      ks0.map Prod.fst =
+        ks1.map Prod.fst →
+      ∀ (m0 m1 : Msg),
+        cs.len m0 = cs.len m1 →
+        ∀ c0 ∈ (encLayers cs ks0 m0).map
+            Prod.fst,
+        ∀ c1 ∈ (encLayers cs ks1 m1).map
+            Prod.fst,
+          cs.len c0 = cs.len c1
+  | [], [], _, m0, m1, h, c0, hc0, c1, hc1 => by
+    simp [encLayers, Dist.pure] at hc0 hc1
+    rw [hc0, hc1]; exact h
+  | (pk0, _) :: ks0, (pk1, _) :: ks1,
+      hpubs, m0, m1, h, c0, hc0, c1, hc1 => by
+    simp only [List.map_cons,
+      List.cons.injEq] at hpubs
+    obtain ⟨rfl, hpubs'⟩ := hpubs
+    simp only [encLayers] at hc0 hc1
+    rw [mem_bind_map_fst] at hc0 hc1
+    obtain ⟨a0, ha0, hc0⟩ := hc0
+    obtain ⟨a1, ha1, hc1⟩ := hc1
+    exact encLayers_len_eq_of_pubs2314
+      hEnc ks0 ks1 hpubs' a0 a1
+      (hEnc _ m0 m1 h a0 ha0 a1 ha1)
+      c0 hc0 c1 hc1
+  | [], _ :: _, hpubs, _, _, _, _, _, _, _ =>
+    absurd hpubs (by simp)
+  | _ :: _, [], hpubs, _, _, _, _, _, _, _ =>
+    absurd hpubs (by simp)
+
+#print axioms encLayers_len_eq_of_pubs2314
+
+/-- **Serialized lengths agree from
+    typing**: two `serialize` outcomes
+    at labels with equal category
+    public-key sequences (confidentiality
+    and integrity), values of equal
+    type, same key and version, have
+    equal `cs.len`, given `CodecLength`.
+    This is the uniform-lengths
+    component at a single put:
+    skeleton agreement supplies the
+    same (label, key) sequence,
+    typing supplies equal value types,
+    the boundary relation supplies
+    equal pubs. -/
+theorem serialize_len_eq2314
+    (hLen : CodecLength cs codec)
+    {P0 P1 : Keystore PubKey PrivKey}
+    {l0 l1 : Label} {v0 v1 k : Val}
+    {n : Nat}
+    (hC : (catKeys P0 l0.C).map Prod.fst =
+      (catKeys P1 l1.C).map Prod.fst)
+    (hI : (catKeys P0 l0.I).length =
+      (catKeys P1 l1.I).length)
+    (hType : valType v0 = valType v1)
+    {c0 c1 : Msg}
+    (hc0 : c0 ∈ (serialize cs codec P0
+      l0 v0 k n).map Prod.fst)
+    (hc1 : c1 ∈ (serialize cs codec P1
+      l1 v1 k n).map Prod.fst) :
+    cs.len c0 = cs.len c1 := by
+  simp only [serialize, signForLabel,
+    encForLabel] at hc0 hc1
+  rw [mem_bind_map_fst] at hc0 hc1
+  obtain ⟨sigs0, hsigs0, hc0⟩ := hc0
+  obtain ⟨sigs1, hsigs1, hc1⟩ := hc1
+  have hsiglen : sigs0.length =
+      sigs1.length := by
+    rw [signLayers_len _ _ sigs0 hsigs0,
+      signLayers_len _ _ sigs1 hsigs1, hI]
+  have hmsglen : cs.len
+        (codec.bundle
+          (codec.encode (v0, k, n)) sigs0) =
+      cs.len (codec.bundle
+        (codec.encode (v1, k, n)) sigs1) :=
+    hLen.2.2 _ _ _ _
+      (hLen.2.1 v0 v1 k k n hType rfl)
+      hsiglen
+  exact encLayers_len_eq_of_pubs2314
+    hLen.1 _ _ hC _ _ hmsglen c0 hc0 c1 hc1
+
+#print axioms serialize_len_eq2314
+
+/-- **Uniform encoded lengths from
+    typing**: plaintext schedules of
+    equal length with pointwise equal
+    value and key types have uniform
+    encoded lengths at every index —
+    §2313's assembly fed by
+    `CodecLength`'s encode clause. -/
+theorem uniformEncodeLengths2314
+    (hLen : CodecLength cs codec)
+    {L0 L1 : List (Val × Val × Nat)}
+    (hlen : L0.length = L1.length)
+    (hpt : ∀ i (h0 : i < L0.length)
+      (h1 : i < L1.length),
+      valType (L0.get ⟨i, h0⟩).1 =
+        valType (L1.get ⟨i, h1⟩).1 ∧
+      valType (L0.get ⟨i, h0⟩).2.1 =
+        valType (L1.get ⟨i, h1⟩).2.1 ∧
+      (L0.get ⟨i, h0⟩).2.2 =
+        (L1.get ⟨i, h1⟩).2.2) :
+    ∀ j, (((L0.map codec.encode).map
+        cs.len).get? j) =
+      (((L1.map codec.encode).map
+        cs.len).get? j) := by
+  apply uniformLengths_of_pointwise2313
+  · simp only [List.length_map]; exact hlen
+  · intro i h0 h1
+    simp only [List.length_map] at h0 h1
+    simp only [List.get_map]
+    obtain ⟨hv, hk, hn⟩ := hpt i h0 h1
+    have e0 : L0.get ⟨i, h0⟩ =
+        ((L0.get ⟨i, h0⟩).1,
+          (L0.get ⟨i, h0⟩).2.1,
+          (L0.get ⟨i, h0⟩).2.2) := by
+      cases L0.get ⟨i, h0⟩ with
+      | mk a bc => cases bc; rfl
+    have e1 : L1.get ⟨i, h1⟩ =
+        ((L1.get ⟨i, h1⟩).1,
+          (L1.get ⟨i, h1⟩).2.1,
+          (L1.get ⟨i, h1⟩).2.2) := by
+      cases L1.get ⟨i, h1⟩ with
+      | mk a bc => cases bc; rfl
+    rw [e0, e1, hn]
+    exact hLen.2.1 _ _ _ _ _ hv hk
+
+#print axioms uniformEncodeLengths2314
+
+/-- **Skeleton agreement fixes the
+    secret-put count**: equal
+    `traceSkel` gives equal numbers
+    of secret puts — the uniform slot
+    count component.  Ciphertext
+    lengths are erased by the
+    skeleton, so they are typing's
+    job (`serialize_len_eq2314`),
+    not the skeleton's. -/
+theorem secretPuts_length_of_skel2314
+    {ell : Label}
+    {R0 R1 : List (RealInt Msg)}
+    (h : traceSkel ell R0 =
+      traceSkel ell R1) :
+    (secretPuts ell R0).length =
+      (secretPuts ell R1).length := by
+  have := congrArg List.length h
+  simpa [traceSkel] using this
+
+#print axioms secretPuts_length_of_skel2314
+
+/-- **§2314 verdict**: count stays
+    **0** (all carried, §2310).
+    Table-backed preservation at
+    `realStepFn`/`runUntilLow`/
+    `lowStepFn` discharged modulo
+    provenance; `catKeys` of a
+    generated keystore identified
+    with `genKeys2228`; uniform
+    lengths reduced to typing
+    (`CodecLength` + value types)
+    plus skeleton schedule agreement.
+    No carry removed yet. -/
+theorem decision2314 : True := trivial
+
+#print axioms decision2314

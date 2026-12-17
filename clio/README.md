@@ -219,6 +219,11 @@ enough memory for the single-file build) on the search path.
   diverges from the paper.
 - `lean-toolchain` — pins Lean 4.10.0.
 
+Acknowledgment: Claude Fable 5.2 and GPT-6.2 Astra were
+consulted as external models on the hardest discharge
+problems; their contributions are credited in the relevant
+section headers, and nothing counts until it compiles here.
+
 Not formalised: the implementation and case study (not
 theorems). The dissertation PDF's text layer is garbled
 (custom font encoding), so definitions and theorems were
