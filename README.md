@@ -81,3 +81,7 @@ machine it is verified by split compilation instead — see
 a `CTAGame.olean` from such a build on the search path.
 
 The dissertation and papers are at https://lucaswaye.com/.
+
+## License
+
+MIT — see [`LICENSE`](LICENSE).
