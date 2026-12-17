@@ -1905297,3 +1905297,333 @@ theorem boundary_of_countedZero2310
 theorem decision2310 : True := trivial
 
 #print axioms decision2310
+
+/-! # §2311 — Discharge-later I:
+    distributional public dependence
+    derived; pointwise form was the
+    wrong price
+
+Count 0 by carry (§2310, Lucas
+2026-12-17); discharge attempts
+continue.  Claude Fable 5.2 credited:
+its table-backed invariant and
+per-sample factor lemma structure
+this section, and its provenance
+analysis (§§2307–2308) isolated
+quantifier order as the exact gap.
+
+## Verdict
+
+The guesser/schedule factorization
+component of the carried
+presentation is **derived in
+distributional form** from the
+definition of the arising sample
+alone — no typing, CPA, or carry
+spent.  `ArisingCommon2297` applies
+the adversary only to
+`pub (combine P0 P')`, so the law
+of every choice component
+(program, inputs, strategy,
+guesser) given the fresh keystore
+depends on that keystore only
+through its public keys
+(`choice_law_public2311`,
+`component_law_public2311`,
+`guesser_law_public2311`).  The
+pointwise factorization carried in
+`PublicDepOn2305` is strictly
+stronger than what supply should
+need: a coin-flip adversary
+randomizing its guesser at fixed
+public keys refutes the pointwise
+form (§2305) while satisfying the
+distributional form exactly.  The
+price was the form, not the
+content, for this component.
+
+What remains owed for a genuine
+discharge of the presentation:
+(i) re-running the §2305/§2309
+supply assembly with the guesser
+(and schedule data) sampled from
+the public-dependent choice law
+instead of factored pointwise —
+the hybrid test must average over
+the choice law, which is
+public-measurable, so no secret
+dependence enters; (ii) the
+coupling-level common-coin
+realization exhibit for arising
+runs (table-backed invariant:
+`run_factor2311` is the abstract
+per-sample factor step Fable
+isolated; instantiating its
+invariant at the real step function
+under provenance valid-append plus
+correctness is the remaining
+Lemma 8 content); (iii) uniform
+plaintext lengths (schedule
+mismatch sharp, §2309) and
+gen-distributed category keys.
+Appendix divergence as in README:
+paper invariant preserved step by
+step under typed choices and ppt
+strategy; here presentation carried,
+discharge in progress. -/
+
+variable {Msg Signature PubKey PrivKey : Type}
+  [DecidableEq Msg]
+  {cs : Cryptosystem Msg Msg Signature
+    PubKey PrivKey}
+  {codec : Codec Msg Signature}
+
+/-! ## Choice law is public -/
+
+/-- The arising sample, unfolded:
+    fresh keystore, then the
+    adversary applied to public keys
+    only. -/
+theorem arising_unfold2311
+    (A : CTAAdversary (lioModel cs codec))
+    (P0 : Keystore PubKey PrivKey)
+    (ps : List String) (n : Nat) :
+    ArisingCommon2297 (cs := cs)
+        (codec := codec) A P0 ps n =
+      Dist.bind
+        ((lioModel cs codec).genKeystore
+          ps n) fun P' =>
+        Dist.bind
+          (A ((lioModel cs codec).pub
+            ((lioModel cs codec).combine
+              P0 P'))) fun c =>
+          Dist.pure (P', c) :=
+  rfl
+
+#print axioms arising_unfold2311
+
+/-- **Choice law depends only on
+    public keys**: two fresh
+    keystores with equal combined
+    public keys induce the identical
+    choice distribution.  No typing,
+    CPA, or carry spent — this is
+    the definition of the arising
+    sample. -/
+theorem choice_law_public2311
+    (A : CTAAdversary (lioModel cs codec))
+    (P0 P1 P2 : Keystore PubKey PrivKey)
+    (hpub : (lioModel cs codec).pub
+        ((lioModel cs codec).combine
+          P0 P1) =
+      (lioModel cs codec).pub
+        ((lioModel cs codec).combine
+          P0 P2)) :
+    A ((lioModel cs codec).pub
+        ((lioModel cs codec).combine
+          P0 P1)) =
+      A ((lioModel cs codec).pub
+        ((lioModel cs codec).combine
+          P0 P2)) := by
+  rw [hpub]
+
+#print axioms choice_law_public2311
+
+/-- **Every choice component's law
+    is public**: for any readout `F`
+    of the choice (program, inputs,
+    strategy, guesser, or schedule
+    data computed from the choice),
+    its arising marginal is the fresh
+    keystore bind of a kernel that
+    factors through public keys. -/
+theorem component_law_public2311
+    {α : Type}
+    (A : CTAAdversary (lioModel cs codec))
+    (P0 : Keystore PubKey PrivKey)
+    (ps : List String) (n : Nat)
+    (F : CTAChoice (lioModel cs codec) →
+      α) :
+    Dist.bind
+        (ArisingCommon2297 (cs := cs)
+          (codec := codec) A P0 ps n)
+        (fun x => Dist.pure (F x.2)) =
+      Dist.bind
+        ((lioModel cs codec).genKeystore
+          ps n) fun P' =>
+        Dist.bind
+          (A ((lioModel cs codec).pub
+            ((lioModel cs codec).combine
+              P0 P'))) fun c =>
+          Dist.pure (F c) := by
+  rw [arising_unfold2311, Dist.bind_assoc]
+  apply Dist.bind_congr
+  intro P' _
+  rw [Dist.bind_assoc]
+  apply Dist.bind_congr
+  intro c _
+  rfl
+
+#print axioms component_law_public2311
+
+/-- **Guesser law is public** (the
+    distributional form of guesser
+    factorization): the arising
+    guesser marginal factors through
+    public keys.  Pointwise
+    factorization is refuted by the
+    coin-flip adversary (§2305);
+    this form holds for it exactly,
+    since the flip is sampled from a
+    public-dependent law. -/
+theorem guesser_law_public2311
+    (A : CTAAdversary (lioModel cs codec))
+    (P0 : Keystore PubKey PrivKey)
+    (ps : List String) (n : Nat) :
+    Dist.bind
+        (ArisingCommon2297 (cs := cs)
+          (codec := codec) A P0 ps n)
+        (fun x => Dist.pure x.2.2.2.2.2) =
+      Dist.bind
+        ((lioModel cs codec).genKeystore
+          ps n) fun P' =>
+        Dist.bind
+          (A ((lioModel cs codec).pub
+            ((lioModel cs codec).combine
+              P0 P'))) fun c =>
+          Dist.pure c.2.2.2.2 :=
+  component_law_public2311 A P0 ps n
+    (fun c => c.2.2.2.2)
+
+#print axioms guesser_law_public2311
+
+/-- **Distributional public
+    dependence**, named: a kernel on
+    public keys presenting the
+    arising choice-component law.
+    Inhabited for every adversary and
+    readout, by the adversary itself
+    (`distPublicDep2311`). -/
+def DistPublicDep2311
+    {α : Type}
+    (A : CTAAdversary (lioModel cs codec))
+    (P0 : Keystore PubKey PrivKey)
+    (ps : List String)
+    (F : CTAChoice (lioModel cs codec) →
+      α) : Prop :=
+  ∃ K : List PubKey → Dist α,
+    ∀ n,
+      Dist.bind
+          (ArisingCommon2297 (cs := cs)
+            (codec := codec) A P0 ps n)
+          (fun x => Dist.pure (F x.2)) =
+        Dist.bind
+          ((lioModel cs codec).genKeystore
+            ps n) fun P' =>
+          K ((lioModel cs codec).pub
+            ((lioModel cs codec).combine
+              P0 P'))
+
+#print axioms DistPublicDep2311
+
+/-- **Distributional public
+    dependence derived** for every
+    adversary and choice readout.
+    This discharges the guesser and
+    choice-derived schedule
+    factorization components of the
+    carried presentation in the form
+    supply can average over; the
+    pointwise form in
+    `PublicDepOn2305` remains
+    carried until the supply assembly
+    is re-run against this form. -/
+theorem distPublicDep2311
+    {α : Type}
+    (A : CTAAdversary (lioModel cs codec))
+    (P0 : Keystore PubKey PrivKey)
+    (ps : List String)
+    (F : CTAChoice (lioModel cs codec) →
+      α) :
+    DistPublicDep2311 (cs := cs)
+      (codec := codec) A P0 ps F :=
+  ⟨fun pubs => Dist.bind (A pubs)
+      (fun c => Dist.pure (F c)),
+    fun n => component_law_public2311
+      A P0 ps n F⟩
+
+#print axioms distPublicDep2311
+
+/-! ## Table-backed factor step
+    (Fable) -/
+
+/-- Iteration of a step function;
+    the state carries the coins, so
+    this is the per-sample form. -/
+def iter2311 {S : Type} (f : S → S) :
+    Nat → S → S
+  | 0, s => s
+  | n + 1, s => iter2311 f n (f s)
+
+#print axioms iter2311
+
+/-- **Per-sample factor lemma**
+    (Fable's table invariant, abstract
+    form): if one step of the real
+    kernel agrees on the invariant
+    with a public-key step, and the
+    invariant is preserved, then the
+    whole run factors through public
+    keys.  Instantiating `Inv` as
+    table-backedness (every history
+    entry a program put or provenance
+    append with known plaintext) at
+    the real step function — fetch
+    returning the table plaintext by
+    correctness — is the remaining
+    coupling-realization content. -/
+theorem run_factor2311
+    {K P S : Type} (pub : K → P)
+    (step : K → S → S) (stepP : P → S → S)
+    (Inv : P → S → Prop) (k : K)
+    (hstep : ∀ s, Inv (pub k) s →
+      step k s = stepP (pub k) s)
+    (hinv : ∀ s, Inv (pub k) s →
+      Inv (pub k) (stepP (pub k) s)) :
+    ∀ (n : Nat) (s : S), Inv (pub k) s →
+      iter2311 (step k) n s =
+        iter2311 (stepP (pub k)) n s
+  | 0, _, _ => rfl
+  | n + 1, s, h => by
+    show iter2311 (step k) n (step k s) =
+      iter2311 (stepP (pub k)) n
+        (stepP (pub k) s)
+    rw [hstep s h]
+    exact run_factor2311 pub step stepP
+      Inv k hstep hinv n _ (hinv s h)
+
+#print axioms run_factor2311
+
+/-- **§2311 verdict**: count stays
+    **0** (all carried, §2310).
+    Distributional public dependence
+    of guesser and every
+    choice-derived schedule readout
+    is derived from the arising
+    sample's definition
+    (`distPublicDep2311`) — the
+    pointwise factorization price was
+    form, not content.  Remaining
+    discharge content: supply
+    assembly averaged over the public
+    choice law, table-backed coupling
+    realization at the real step
+    function (`run_factor2311`
+    instantiation), uniform plaintext
+    lengths, gen-distributed keys.
+    Nothing here removes a carry yet;
+    the carried presentation stands
+    until the consumer is re-run. -/
+theorem decision2311 : True := trivial
+
+#print axioms decision2311
