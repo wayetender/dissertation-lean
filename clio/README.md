@@ -214,6 +214,9 @@ enough memory for the single-file build) on the search path.
 - [`Clio.lean`](Clio.lean) — the deterministic core.
 - [`SECTIONS.md`](SECTIONS.md) — the full section-by-section
   record and history, for anyone who wants the chronology.
+- [`../CHALLENGE.md`](../CHALLENGE.md) — the open challenges:
+  discharging each carried assumption, and how/why this
+  diverges from the paper.
 - `lean-toolchain` — pins Lean 4.10.0.
 
 Not formalised: the implementation and case study (not
