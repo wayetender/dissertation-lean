@@ -85,7 +85,7 @@ signature covers only `(v, vk, n)`, not the label.
 
 ## Layer 3 spec: the rebuilt store model (`Store.lean`)
 
-Reuse from `CTAGame`: `Val`, `Term`, `Label`, `LIOCfg`, `findRedex`,
+Reuse from `CTAGame` (now `ClioBase`): `Val`, `Term`, `Label`, `LIOCfg`, `findRedex`,
 `plug`, `pureStep`, `labelLeDec`, `impDec`, `Codec`, `Cryptosystem`,
 `Dist`. New:
 
@@ -162,7 +162,7 @@ Findings:
 - `Good` is semantic. A syntactic type system implying it (the paper's typing) is the
   natural next layer.
 
-Build order (each `LEAN_PATH=<CTAGame dir>:. lean -o X.olean X.lean`):
+Build order: see `build.sh` (each file `LEAN_PATH=. lean -o X.olean X.lean`):
 LR, MLR, Store, NI, CCA, Prog, Sim, SimProof, SimStep, Headline, Example. Leak is standalone.
 Store needs about 9 GB and 70 s; the rest take seconds.
 
@@ -189,7 +189,7 @@ Typing, TypingHigh after Example.
   different confidentiality label, giving a "new" valid labeled bitstring with no forgery.
   Freshness must be about the signed payload, not the labeled bitstring.
 - Corrected: `Forgery.lf_le_euf` gives `lfAdv ≤ eufAdv sg n (lfB …)` exactly, with an explicit
-  EUF-CMA adversary `lfB` (own EUF game in EUF.lean; CTAGame's lets the adversary report its
+  EUF-CMA adversary `lfB` (own EUF game in EUF.lean; the old CTAGame's lets the adversary report its
   own queries). Win: a valid entry whose label has an integrity clause equal to the target
   category and whose payload was not signed under it in phase 1. Hypotheses: the target
   category's members are not adversary principals, and phase-2 terms contain no run-time

@@ -1,4 +1,4 @@
-import CTAGame
+import ClioBase
 
 /-! # EUF-CMA as a game over signing-oracle programs
 

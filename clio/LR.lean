@@ -1,4 +1,4 @@
-import CTAGame
+import ClioBase
 
 /-! # Left-right CPA hybrid (Layer 1)
 

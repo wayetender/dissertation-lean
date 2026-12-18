@@ -17,39 +17,31 @@ the theorems ask whether the cryptography actually enforces the
 labels against a polynomial-time adversary who controls the
 store:
 
-- **Theorem 5.3 (CTA Security).** If the cryptosystem is
-  CPA-secure, an adversary choosing a term and two
-  low-equivalent values cannot guess from the observable trace
-  which value ran, except with negligible advantage.
-- **Theorem 5.4 (Leveraged Forgery).** If the cryptosystem is
-  EUF-CMA-secure, a low-integrity second phase that sees a
-  high-integrity first phase's trace produces a fresh
-  high-integrity value only with negligible probability.
+- **Theorem 5.3 (CTA Security).** An adversary choosing a
+  term and two low-equivalent values, and writing arbitrary bits
+  to the store, cannot tell from the trace which value ran.
+  Proved as: CTA advantage ≤ K·q × the IND-CCA2 advantage of an
+  explicit adversary built from it.
+- **Theorem 5.4 (Leveraged Forgery).** A low-integrity second
+  phase that sees a high-integrity first phase's trace produces
+  a fresh high-integrity value only with negligible probability.
+  The literal statement turns out false (a relabelling
+  counterexample); the corrected one is proved as: forgery
+  probability ≤ the EUF-CMA advantage of an explicit forger.
 
-Neither theorem is proved in its original unrestricted form.
-What is proved is corrected conditional forms, resting on
-natural, execution-level assumptions stated in the headline:
-**0 outstanding counted hypotheses, by carry, not by
-discharge** — each former counted item is now an explicit
-assumption with the form consumers spend derived from it. A
-carry is relocation, not a proof from the primitive guards.
+Both rest only on standard scheme properties, typing (checked by
+a decidable type checker), and freshness of the honest
+principals; every hypothesis set is shown satisfiable.
 
 Read in this order:
 
-1. [`clio/README.md`](clio/README.md) — what is proved, every
-   carried assumption and why it is mild, and how this diverges
-   from the dissertation appendix.
-2. [`clio/HeadlineTheorems.lean`](clio/HeadlineTheorems.lean) —
-   the short entry point: both headline theorems, the corrected
-   proved forms, and every assumption, with exact Lean names.
-3. [`CHALLENGE.md`](CHALLENGE.md) — the open challenges:
-   discharging each carried assumption, and how and why the
-   formalisation diverges from the paper.
-
-Behind those, [`clio/CTAGame.lean`](clio/CTAGame.lean) holds the
-games, the LIO semantics, the polynomial-time framework, and the
-reduction; [`clio/Clio.lean`](clio/Clio.lean) is the
-deterministic core, proved outright.
+1. [`clio/README.md`](clio/README.md): what is proved and the
+   model findings.
+2. [`clio/Theorems.lean`](clio/Theorems.lean): the headline
+   statements with exact Lean names.
+3. [`clio/DESIGN.md`](clio/DESIGN.md): layers, decisions, and
+   findings in detail.
+4. [`CHALLENGE.md`](CHALLENGE.md): what remains open.
 
 ## The other chapters
 
@@ -73,16 +65,8 @@ lean RestrictedPrivileges.lean # in restricted-privileges/
 lean Clio.lean                 # in clio/, deterministic core
 ```
 
-`clio/CTAGame.lean` is about 54,000 lines (pruned from 1.9 million
-to the declarations the headline theorems depend on; the full
-history is in git). It builds as a single file in about 4 minutes (peak memory about
-8 GB):
-
-```sh
-cd clio
-lean -o CTAGame.olean CTAGame.lean
-LEAN_PATH=. lean HeadlineTheorems.lean
-```
+For Clio, from `clio/` run `./build.sh` (about 5 minutes; peak
+memory about 9 GB while building `Store.lean`).
 
 The dissertation and papers are at https://lucaswaye.com/.
 

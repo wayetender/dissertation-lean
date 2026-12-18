@@ -1,4 +1,4 @@
-import CTAGame
+import ClioBase
 import Lean.Elab.Tactic
 
 /-! # The rebuilt Clio crypto store (DESIGN.md, "Layer 3 spec")
