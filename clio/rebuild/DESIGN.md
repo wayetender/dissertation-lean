@@ -21,7 +21,7 @@ CryptHOL concrete-security proofs.
    `adv_negligible` is the asymptotic form. Because `redStar` is a
    single adversary, no per-index uniformity assumption is needed
    (CHALLENGE items 3 and 5 disappear).
-2. **Multi-key LR (todo).** Clio encrypts under one key per protected
+2. **`MLR.lean` (done): multi-key LR.** Clio encrypts under one key per protected
    category. Extend LR to `k` keys, either by a key hybrid or by
    running a separate LR game per key.
 3. **Clio as an LR program (todo).** Run the two executions (input `v0`
@@ -31,6 +31,14 @@ CryptHOL concrete-security proofs.
    runs. That coincidence is Clio's noninterference (Lemma 8).
 
 ## Model fixes needed (the current `lioModel` is unsound)
+
+Checked against the dissertation, Appendix C.1.7 (store semantics):
+category keys are created per category (`create_ck` generates a fresh
+key pair and encrypts its private key to each member); the store maps
+`vk ↦ ⟨b : l⟩` with the label in the clear; `deserialize` returns the
+stored label; FetchValid requires `l ⊑ ld`. Sign/Verify use the
+integrity categories, Enc/Dec the confidentiality categories, and the
+signature covers only `(v, vk, n)`, not the label.
 
 - **Label-bound payloads.** `Leak.lean` proves `lioModel` leaks with
   advantage 1 for a correct scheme. The rebuild serializes
@@ -54,8 +62,10 @@ CryptHOL concrete-security proofs.
   category and then encrypts, so a mauled or forged ciphertext under a
   label with *protected integrity* fails verification except with
   negligible probability. The reduction can then answer "reject"
-  without decrypting. The theorem restricts secrets to labels in which
-  every protected confidentiality category comes with matching
+  without decrypting. Because the cleartext label can be rewritten by
+  the adversary and the signature does not cover it, the protection
+  comes from FetchValid's `l ⊑ ld`: the restriction is on fetches —
+  every fetch whose `ld` has protected confidentiality must also demand
   protected integrity. Without that restriction the program decrypts
   adversary-chosen ciphertexts, and only an IND-CCA2-style assumption
   would let the reduction simulate it (possible later extension).
