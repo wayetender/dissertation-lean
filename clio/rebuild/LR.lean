@@ -165,4 +165,133 @@ theorem adv_le_sum (cs : Cryptosystem Msg Cipher Signature PubKey PrivKey) {q : 
   rw [← hybrid_step cs A n i hi false, ← hybrid_step cs A n i hi true, exp_append_false,
     replicate_succ_append]
 
+/-! ## Single random-index reduction -/
+
+/-- Uniform distribution on `{0, …, q-1}`. -/
+def uniformIdx (q : Nat) (hq : 0 < q) : Dist Nat :=
+  (List.range q).map fun i => (i, ⟨1, q, hq⟩)
+
+/-- The single CPA adversary: pick a hybrid index uniformly, run that
+    hybrid reduction. -/
+def redStar (cs : Cryptosystem Msg Cipher Signature PubKey PrivKey) {q : Nat}
+    (A : PubKey → Dist (Prog Msg Cipher Bool q)) (hq : 0 < q) :
+    CPAAdversary Msg Cipher PubKey :=
+  fun pk => Dist.bind (uniformIdx q hq) fun i => redBq cs A i pk
+
+/-- The CPA experiment of `redStar` is the uniform average of the
+    experiments of the `redBq cs A i`. -/
+theorem prob_redStar (cs : Cryptosystem Msg Cipher Signature PubKey PrivKey) {q : Nat}
+    (A : PubKey → Dist (Prog Msg Cipher Bool q)) (hq : 0 < q) (n : Nat) (b : Bool) :
+    Dist.prob (cpaExperiment cs (redStar cs A hq) n b) (fun b => b) ≈
+      Frac.sum ((List.range q).map fun i => Frac.mul ⟨1, q, hq⟩
+        (Dist.prob (cpaExperiment cs (redBq cs A i) n b) (fun b => b))) := by
+  have e : cpaExperiment cs (redStar cs A hq) n b =
+      Dist.bind (cs.gen n) fun k => Dist.bind (uniformIdx q hq) fun i =>
+        Dist.bind (redBq cs A i k.1) fun x =>
+          Dist.bind (cs.enc k.1 (if b then x.2.1 else x.1)) x.2.2 := by
+    show Dist.bind (cs.gen n) (fun k =>
+      Dist.bind (Dist.bind (uniformIdx q hq) fun i => redBq cs A i k.1) fun x =>
+        Dist.bind (cs.enc k.1 (if b then x.2.1 else x.1)) x.2.2) = _
+    simp only [Dist.bind_assoc]
+  rw [e]
+  refine Frac.equiv_trans (prob_bind_comm2216 (cs.gen n) (uniformIdx q hq) fun k i =>
+    Dist.bind (redBq cs A i k.1) fun x =>
+      Dist.bind (cs.enc k.1 (if b then x.2.1 else x.1)) x.2.2) ?_
+  refine Frac.equiv_trans (Dist.prob_bind _ _ _) ?_
+  unfold uniformIdx
+  rw [List.map_map]
+  exact Frac.equiv_refl _
+
+/-- Telescoping: `Σ_{i<q} P i + P q = P 0 + Σ_{i<q} P (i+1)`. -/
+theorem sum_telescope (P : Nat → Frac) : ∀ q : Nat,
+    Frac.add (Frac.sum ((List.range q).map P)) (P q) =
+      Frac.add (P 0) (Frac.sum ((List.range q).map fun i => P (i + 1)))
+  | 0 => by
+      show Frac.add Frac.zero (P 0) = Frac.add (P 0) Frac.zero
+      rw [Frac.zero_add, Frac.add_zero]
+  | q + 1 => by
+      have h : ∀ f : Nat → Frac, Frac.sum ((List.range (q + 1)).map f) =
+          Frac.add (Frac.sum ((List.range q).map f)) (f q) := fun f => by
+        rw [list_range_succ, List.map_append, Frac.sum_append]
+        show Frac.add _ (Frac.add (f q) Frac.zero) = _
+        rw [Frac.add_zero]
+      rw [h P, h fun i => P (i + 1), sum_telescope P q, Frac.add_assoc]
+
+/-- If `a + d = c + b` and `a`, `b` are within `D` of each other, so are `c`, `d`. -/
+theorem absDiff_le_of_tele {a b c d D : Frac} (h : Frac.add a d = Frac.add c b)
+    (h1 : a ≤ Frac.add b D) (h2 : b ≤ Frac.add a D) : Frac.absDiff c d ≤ D := by
+  refine Frac.absDiff_le_iff.mpr ⟨?_, ?_⟩
+  · apply Frac.add_le_add_cancel_right (p := b)
+    have h3 : Frac.add a d ≤ Frac.add (Frac.add b D) d := Frac.add_le_add h1 (Frac.le_refl d)
+    rw [h, Frac.add_assoc, Frac.add_comm b, Frac.add_comm D] at h3
+    exact h3
+  · apply Frac.add_le_add_cancel_right (p := a)
+    have h3 : Frac.add c b ≤ Frac.add c (Frac.add a D) := Frac.add_le_add (Frac.le_refl c) h2
+    rw [← h, Frac.add_comm a D, ← Frac.add_assoc, Frac.add_comm a d] at h3
+    exact h3
+
+/-- Undo a scaling by `w` (with inverse `Q`) inside an `absDiff` bound. -/
+theorem le_add_scaled_absDiff {Q w : Frac} (hQ : ∀ x, Frac.mul Q (Frac.mul w x) ≈ x)
+    {r r' s s' : Frac} (hr : r ≈ Frac.mul w s) (hr' : r' ≈ Frac.mul w s') :
+    s ≤ Frac.add s' (Frac.mul Q (Frac.absDiff r r')) :=
+  Frac.le_trans
+    (Frac.le_of_equiv (Frac.equiv_symm
+      (Frac.equiv_trans (Frac.mul_congr (Frac.equiv_refl Q) hr) (hQ s))))
+    (Frac.le_trans (Frac.mul_le_mul_left (Frac.le_add_absDiff r r'))
+      (Frac.le_of_equiv (Frac.equiv_trans (Frac.mul_add_equiv _ _ _)
+        (Frac.add_congr (Frac.equiv_trans (Frac.mul_congr (Frac.equiv_refl Q) hr') (hQ s'))
+          (Frac.equiv_refl _)))))
+
+/-- **Left-right hybrid, single reduction.**  The left-right advantage
+    of a `q`-query program is at most `q` times the CPA advantage of
+    the random-index reduction `redStar cs A hq`. -/
+theorem adv_le_mul_redStar (cs : Cryptosystem Msg Cipher Signature PubKey PrivKey) {q : Nat}
+    (A : PubKey → Dist (Prog Msg Cipher Bool q)) (hq : 0 < q) (n : Nat) :
+    adv cs A n ≤ Frac.mul ⟨q, 1, Nat.one_pos⟩ (cpaAdvantage cs (redStar cs A hq) n) := by
+  let P : Nat → Frac := fun j => Dist.prob (exp cs A n (List.replicate j true)) (fun b => b)
+  have hQ : ∀ x, Frac.mul ⟨q, 1, Nat.one_pos⟩ (Frac.mul ⟨1, q, hq⟩ x) ≈ x := fun x => by
+    show q * (1 * x.num) * x.den = x.num * (1 * (q * x.den))
+    simp only [Nat.one_mul]; ac_rfl
+  have hr : ∀ b : Bool, Dist.prob (cpaExperiment cs (redStar cs A hq) n b) (fun b => b) ≈
+      Frac.mul ⟨1, q, hq⟩ (Frac.sum ((List.range q).map fun i =>
+        P (i + if b then 1 else 0))) := fun b => by
+    refine Frac.equiv_trans (prob_redStar cs A hq n b)
+      (Frac.equiv_trans (Frac.sum_congr fun i hi => Frac.equiv_of_eq ?_)
+        (Frac.equiv_symm (Frac.mul_sum _ _ _)))
+    rw [← hybrid_step cs A n i (mem_range_lt hi) b]
+    cases b
+    · rw [exp_append_false]; rfl
+    · rw [← replicate_succ_append]; rfl
+  have h0 := hr false
+  have h1 := hr true
+  have ht := le_add_scaled_absDiff hQ h1 h0
+  rw [Frac.absDiff_comm] at ht
+  exact absDiff_le_of_tele (sum_telescope P q) (le_add_scaled_absDiff hQ h0 h1) ht
+
+/-- A negligible function times a polynomial is negligible. -/
+theorem negligible_mul_poly {f : Nat → Frac} (d : Nat) (hf : Negligible f) :
+    Negligible fun n => Frac.mul ⟨(n + 1) ^ d, 1, Nat.one_pos⟩ (f n) := by
+  intro c
+  obtain ⟨N, hN⟩ := hf (c + d)
+  refine ⟨N, fun n hn => ?_⟩
+  have h : (f n).num * (n + 1) ^ (c + d) < 1 * (f n).den := hN n hn
+  show (n + 1) ^ d * (f n).num * (n + 1) ^ c < 1 * (1 * (f n).den)
+  rw [Nat.pow_add] at h
+  calc (n + 1) ^ d * (f n).num * (n + 1) ^ c
+      = (f n).num * ((n + 1) ^ c * (n + 1) ^ d) := by ac_rfl
+    _ < 1 * (f n).den := h
+    _ = 1 * (1 * (f n).den) := by simp only [Nat.one_mul]
+
+/-- **Left-right hybrid, asymptotic form.**  For polynomially many
+    queries, if the random-index reduction has negligible CPA
+    advantage then the left-right advantage is negligible. -/
+theorem adv_negligible (cs : Cryptosystem Msg Cipher Signature PubKey PrivKey)
+    (q : Nat → Nat) (hq : ∀ n, 0 < q n)
+    (A : (n : Nat) → PubKey → Dist (Prog Msg Cipher Bool (q n))) (d : Nat)
+    (hpoly : ∀ n, q n ≤ (n + 1) ^ d)
+    (hneg : Negligible fun n => cpaAdvantage cs (redStar cs (A n) (hq n)) n) :
+    Negligible fun n => adv cs (A n) n :=
+  negligible_mono (fun n => Frac.le_trans (adv_le_mul_redStar cs (A n) (hq n) n)
+    (Frac.mul_nat_le (hpoly n) _)) (negligible_mul_poly d hneg)
+
 end LR
