@@ -1,150 +1,64 @@
 /-
-  Whip — Correct Blame, in Lean 4
-  ================================
-  Source: Lucas Waye, Stephen Chong, Christos Dimoulas,
-  "Whip: Higher-Order Contracts for Modern Services",
-  Proc. ACM Program. Lang. 1, ICFP, Article 36 (Sept 2017),
-  and Ch. 2 / App. A of Waye's PhD dissertation
-  "Composable Enhancements for Gradual Assurances" (Harvard, June 2017).
+  Whip: Correct Blame, in Lean 4 (core library only)
+  ===================================================
+  Chapter 2 and Appendix A (pp. 104–111) of L. Waye, "Composable
+  Enhancements for Gradual Assurances" (PhD dissertation, Harvard,
+  2017); also Waye, Chong & Dimoulas, "Whip: Higher-Order Contracts
+  for Modern Services", ICFP 2017.
 
-  What is formalised here (pilot, §5 "Correct Blame"):
-  * Core WM syntax (§4.1, Fig. 6–7): hosts, messages, service/request entries.
-  * Adapter state σ = (S, B, C, errors, V) (§4.3, Fig. 8).
-    The specification S is represented by the (total) pre/post predicates
-    `σ.pre`, `σ.post` on messages; the confirmation map C is not needed
-    for the blame theorem itself and is omitted from this core model.
-  * Blame-consistent-with-provenance, `P ⊩ blame l for se` (§5, p. 36:20),
-    as an inductive predicate on the adapter state.
-  * Well-formedness of an adapter state (App. A.3):
-    every blame label in the registry is blame-consistent with provenance,
-    for service entries and for request entries, and blame/provenance
-    domains agree on non-empty entries.
-  * The error-generating part of `lift` (Fig. 10):
-    - a request whose pre-condition fails logs `Pre se l`, where `l` is
-      the sending adapter's own label (Enhanced-Send, §4.4.1), or `†`
-      when the message is received from an unenhanced sender
-      (Unenhanced-Receive, §4.4.2);
-    - a reply whose post-condition fails logs `Post se H`, where `H` is
-      the blame recorded for the request entry (Fig. 10, line 8).
-  * The Correct Blame theorem (§5, p. 36:21), for this core model.
+  Contents.
+  1. Syntax (Figs. 2.6–2.8): messages, entries, adapter state
+     σ = (S, B, C, errors, V).
+  2. Metafunctions (Figs. 2.10–2.11, App. A.1): `entries`,
+     `update-lift`, `update-lower`, `lift`, `lower`, `contract_for`.
+  3. Processes and reduction (Figs. 2.6, 2.9, App. A.1.1): evaluation
+     contexts, structural congruence, the six adapter rules and the
+     Core WM rules, labelled with the adapter that intercepted the
+     message.
+  4. Blame consistent with provenance (§2.5), exactly the paper's three
+     rules, and well-formedness (App. A.2).
+  5. Facts about `lift` and `lower`.
+  6. Lemmas 2–4: one adapter step preserves well-formedness.
+  7. What congruence and reduction do to adapters and messages.
+  8. Theorem 14 (Preservation) and Theorem 15 (Correct Blame), for
+     every step and every execution.
 
-  What is now proved (Part II, App. A, Lemmas A.2–A.4):
-  * Executable `lift` / `lower` / `updateLift` / `updateLower`
-    (Figs. 10–11), with `entries` per Fig. 10.
-  * Lemma A.2: `lift_preserves_wellFormed` — `lift` preserves
-    well-formedness, under the label condition of A.2
-    (`LabelCond`: the lift label is the adapter's own label when the
-    sender is the wrapped host, and `†` otherwise). Proved via a
-    pointwise transport lemma for `BlameConsistentAux`
-    (`blameConsistentAux_transport_pointwise`) and a generic
-    conditional-insert preservation lemma (`wellFormed_insertSE`).
-  * Lemma A.4(1) for `lift` and for `lower`: pre/post predicates,
-    host, label (and blameReq for `lift`) do not change. The
-    domain-coherence direction WellFormed needs (non-empty blame
-    implies provenance isSome) is preserved by both, as the third
-    component of the preservation theorems; the paper's A.4(2) iff
-    about presence in the maps is *not* claimed — in our List model
-    an inserted entry can carry an empty blame list (e.g.
-    `blameReq re = []` in the reply case).
-  * Lemma A.3: `lower_preserves_wellFormed` — `lower` preserves
-    well-formedness, under message well-formedness
-    (`MsgWellFormed (lower σ em k) em k`): the blame labels carried
-    by the enhanced message are blame-consistent in the result
-    state. See the Part II header note below for why this is a
-    hypothesis here.
-  * `correctBlame_lift`: a `lift` step that logs a new error satisfies
-    the conclusions of `correctBlame`, proved directly from
-    `lift_preserves_wellFormed`. Note: a `lift` step is in general
-    *not* a `Step` of Part I — `updateLift` inserts into
-    blame/provenance, while `Step` requires those to be unchanged —
-    so it is not cast as a `Step`; the conclusions are the same.
-
-  What is now proved (Part III, App. A, Thm A.5):
-  * Process syntax `Proc` (§4.1, Fig. 6): black boxes, raw and
-    enhanced messages, adapters `mon_l(σ, Pa)`, parallel composition.
-  * Process-level blame consistency `ProcBlameConsistent` (§5): a
-    label is consistent for `se` in P if some adapter of P justifies
-    it locally, or if a `seIntro`/`learned` link recorded by some
-    adapter of P leads to it. In the paper every link is anchored at
-    one adapter; here each link is anchored at whichever adapter of P
-    records it — this is the repair that makes A.3 go through (see
-    the Part III header note in the file).
-  * Process well-formedness `WellFormedProc` (App. A.3, p. 36:2),
-    the paper's definition: every blame label in every adapter is
-    consistent in the whole process P, and every enhanced message in
-    P is well-formed in P (`MsgWellFormedProc`).
-  * `process_preserves_wellFormed` (Thm A.5): well-formedness is
-    preserved over all eight `ProcStep` steps (black-box send/receive,
-    enhanced/unenhanced adapter send/receive, bypass send/receive),
-    via `wf_lift_adapter` (A.2 at process level) and
-    `wf_lower_adapter` (A.3 at process level).
-  * `correctBlame_proc_sendEnhanced`: Correct Blame at process level
-    for an enhanced send.
-
-  What is deliberately abstracted / remains (not hidden):
-  * Full structural congruence (App. A.2, Thm A.1) is not formalised:
-    steps are stated with the acting component at the left of the
-    top-level parallel composition. A.5 is proved for steps in this
-    normal form.
-  * The confirmation map C of Fig. 8 is still omitted from `State`,
-    so the confirmation lines of Fig. 11 have no counterpart, and
-    `enhance` carries `idConf = false`.
-  * The state-level `lower_preserves_wellFormed` (Part II) still
-    carries its `MsgWellFormed (lower σ em k) em k` hypothesis. That
-    hypothesis is NOT discharged by a local bridge — no such bridge
-    exists in general, since a message label's process-level
-    derivation may be anchored at the sender, not the receiver.
-    Instead Thm A.5 is proved directly at process level from
-    process-level message well-formedness, which is the paper's
-    actual A.3 argument. The state-level lemma remains as the local
-    special case.
-  * The `learned` provenance case is modelled with an explicit source
-    entry (`Prov.learned src`): blame for a learned entry follows blame
-    for its source, mirroring the message-well-formedness condition in
-    App. A.3 that an enhanced message's blame labels are themselves
-    blame-consistent.
-
-  No `sorry` anywhere in this file: `lean Whip.lean` must succeed.
+  Modelling choices are listed in README.md.
 -/
 
-/-- §4.1: host names. -/
-abbrev Host := String
+/-! ## 1. Syntax -/
 
-/-- §4.2, Fig. 7: contract names `k ∈ K` and contract indices `v ∈ V`. -/
+abbrev Host := String
 abbrev ContractName := String
 abbrev Index := String
 
-/-- Fig. 7: blame labels `l ∈ L`, plus the unknown label `†` (§3.3).
-    `†` is used for blame from non-Whip-enhanced services, and whenever
-    the sender's adapter label is not known. -/
+/-- Blame labels, and the unknown label `†`. -/
 inductive Label where
-  | ofHost : Host → Label
-  | unknown : Label
-  deriving DecidableEq, Repr
+  | ofHost (h : Host)
+  | unknown
+  deriving DecidableEq
 
-/-- Fig. 7: service entries `se ::= a satisfies k⟨v⟩`. -/
+/-- `a satisfies k⟨v⟩` -/
 structure ServiceEntry where
   host : Host
   contract : ContractName
   index : Index
-  deriving DecidableEq, Repr
+  deriving DecidableEq
 
-/-- Fig. 7: request entries `re ::= #n from a expects se`. -/
+/-- `#n from a expects se` -/
 structure RequestEntry where
   reqId : Nat
   sender : Host
   se : ServiceEntry
-  deriving DecidableEq, Repr
+  deriving DecidableEq
 
-/-- §4.1: messages are requests or replies, `req #n from a : s` /
-    `reply #n from a : s`. The payload `s` is opaque (a bit string in
-    the paper); `identified` is the single service identified in the
-    payload (§4.4), if any. -/
 inductive MsgKind where
-  | req : MsgKind
-  | reply : MsgKind
-  deriving DecidableEq, Repr
+  | req
+  | reply
+  deriving DecidableEq
 
+/-- A message `req/reply #n from a : s to b`. The payload is parsed by
+    `index` and `identified` (§2.4.4). -/
 structure Msg where
   kind : MsgKind
   reqId : Nat
@@ -153,1931 +67,956 @@ structure Msg where
   index : Index
   identified : Option ServiceEntry
   payload : String
-  deriving DecidableEq, Repr
+  deriving DecidableEq
 
-/-- Fig. 8, shaded part (§5): provenance entries.
-    `intro h`        — `se` was introduced because host `h` sent a request.
-    `seIntro se`     — `se` was identified in a reply from the service `se`.
-    `learned src`    — `se` was learned from another adapter, via `src`
-                        (the `learned` case of §5 / Fig. 11 `update-lower`). -/
+/-- Provenance entries (Fig. 2.8): `a intro`, `se intro`, `learned`. -/
 inductive Prov where
-  | intro : Host → Prov
-  | seIntro : ServiceEntry → Prov
-  | learned : ServiceEntry → Prov
-  deriving DecidableEq, Repr
+  | intro (h : Host)
+  | seIntro (se : ServiceEntry)
+  | learned
+  deriving DecidableEq
 
-/-- Fig. 7: log entries. `Pre (se, l)` — the black box wrapped by the
-    adapter with label `l` violated the pre-condition for `se` while
-    making a request. `Post (se, H)` — a reply failed the post-condition
-    for `se`, and the adapters in `H` are to blame (§4.3). -/
 inductive LogEntry where
-  | pre : ServiceEntry → Label → LogEntry
-  | post : ServiceEntry → List Label → LogEntry
+  | pre (se : ServiceEntry) (l : Label)
+  | post (se : ServiceEntry) (H : List Label)
 
-/-- §4.3, Fig. 8: adapter state `σ ::= (S, B, C, errors, V)`.
-    `spec` is the pair of total pre/post predicates for each contract
-    (here: predicates on the message itself); `blame` / `blameReq`
-    together are the blame registry `B`; `prov` is the provenance map
-    `V`; `errors` is the error log. The confirmation map `C` is omitted:
-    it selects which reduction rule applies, not what blame is assigned. -/
+/-- A specification maps a contract name to (pre, post). -/
+abbrev Spec := ContractName → (Msg → Bool) × (Msg → Bool)
+
+/-- Adapter state (Fig. 2.8), with the wrapped host and the adapter's
+    label `l` of `mon^l(σ, P^a)` stored in the state. The blame registry
+    `B` and confirmation map `C` are split into their service-entry and
+    request-entry parts; `none` means "not in the domain". -/
 structure State where
   host : Host
   label : Label
-  blame : ServiceEntry → List Label
-  blameReq : RequestEntry → List Label
+  spec : Spec
+  blame : ServiceEntry → Option (List Label)
+  blameReq : RequestEntry → Option (List Label)
+  conf : ServiceEntry → Option Bool
+  confReq : RequestEntry → Option Bool
   prov : ServiceEntry → Option Prov
   errors : List LogEntry
-  pre : Msg → Bool
-  post : Msg → Bool
 
-/-- §5, p. 36:20: blame consistent with provenance, `P ⊩ blame l for se`.
-    The auxiliary inductive is parametrised by the three fields of the
-    adapter state the judgment actually reads — provenance, wrapped
-    host and adapter label — so transporting a derivation across a
-    step that preserves those fields is just rewriting (see
-    `blameConsistent_transport` below).
-    - `introSelf`: `prov se = a intro`, where `a` is the wrapped host,
-      so the adapter's own label `l` is to blame.
-    - `introOther`: `prov se = b intro` with `b ≠ a` (partial deployment,
-      §5): the precise provenance is unknown, so blame is `†`. This is
-      the only case where Whip introduces non-precise blame.
-    - `seIntro`: `se'` was introduced by a reply from `se`; blame
-      whoever introduced `se`.
-    - `learned`: `se` was learned via `src`; blame whoever is to blame
-      for `src`. -/
-inductive BlameConsistentAux (prov : ServiceEntry → Option Prov)
-    (host : Host) (label : Label) : ServiceEntry → Label → Prop where
-  | introSelf {se : ServiceEntry} {h : Host} :
-      prov se = some (Prov.intro h) → h = host → label = l →
-      BlameConsistentAux prov host label se l
-  | introOther {se : ServiceEntry} {h : Host} :
-      prov se = some (Prov.intro h) → h ≠ host → l = Label.unknown →
-      BlameConsistentAux prov host label se l
-  | seIntro {se se' : ServiceEntry} {l : Label} :
-      prov se' = some (Prov.seIntro se) → BlameConsistentAux prov host label se l →
-      BlameConsistentAux prov host label se' l
-  | learned {se src : ServiceEntry} {l : Label} :
-      prov se = some (Prov.learned src) → BlameConsistentAux prov host label src l →
-      BlameConsistentAux prov host label se l
-
-/-- Blame consistency for an adapter state: the auxiliary judgment
-    applied to that state's provenance, host and label. -/
-def BlameConsistent (σ : State) (se : ServiceEntry) (l : Label) : Prop :=
-  BlameConsistentAux σ.prov σ.host σ.label se l
-
-/-- App. A.3, well-formedness of an adapter state (the blame/provenance
-    part). Every label in the blame registry — for a service entry, and
-    for a request entry (whose blame must be consistent for its service
-    entry) — is blame-consistent with provenance; and a non-empty blame
-    entry has provenance recorded (`se ∈ dom(blame) ↔ se ∈ dom(prov)`). -/
-def WellFormed (σ : State) : Prop :=
-  (∀ se l, l ∈ σ.blame se → BlameConsistent σ se l) ∧
-  (∀ re l, l ∈ σ.blameReq re → BlameConsistent σ re.se l) ∧
-  (∀ se, (∃ l, l ∈ σ.blame se) → (σ.prov se).isSome = true)
-
-/-- The error-generating part of `lift` (Fig. 10), as a step relation
-    on adapter states. A step adds exactly one new log entry and
-    otherwise preserves the blame-relevant state — the content of
-    App. A, Lemmas A.2–A.4 for `lift`/`lower` (see the header note).
-    - `preSend`: Enhanced-Send (§4.4.1): a request failing its
-      pre-condition blames the sending adapter, `σ₁.label`.
-    - `preRecvUnknown`: Unenhanced-Receive (§4.4.2): a request failing
-      its pre-condition on receipt from an unenhanced sender blames `†`.
-    - `postSend`: a reply failing its post-condition logs the blame
-      recorded for its request entry `re` (Fig. 10, line 8). -/
-inductive Step : State → State → Prop where
-  | preSend (σ₁ σ₂ : State) (se : ServiceEntry) :
-      σ₂.errors = (LogEntry.pre se σ₁.label) :: σ₁.errors →
-      σ₂.blame = σ₁.blame → σ₂.blameReq = σ₁.blameReq →
-      σ₂.prov = σ₁.prov → σ₂.host = σ₁.host → σ₂.label = σ₁.label →
-      Step σ₁ σ₂
-  | preRecvUnknown (σ₁ σ₂ : State) (se : ServiceEntry) :
-      σ₂.errors = (LogEntry.pre se Label.unknown) :: σ₁.errors →
-      σ₂.blame = σ₁.blame → σ₂.blameReq = σ₁.blameReq →
-      σ₂.prov = σ₁.prov → σ₂.host = σ₁.host → σ₂.label = σ₁.label →
-      Step σ₁ σ₂
-  | postSend (σ₁ σ₂ : State) (se : ServiceEntry) (re : RequestEntry) :
-      re.se = se →
-      σ₂.errors = (LogEntry.post se (σ₁.blameReq re)) :: σ₁.errors →
-      σ₂.blame = σ₁.blame → σ₂.blameReq = σ₁.blameReq →
-      σ₂.prov = σ₁.prov → σ₂.host = σ₁.host → σ₂.label = σ₁.label →
-      Step σ₁ σ₂
-
-/-- Transport of blame consistency across a step that preserves
-    provenance, host and label: the judgment only reads those fields. -/
-theorem blameConsistent_transport {σ₁ σ₂ : State}
-    (hprov : σ₂.prov = σ₁.prov) (hhost : σ₂.host = σ₁.host)
-    (hlabel : σ₂.label = σ₁.label)
-    {se : ServiceEntry} {l : Label} (h : BlameConsistent σ₁ se l) :
-    BlameConsistent σ₂ se l := by
-  show BlameConsistentAux σ₂.prov σ₂.host σ₂.label se l
-  rw [hprov, hhost, hlabel]
-  exact h
-
-/-- The new log entry of a step is the inserted one, given it was not
-    already logged. -/
-private theorem new_entry_eq {σ₁ σ₂ : State} {le inserted : LogEntry}
-    (herr : σ₂.errors = inserted :: σ₁.errors)
-    (hnew : le ∉ σ₁.errors) (hmem : le ∈ σ₂.errors) : le = inserted := by
-  rw [herr] at hmem
-  simp only [List.mem_cons] at hmem
-  rcases hmem with h | h
-  · exact h
-  · exact absurd h hnew
-
-/-- §5, p. 36:21 — Correct Blame (core model).
-    If a well-formed adapter takes a step that logs a new entry `le`,
-    then (1) a pre-condition violation blames the sending adapter's own
-    label, or `†` for an unenhanced sender; and (2) a post-condition
-    violation blames only labels that are blame-consistent with
-    provenance for that service entry. -/
-theorem correctBlame {σ₁ σ₂ : State} {le : LogEntry}
-    (hwf : WellFormed σ₁) (hstep : Step σ₁ σ₂)
-    (herr : σ₂.errors = le :: σ₁.errors) (hnew : le ∉ σ₁.errors) :
-    (∀ se l, le = LogEntry.pre se l → l = σ₁.label ∨ l = Label.unknown) ∧
-    (∀ se H, le = LogEntry.post se H → ∀ l ∈ H, BlameConsistent σ₂ se l) := by
-  have hle_mem : le ∈ σ₂.errors := by
-    rw [herr]; exact List.mem_cons_self _ _
-  constructor
-  · intro se l hle
-    cases hstep with
-    | preSend se' herr' _ _ _ _ _ =>
-        have hle2 : le = LogEntry.pre se' σ₁.label :=
-          new_entry_eq herr' hnew hle_mem
-        rw [hle] at hle2
-        injection hle2 with _ hl
-        exact Or.inl hl
-    | preRecvUnknown se' herr' _ _ _ _ _ =>
-        have hle2 : le = LogEntry.pre se' Label.unknown :=
-          new_entry_eq herr' hnew hle_mem
-        rw [hle] at hle2
-        injection hle2 with _ hl
-        exact Or.inr hl
-    | postSend se' re _ herr' _ _ _ _ _ =>
-        have hle2 : le = LogEntry.post se' (σ₁.blameReq re) :=
-          new_entry_eq herr' hnew hle_mem
-        rw [hle] at hle2
-        injection hle2
-  · intro se H hle l hl
-    cases hstep with
-    | preSend se' herr' _ _ _ _ _ =>
-        have hle2 : le = LogEntry.pre se' σ₁.label :=
-          new_entry_eq herr' hnew hle_mem
-        rw [hle] at hle2
-        injection hle2
-    | preRecvUnknown se' herr' _ _ _ _ _ =>
-        have hle2 : le = LogEntry.pre se' Label.unknown :=
-          new_entry_eq herr' hnew hle_mem
-        rw [hle] at hle2
-        injection hle2
-    | postSend se' re hre herr' _ _ hprov hhost hlabel =>
-        have hle2 : le = LogEntry.post se' (σ₁.blameReq re) :=
-          new_entry_eq herr' hnew hle_mem
-        rw [hle] at hle2
-        injection hle2 with hse hH
-        -- `H` is exactly the blame recorded for `re`, whose service
-        -- entry is `se'`; well-formedness of `σ₁` gives consistency
-        -- for `re.se`, and `hre` / `hse` identify that with `se`.
-        have hl' : l ∈ σ₁.blameReq re := by
-          rw [← hH]; exact hl
-        have hcons : BlameConsistent σ₁ re.se l := hwf.2.1 re l hl'
-        rw [hre, ← hse] at hcons
-        exact blameConsistent_transport hprov hhost hlabel hcons
-
-/-- Sanity check: the Evernote-style example from §2/§5.
-    A service entry introduced by the wrapped host itself is blamed
-    on the adapter's own label. -/
-example (σ : State) (se : ServiceEntry)
-    (hprov : σ.prov se = some (Prov.intro σ.host)) :
-    BlameConsistent σ se σ.label :=
-  BlameConsistentAux.introSelf hprov rfl rfl
-
-/- ============================================================================
-   Part II — Executable lift / lower and preservation (App. A, Lemmas A.2–A.4)
-   ============================================================================
-   Header note for Part II (see also the file header, updated below):
-   * `lift` / `lower` below are executable versions of Figs. 10–11. The
-     confirmation map C of Fig. 8 is still omitted from `State`, so the
-     confirmation lines of Fig. 11 (lines 7, 11, 16–19, 22) have no
-     counterpart here; everything else follows the figures.
-   * `Set` is not available in core Lean 4.10, so blame sets are `List`s
-     (as in Part I) and "insert only if fresh" is `σ.prov x = none`.
-   * The paper's A.4(2) is an iff about presence in the maps. In our
-     List model an inserted entry can carry an empty blame list (e.g.
-     `blameReq re = []` in the reply case), so we prove only the
-     direction WellFormed needs: non-empty blame implies prov isSome
-     (see `lift_preserves_wellFormed` / `lower_preserves_wellFormed`,
-     third component), and do not claim the iff.
-   * For `lower`, well-formedness of the incoming enhanced message is
-     taken as a hypothesis `MsgWellFormed (lower σ em k) em` (see its
-     definition below). That is the local form of the argument in A.3's
-     proof ("since the message is well-formed, there will be blame
-     consistent with provenance for the reply and service identified").
-     In the paper that argument is at process level P — the sender
-     adapter's derivation lives in P, not in the receiver's local state
-     — which our single-adapter model cannot capture. That process-level
-     upgrade is the remaining gap, not a hidden assumption. `lift`
-     carries no such hypothesis: it is proved from first principles
-     plus the label condition of A.2.
--/
-
-/-- Point update of a total function, `Function.update` in core Lean.
-    Used for the blame/provenance registries. -/
+/-- `f[a] ← b` -/
 def upd {α β : Type} [DecidableEq α] (f : α → β) (a : α) (b : β) : α → β :=
   fun x => if x = a then b else f x
 
-theorem upd_apply_eq {α β : Type} [DecidableEq α] (f : α → β) (a : α) (b : β) :
-    upd f a b a = b := by simp [upd]
+/-- `f[a] ←? b`: add the mapping only if `a ∉ dom f`. -/
+def updOpt {α β : Type} [DecidableEq α] (f : α → Option β) (a : α) (b : β) :
+    α → Option β :=
+  fun x => if x = a then some ((f x).getD b) else f x
 
-theorem upd_apply_ne {α β : Type} [DecidableEq α] (f : α → β) {a x : α} (b : β)
-    (h : x ≠ a) : upd f a b x = f x := by simp [upd, h]
+/-- `l ∈ B(x)`, with an absent entry read as `∅`. -/
+def inB (o : Option (List Label)) (l : Label) : Prop := l ∈ o.getD []
 
-/-- Fig. 10, `entries(m, k)`: the service entry, the request entry and
-    the identified service entry for a message. For a request the
-    service entry is at the destination, for a reply at the sender;
-    the request entry's sender is the request's sender, resp. the
-    reply's destination. -/
-def entries (m : Msg) (k : ContractName) :
-    ServiceEntry × RequestEntry × Option ServiceEntry :=
+@[simp] theorem getD_false_eq_true (o : Option Bool) : o.getD false = true ↔ o = some true := by
+  cases o <;> simp
+
+theorem isSome_iff_ne (o : Option α) : o.isSome = true ↔ ¬ o = none := by cases o <;> simp
+
+@[simp] theorem inB_none (l : Label) : inB none l ↔ False := by simp [inB]
+@[simp] theorem inB_some (L : List Label) (l : Label) : inB (some L) l ↔ l ∈ L := by
+  simp [inB]
+
+/-! ## 2. Metafunctions -/
+
+/-- `entries(m, k)` (Fig. 2.10): the service entry … -/
+def svc (m : Msg) (k : ContractName) : ServiceEntry :=
   match m.kind with
-  | MsgKind.req =>
-      (⟨m.dest, k, m.index⟩, ⟨m.reqId, m.sender, ⟨m.dest, k, m.index⟩⟩, m.identified)
-  | MsgKind.reply =>
-      (⟨m.sender, k, m.index⟩, ⟨m.reqId, m.dest, ⟨m.sender, k, m.index⟩⟩, m.identified)
+  | .req => ⟨m.dest, k, m.index⟩
+  | .reply => ⟨m.sender, k, m.index⟩
 
-theorem entries_fst (m : Msg) (k : ContractName) :
-    (entries m k).1 = match m.kind with
-      | MsgKind.req => ⟨m.dest, k, m.index⟩
-      | MsgKind.reply => ⟨m.sender, k, m.index⟩ := by
-  cases h : m.kind <;> simp [entries, h]
+/-- … and the request entry. The identified entry is `m.identified`. -/
+def reqE (m : Msg) (k : ContractName) : RequestEntry :=
+  match m.kind with
+  | .req => ⟨m.reqId, m.sender, svc m k⟩
+  | .reply => ⟨m.reqId, m.dest, svc m k⟩
 
-theorem entries_re_se (m : Msg) (k : ContractName) :
-    (entries m k).2.1.se = (entries m k).1 := by
-  cases h : m.kind <;> simp [entries, h]
+@[simp] theorem reqE_se (m : Msg) (k : ContractName) : (reqE m k).se = svc m k := by
+  unfold reqE; split <;> rfl
 
-theorem entries_seid (m : Msg) (k : ContractName) :
-    (entries m k).2.2 = m.identified := by
-  cases h : m.kind <;> simp [entries, h]
+/-- `blame[x] ←? bl; prov[x] ←? pv`, the paired optional assignments of
+    Fig. 2.11 (they fire together because the two domains agree). -/
+def ins (σ : State) (x : ServiceEntry) (bl : List Label) (pv : Prov) : State :=
+  { σ with blame := fun y => if y = x then (if σ.prov y = none then some bl else σ.blame y) else σ.blame y
+           prov := updOpt σ.prov x pv }
 
-/-- §4.4, Fig. 7: an enhanced message `m̂`, the message a sending
-    adapter attaches blame/confirmation information to. `idConf` is
-    carried but not stored: the confirmation map C is omitted from
-    `State` (see the Part II header note). -/
+def insId (σ : State) : Option ServiceEntry → List Label → Prov → State
+  | some s, bl, pv => ins σ s bl pv
+  | none, _, _ => σ
+
+/-- `conf[se_id] ←? ✗` -/
+def unconfId (σ : State) : Option ServiceEntry → State
+  | some s => { σ with conf := updOpt σ.conf s false }
+  | none => σ
+
+/-- `update-lift` (Fig. 2.11, lines 1–11). -/
+def updateLift (σ : State) (c : Bool) (m : Msg) (k : ContractName) (l : Label) : State :=
+  match m.kind with
+  | .req =>
+      let σ₁ := insId (ins σ (svc m k) [l] (.intro m.sender)) m.identified [l] (.intro m.sender)
+      unconfId { σ₁ with confReq := upd σ₁.confReq (reqE m k) (some c) } m.identified
+  | .reply =>
+      unconfId (insId σ m.identified ((σ.blameReq (reqE m k)).getD []) (.seIntro (svc m k)))
+        m.identified
+
+/-- The log entry `lift` adds when the contract check fails. -/
+def failEntry (σ : State) (m : Msg) (k : ContractName) (l : Label) : LogEntry :=
+  match m.kind with
+  | .req => .pre (svc m k) l
+  | .reply => .post (svc m k) ((σ.blameReq (reqE m k)).getD [])
+
+/-- The contract check of `lift` (Fig. 2.10, lines 4–9). -/
+def check (σ : State) (m : Msg) (k : ContractName) : Bool :=
+  match m.kind with
+  | .req => (σ.spec k).1 m
+  | .reply => (σ.spec k).2 m
+
+/-- `lift_σ(k, c, m, l)`, state part (Fig. 2.10, lines 1–9). -/
+def lift (σ : State) (k : ContractName) (c : Bool) (m : Msg) (l : Label) : State :=
+  let σ₁ := updateLift σ c m k l
+  if check σ m k then σ₁ else { σ₁ with errors := failEntry σ m k l :: σ₁.errors }
+
+/-- Enhanced messages `m with {se-blame; id-conf; id-blame}`. -/
 structure EnhancedMsg where
   raw : Msg
   seBlame : List Label
   idBlame : List Label
   idConf : Bool
-  deriving DecidableEq, Repr
 
-/-- Message well-formedness for `lower` (App. A.3): the blame labels
-    carried by an enhanced message are blame-consistent, in the
-    *result* state, with provenance — for the service entry (via
-    `seBlame`) and for the identified service entry (via `idBlame`).
-    See the Part II header note for why this is a hypothesis here. -/
-def MsgWellFormed (σ' : State) (em : EnhancedMsg) (k : ContractName) : Prop :=
-  (∀ l ∈ em.seBlame, BlameConsistent σ' (entries em.raw k).1 l) ∧
-  (∀ l ∈ em.idBlame, ∀ seid, em.raw.identified = some seid →
-    BlameConsistent σ' seid l)
+/-- `lift_σ(k, c, m, l)`, message part (Fig. 2.10, line 10). -/
+def enhance (σ : State) (k : ContractName) (c : Bool) (m : Msg) (l : Label) : EnhancedMsg :=
+  let σ' := lift σ k c m l
+  { raw := m
+    seBlame := (σ'.blame (svc m k)).getD []
+    idBlame := match m.identified with | some s => (σ'.blame s).getD [] | none => []
+    idConf := match m.identified with | some s => (σ'.conf s).getD false | none => false }
 
-/-- A derivation of blame consistency only ever mentions provenance
-    entries that are `some`. -/
-theorem blameConsistentAux_prov_some {prov : ServiceEntry → Option Prov}
-    {host : Host} {label : Label} {x : ServiceEntry} {l : Label}
-    (h : BlameConsistentAux prov host label x l) : (prov x).isSome = true := by
-  cases h with
-  | introSelf hp _ _ => rw [hp]; rfl
-  | introOther hp _ _ => rw [hp]; rfl
-  | seIntro hp _ => rw [hp]; rfl
-  | learned hp _ => rw [hp]; rfl
-
-/-- Pointwise transport for `BlameConsistentAux`: if `prov'` agrees
-    with `prov` on every entry whose provenance is `some`, a derivation
-    in `prov` transports to `prov'`. Proved by induction on the
-    derivation, with `prov'` and the agreement hypothesis reverted
-    before induction so the induction hypotheses are generalised. -/
-theorem blameConsistentAux_transport_pointwise
-    {prov : ServiceEntry → Option Prov} {host : Host} {label : Label}
-    {x : ServiceEntry} {l : Label}
-    (h : BlameConsistentAux prov host label x l)
-    (prov' : ServiceEntry → Option Prov)
-    (hagree : ∀ y, (prov y).isSome = true → prov' y = prov y) :
-    BlameConsistentAux prov' host label x l := by
-  revert prov' hagree
-  induction h with
-  | introSelf hp hhost hlab =>
-      rename_i x h
-      intro prov' hagree
-      apply BlameConsistentAux.introSelf
-      · have hs : (prov x).isSome = true := by rw [hp]; rfl
-        have he : prov' x = prov x := hagree x hs
-        rw [he, hp]
-      · exact hhost
-      · exact hlab
-  | introOther hp hne hunk =>
-      rename_i x h
-      intro prov' hagree
-      apply BlameConsistentAux.introOther
-      · have hs : (prov x).isSome = true := by rw [hp]; rfl
-        have he : prov' x = prov x := hagree x hs
-        rw [he, hp]
-      · exact hne
-      · exact hunk
-  | seIntro hp _ih =>
-      rename_i x y l ihg
-      intro prov' hagree
-      apply BlameConsistentAux.seIntro
-      · have hs : (prov y).isSome = true := by rw [hp]; rfl
-        have he : prov' y = prov y := hagree y hs
-        rw [he, hp]
-      · exact ihg prov' hagree
-  | learned hp _ih =>
-      rename_i x s l ihg
-      intro prov' hagree
-      apply BlameConsistentAux.learned
-      · have hs : (prov x).isSome = true := by rw [hp]; rfl
-        have he : prov' x = prov x := hagree x hs
-        rw [he, hp]
-      · exact ihg prov' hagree
-
-/-- State-level form of pointwise transport. -/
-theorem blameConsistent_transport_pointwise {σ σ' : State}
-    {x : ServiceEntry} {l : Label}
-    (hagree : ∀ y, (σ.prov y).isSome = true → σ'.prov y = σ.prov y)
-    (hhost : σ'.host = σ.host) (hlabel : σ'.label = σ.label)
-    (h : BlameConsistent σ x l) : BlameConsistent σ' x l := by
-  show BlameConsistentAux σ'.prov σ'.host σ'.label x l
-  rw [hhost, hlabel]
-  exact blameConsistentAux_transport_pointwise h σ'.prov hagree
-
-/-- Conditional insert into the blame registry (Fig. 11, `←−`):
-    insert `x ↦ bl` in blame and `x ↦ pv` in provenance, but only
-    when `x` is fresh, i.e. `σ.prov x = none`. An existing provenance
-    derivation can therefore never be overwritten: a
-    `BlameConsistent` derivation for an entry requires its provenance
-    to be `some` (`blameConsistentAux_prov_some`), so a fresh entry
-    occurs in no existing derivation. -/
-def insertSE (σ : State) (x : ServiceEntry) (bl : List Label) (pv : Prov) : State :=
-  if σ.prov x = none then
-    { σ with blame := upd σ.blame x bl, prov := upd σ.prov x (some pv) }
-  else σ
-
-theorem insertSE_host (σ : State) (x : ServiceEntry) (bl : List Label) (pv : Prov) :
-    (insertSE σ x bl pv).host = σ.host := by
-  by_cases h : σ.prov x = none <;> simp [insertSE, h]
-
-theorem insertSE_label (σ : State) (x : ServiceEntry) (bl : List Label) (pv : Prov) :
-    (insertSE σ x bl pv).label = σ.label := by
-  by_cases h : σ.prov x = none <;> simp [insertSE, h]
-
-theorem insertSE_pre (σ : State) (x : ServiceEntry) (bl : List Label) (pv : Prov) :
-    (insertSE σ x bl pv).pre = σ.pre := by
-  by_cases h : σ.prov x = none <;> simp [insertSE, h]
-
-theorem insertSE_post (σ : State) (x : ServiceEntry) (bl : List Label) (pv : Prov) :
-    (insertSE σ x bl pv).post = σ.post := by
-  by_cases h : σ.prov x = none <;> simp [insertSE, h]
-
-theorem insertSE_errors (σ : State) (x : ServiceEntry) (bl : List Label) (pv : Prov) :
-    (insertSE σ x bl pv).errors = σ.errors := by
-  by_cases h : σ.prov x = none <;> simp [insertSE, h]
-
-theorem insertSE_blameReq (σ : State) (x : ServiceEntry) (bl : List Label) (pv : Prov) :
-    (insertSE σ x bl pv).blameReq = σ.blameReq := by
-  by_cases h : σ.prov x = none <;> simp [insertSE, h]
-
-theorem insertSE_blame (σ : State) (x : ServiceEntry) (bl : List Label) (pv : Prov)
-    (y : ServiceEntry) :
-    (insertSE σ x bl pv).blame y =
-      if y = x ∧ σ.prov x = none then bl else σ.blame y := by
-  by_cases h : σ.prov x = none <;> by_cases hy : y = x <;>
-    simp [insertSE, h, hy, upd_apply_eq, upd_apply_ne]
-
-theorem insertSE_prov (σ : State) (x : ServiceEntry) (bl : List Label) (pv : Prov)
-    (y : ServiceEntry) :
-    (insertSE σ x bl pv).prov y =
-      if y = x ∧ σ.prov x = none then some pv else σ.prov y := by
-  by_cases h : σ.prov x = none <;> by_cases hy : y = x <;>
-    simp [insertSE, h, hy, upd_apply_eq, upd_apply_ne]
-
-theorem insertSE_prov_some (σ : State) (x : ServiceEntry) (bl : List Label) (pv : Prov)
-    (h : σ.prov x = none) : (insertSE σ x bl pv).prov x = some pv := by
-  rw [insertSE_prov]; simp [h]
-
-/-- An insert agrees with the old provenance on every entry whose
-    provenance was already `some`. -/
-theorem insertSE_prov_agree_some (σ : State) (x : ServiceEntry) (bl : List Label)
-    (pv : Prov) (y : ServiceEntry) (hy : (σ.prov y).isSome = true) :
-    (insertSE σ x bl pv).prov y = σ.prov y := by
-  rw [insertSE_prov]
-  by_cases h : y = x ∧ σ.prov x = none
-  · obtain ⟨hyx, hnone⟩ := h
-    rw [← hyx] at hnone
-    simp [hnone] at hy
-  · simp [h]
-
-/-- Well-formedness is preserved by a conditional insert, provided the
-    blame list being inserted (when the insert actually fires) is
-    itself blame-consistent in the new state. -/
-theorem wellFormed_insertSE {σ : State} {x : ServiceEntry} {bl : List Label}
-    {pv : Prov} (hwf : WellFormed σ)
-    (hbl : σ.prov x = none → ∀ l ∈ bl,
-      BlameConsistent (insertSE σ x bl pv) x l) :
-    WellFormed (insertSE σ x bl pv) := by
-  obtain ⟨hwf1, hwf2, hwf3⟩ := hwf
-  have hagree : ∀ y, (σ.prov y).isSome = true →
-      (insertSE σ x bl pv).prov y = σ.prov y :=
-    fun y hy => insertSE_prov_agree_some σ x bl pv y hy
-  have hhost : (insertSE σ x bl pv).host = σ.host := insertSE_host σ x bl pv
-  have hlabel : (insertSE σ x bl pv).label = σ.label := insertSE_label σ x bl pv
-  refine ⟨?_, ?_, ?_⟩
-  · intro y l hl
-    rw [insertSE_blame] at hl
-    by_cases hfresh : y = x ∧ σ.prov x = none
-    · have hl' : l ∈ bl := by
-        have : (if y = x ∧ σ.prov x = none then bl else σ.blame y) = bl := by
-          simp [hfresh]
-        rw [this] at hl; exact hl
-      rw [hfresh.1]
-      exact hbl hfresh.2 l hl'
-    · have hl' : l ∈ σ.blame y := by
-        have : (if y = x ∧ σ.prov x = none then bl else σ.blame y) = σ.blame y := by
-          simp [hfresh]
-        rw [this] at hl; exact hl
-      exact blameConsistent_transport_pointwise hagree hhost hlabel (hwf1 y l hl')
-  · intro re l hl
-    rw [insertSE_blameReq] at hl
-    exact blameConsistent_transport_pointwise hagree hhost hlabel (hwf2 re l hl)
-  · intro y hy
-    obtain ⟨l, hl⟩ := hy
-    rw [insertSE_blame] at hl
-    by_cases hfresh : y = x ∧ σ.prov x = none
-    · have hprov : (insertSE σ x bl pv).prov y = some pv := by
-        rw [insertSE_prov]; simp [hfresh]
-      rw [hprov]; rfl
-    · have hl' : l ∈ σ.blame y := by
-        have : (if y = x ∧ σ.prov x = none then bl else σ.blame y) = σ.blame y := by
-          simp [hfresh]
-        rw [this] at hl; exact hl
-      have hprov : (insertSE σ x bl pv).prov y = σ.prov y := by
-        rw [insertSE_prov]; simp [hfresh]
-      rw [hprov]; exact hwf3 y ⟨l, hl'⟩
-
-/-- The label condition of App. A.2: the label `l` passed to `lift`
-    is the adapter's own label when the sender is the wrapped host,
-    and `†` otherwise ("if from(m) ≠ a then l = †"). -/
-def LabelCond (σ : State) (m : Msg) (l : Label) : Prop :=
-  (m.sender = σ.host → l = σ.label) ∧ (m.sender ≠ σ.host → l = Label.unknown)
-
-/-- Blame consistency for a freshly inserted entry in the request
-    case of `update-lift` (Fig. 11, lines 3–6): the inserted blame is
-    the singleton `[l]` and the provenance is `intro m.sender`, so
-    consistency is `introSelf` when the sender is the wrapped host
-    and `introOther` (blame `†`) otherwise. -/
-theorem blameConsistent_of_fresh_intro {σ : State} {x : ServiceEntry}
-    {l : Label} {m : Msg} (hlabel : LabelCond σ m l)
-    (hfresh : σ.prov x = none) :
-    ∀ l' ∈ [l], BlameConsistent (insertSE σ x [l] (Prov.intro m.sender)) x l' := by
-  intro l' hl'
-  have hl'l : l' = l := List.mem_singleton.mp hl'
-  by_cases hsend : m.sender = σ.host
-  · apply BlameConsistentAux.introSelf
-    · exact insertSE_prov_some σ x [l] (Prov.intro m.sender) hfresh
-    · rw [insertSE_host]; exact hsend
-    · rw [insertSE_label, hl'l]; exact (hlabel.1 hsend).symm
-  · apply BlameConsistentAux.introOther
-    · exact insertSE_prov_some σ x [l] (Prov.intro m.sender) hfresh
-    · rw [insertSE_host]; exact hsend
-    · rw [hl'l]; exact hlabel.2 hsend
-
-/-- Fig. 11, `update-lift`: request case inserts the invoked service
-    entry and (if present) the identified entry with blame `[l]` and
-    provenance `intro m.sender`; reply case inserts the identified
-    entry (if present) with blame `blameReq re` and provenance
-    `seIntro se`. Confirmation lines of Fig. 11 are omitted (no
-    confirmation map in `State`). -/
-def updateLift (σ : State) (k : ContractName) (m : Msg) (l : Label) : State :=
-  match m.kind, m.identified with
-  | MsgKind.req, some s =>
-      insertSE (insertSE σ (entries m k).1 [l] (Prov.intro m.sender)) s [l]
-        (Prov.intro m.sender)
-  | MsgKind.req, none =>
-      insertSE σ (entries m k).1 [l] (Prov.intro m.sender)
-  | MsgKind.reply, some s =>
-      insertSE σ s (σ.blameReq (entries m k).2.1) (Prov.seIntro (entries m k).1)
-  | MsgKind.reply, none => σ
-
-/-- Fig. 10, `lift`: update the state, then check the contract —
-    a failing pre-condition on a request logs `Pre se l`, a failing
-    post-condition on a reply logs `Post se (blameReq re)`, with the
-    blame taken from the updated state (Fig. 10, line 8). -/
-def lift (σ : State) (k : ContractName) (m : Msg) (l : Label) : State :=
+/-- `lower_σ(k, c, m̂)` with `update-lower` (Fig. 2.10 lines 11–14,
+    Fig. 2.11 lines 12–22). The returned message is `em.raw`. -/
+def lower (σ : State) (k : ContractName) (c : Bool) (em : EnhancedMsg) : State :=
+  let m := em.raw
+  let σ₁ : State := match m.identified with
+    | some s =>
+        { σ with
+          blame := upd σ.blame s (some ((σ.blame s).getD [] ++ em.idBlame))
+          prov := updOpt σ.prov s .learned
+          conf := if em.idConf then upd σ.conf s (some true) else updOpt σ.conf s false }
+    | none => σ
   match m.kind with
-  | MsgKind.req =>
-      let σ1 := updateLift σ k m l
-      if σ.pre m = true then σ1
-      else { σ1 with errors := LogEntry.pre (entries m k).1 l :: σ1.errors }
-  | MsgKind.reply =>
-      let σ1 := updateLift σ k m l
-      if σ.post m = true then σ1
-      else { σ1 with errors :=
-        LogEntry.post (entries m k).1 (σ1.blameReq (entries m k).2.1) :: σ1.errors }
+  | .req => { σ₁ with blameReq := upd σ₁.blameReq (reqE m k) (some em.seBlame)
+                      confReq := upd σ₁.confReq (reqE m k) (some c) }
+  | .reply => σ₁
 
-theorem updateLift_host (σ : State) (k : ContractName) (m : Msg) (l : Label) :
-    (updateLift σ k m l).host = σ.host := by
-  cases hkind : m.kind <;> cases hid : m.identified <;>
-    simp [updateLift, hkind, hid, insertSE_host]
+/-- `contract_for_σ(b, m) = (k, c)` (App. A.1), with `b = to(m)`. For a
+    request, the adapter's confirmation of service entries at `b`; for a
+    reply, the confirmation recorded for the request it answers. Where
+    no `k` and `c` satisfy it, `contract_for` is undefined. -/
+def ContractFor (σ : State) (m : Msg) (k : ContractName) (c : Bool) : Prop :=
+  match m.kind with
+  | .req =>
+      (c = true ∧ ∃ v, σ.conf ⟨m.dest, k, v⟩ = some true) ∨
+      (c = false ∧ (∃ v, σ.conf ⟨m.dest, k, v⟩ = some false) ∧
+        ∀ s : ServiceEntry, s.host = m.dest → σ.conf s ≠ none →
+          s.contract = k ∧ σ.conf s = some false)
+  | .reply =>
+      σ.confReq (reqE m k) = some c ∧ ∀ k', σ.confReq (reqE m k') ≠ none → k' = k
 
-theorem updateLift_label (σ : State) (k : ContractName) (m : Msg) (l : Label) :
-    (updateLift σ k m l).label = σ.label := by
-  cases hkind : m.kind <;> cases hid : m.identified <;>
-    simp [updateLift, hkind, hid, insertSE_label]
+/-- The label condition of Lemma 2: the label passed to `lift` is the
+    adapter's own label when the wrapped host sent the message, and `†`
+    otherwise. -/
+def LabelCond (σ : State) (m : Msg) (l : Label) : Prop :=
+  (m.sender = σ.host → l = σ.label) ∧ (m.sender ≠ σ.host → l = .unknown)
 
-theorem updateLift_pre (σ : State) (k : ContractName) (m : Msg) (l : Label) :
-    (updateLift σ k m l).pre = σ.pre := by
-  cases hkind : m.kind <;> cases hid : m.identified <;>
-    simp [updateLift, hkind, hid, insertSE_pre]
+/-! ## 3. Processes and reduction -/
 
-theorem updateLift_post (σ : State) (k : ContractName) (m : Msg) (l : Label) :
-    (updateLift σ k m l).post = σ.post := by
-  cases hkind : m.kind <;> cases hid : m.identified <;>
-    simp [updateLift, hkind, hid, insertSE_post]
-
-theorem updateLift_errors (σ : State) (k : ContractName) (m : Msg) (l : Label) :
-    (updateLift σ k m l).errors = σ.errors := by
-  cases hkind : m.kind <;> cases hid : m.identified <;>
-    simp [updateLift, hkind, hid, insertSE_errors]
-
-theorem updateLift_blameReq (σ : State) (k : ContractName) (m : Msg) (l : Label) :
-    (updateLift σ k m l).blameReq = σ.blameReq := by
-  cases hkind : m.kind <;> cases hid : m.identified <;>
-    simp [updateLift, hkind, hid, insertSE_blameReq]
-
-/-- `updateLift` agrees with the old provenance on `some` entries.
-    Goal order from `cases` is (req, none), (req, some),
-    (reply, none), (reply, some). -/
-theorem updateLift_prov_agree_some (σ : State) (k : ContractName) (m : Msg)
-    (l : Label) (y : ServiceEntry) (hy : (σ.prov y).isSome = true) :
-    (updateLift σ k m l).prov y = σ.prov y := by
-  cases hkind : m.kind <;> cases hid : m.identified
-  · -- req, none
-    have h1 := insertSE_prov_agree_some σ (entries m k).1 [l] (Prov.intro m.sender) y hy
-    simp only [updateLift, hkind, hid]
-    exact h1
-  · -- req, some s
-    rename_i s
-    have h1 : (insertSE σ (entries m k).1 [l] (Prov.intro m.sender)).prov y =
-        σ.prov y :=
-      insertSE_prov_agree_some σ _ _ _ y hy
-    have hy1 : ((insertSE σ (entries m k).1 [l] (Prov.intro m.sender)).prov y).isSome
-        = true := by rw [h1]; exact hy
-    have h2 : (insertSE (insertSE σ (entries m k).1 [l] (Prov.intro m.sender)) s [l]
-        (Prov.intro m.sender)).prov y =
-        (insertSE σ (entries m k).1 [l] (Prov.intro m.sender)).prov y :=
-      insertSE_prov_agree_some _ _ _ _ y hy1
-    simp only [updateLift, hkind, hid]
-    rw [h2, h1]
-  · -- reply, none
-    simp [updateLift, hkind, hid]
-  · -- reply, some s
-    rename_i s
-    have h1 : (insertSE σ s (σ.blameReq (entries m k).2.1)
-        (Prov.seIntro (entries m k).1)).prov y = σ.prov y :=
-      insertSE_prov_agree_some σ _ _ _ y hy
-    simp only [updateLift, hkind, hid]
-    exact h1
-
-/-- App. A, Lemma A.2 (for `updateLift`): the update step preserves
-    well-formedness, under the label condition of A.2. -/
-theorem updateLift_preserves_wellFormed (σ : State) (k : ContractName) (m : Msg)
-    (l : Label) (hwf : WellFormed σ) (hlabel : LabelCond σ m l) :
-    WellFormed (updateLift σ k m l) := by
-  cases hkind : m.kind <;> cases hid : m.identified
-  · -- req, none
-    have hu : updateLift σ k m l =
-        insertSE σ (entries m k).1 [l] (Prov.intro m.sender) := by
-      simp [updateLift, hkind, hid]
-    rw [hu]
-    exact wellFormed_insertSE hwf
-      (fun hfresh => blameConsistent_of_fresh_intro hlabel hfresh)
-  · -- req, some s
-    rename_i s
-    have hu : updateLift σ k m l =
-        insertSE (insertSE σ (entries m k).1 [l] (Prov.intro m.sender)) s [l]
-          (Prov.intro m.sender) := by
-      simp [updateLift, hkind, hid]
-    rw [hu]
-    have hwf1 : WellFormed (insertSE σ (entries m k).1 [l] (Prov.intro m.sender)) :=
-      wellFormed_insertSE hwf (fun hfresh => blameConsistent_of_fresh_intro hlabel hfresh)
-    apply wellFormed_insertSE hwf1
-    intro hfresh l' hl'
-    have hhost1 : (insertSE σ (entries m k).1 [l] (Prov.intro m.sender)).host = σ.host :=
-      insertSE_host _ _ _ _
-    have hlab1 : (insertSE σ (entries m k).1 [l] (Prov.intro m.sender)).label = σ.label :=
-      insertSE_label _ _ _ _
-    have hlabel1 : LabelCond (insertSE σ (entries m k).1 [l] (Prov.intro m.sender)) m l :=
-      ⟨fun h => by rw [hhost1] at h; rw [hlab1]; exact hlabel.1 h,
-       fun h => by rw [hhost1] at h; exact hlabel.2 h⟩
-    exact blameConsistent_of_fresh_intro hlabel1 hfresh l' hl'
-  · -- reply, none
-    have hu : updateLift σ k m l = σ := by simp [updateLift, hkind, hid]
-    rw [hu]; exact hwf
-  · -- reply, some s
-    rename_i s
-    have hu : updateLift σ k m l =
-        insertSE σ s (σ.blameReq (entries m k).2.1) (Prov.seIntro (entries m k).1) := by
-      simp [updateLift, hkind, hid]
-    rw [hu]
-    apply wellFormed_insertSE hwf
-    intro hfresh l' hl'
-    have hcons_old : BlameConsistent σ (entries m k).1 l' := by
-      have h := hwf.2.1 (entries m k).2.1 l' hl'
-      rwa [entries_re_se] at h
-    have hcons_new : BlameConsistent
-        (insertSE σ s (σ.blameReq (entries m k).2.1) (Prov.seIntro (entries m k).1))
-        (entries m k).1 l' :=
-      blameConsistent_transport_pointwise
-        (insertSE_prov_agree_some σ s _ _)
-        (insertSE_host σ s _ _) (insertSE_label σ s _ _) hcons_old
-    exact BlameConsistentAux.seIntro
-      (insertSE_prov_some σ s _ _ hfresh) hcons_new
-
-/-- Well-formedness depends only on blame, blameReq, provenance,
-    host and label, so it transfers across any state change preserving
-    those fields (in particular, changing only `errors`). -/
-theorem wellFormed_of_fields_eq {σ σ' : State}
-    (hblame : σ'.blame = σ.blame) (hblameReq : σ'.blameReq = σ.blameReq)
-    (hprov : σ'.prov = σ.prov) (hhost : σ'.host = σ.host)
-    (hlabel : σ'.label = σ.label) (hwf : WellFormed σ) : WellFormed σ' := by
-  obtain ⟨w1, w2, w3⟩ := hwf
-  have hagree : ∀ y, (σ.prov y).isSome = true → σ'.prov y = σ.prov y :=
-    fun y _ => by rw [hprov]
-  refine ⟨?_, ?_, ?_⟩
-  · intro y l hl
-    rw [hblame] at hl
-    exact blameConsistent_transport_pointwise hagree hhost hlabel (w1 y l hl)
-  · intro re l hl
-    rw [hblameReq] at hl
-    exact blameConsistent_transport_pointwise hagree hhost hlabel (w2 re l hl)
-  · intro y hy
-    obtain ⟨l, hl⟩ := hy
-    rw [hblame] at hl
-    rw [hprov]
-    exact w3 y ⟨l, hl⟩
-
-theorem lift_blame (σ : State) (k : ContractName) (m : Msg) (l : Label) :
-    (lift σ k m l).blame = (updateLift σ k m l).blame := by
-  cases hkind : m.kind
-  · by_cases hpre : σ.pre m = true <;> simp [lift, hkind, hpre]
-  · by_cases hpost : σ.post m = true <;> simp [lift, hkind, hpost]
-
-theorem lift_prov (σ : State) (k : ContractName) (m : Msg) (l : Label) :
-    (lift σ k m l).prov = (updateLift σ k m l).prov := by
-  cases hkind : m.kind
-  · by_cases hpre : σ.pre m = true <;> simp [lift, hkind, hpre]
-  · by_cases hpost : σ.post m = true <;> simp [lift, hkind, hpost]
-
-/-- App. A, Lemma A.4(1) for `lift`: the specification (pre/post
-    predicates), host, label and blameReq do not change. -/
-theorem lift_pre (σ : State) (k : ContractName) (m : Msg) (l : Label) :
-    (lift σ k m l).pre = σ.pre := by
-  cases hkind : m.kind
-  · by_cases hpre : σ.pre m = true <;> simp [lift, hkind, hpre, updateLift_pre]
-  · by_cases hpost : σ.post m = true <;> simp [lift, hkind, hpost, updateLift_pre]
-
-theorem lift_post (σ : State) (k : ContractName) (m : Msg) (l : Label) :
-    (lift σ k m l).post = σ.post := by
-  cases hkind : m.kind
-  · by_cases hpre : σ.pre m = true <;> simp [lift, hkind, hpre, updateLift_post]
-  · by_cases hpost : σ.post m = true <;> simp [lift, hkind, hpost, updateLift_post]
-
-theorem lift_host (σ : State) (k : ContractName) (m : Msg) (l : Label) :
-    (lift σ k m l).host = σ.host := by
-  cases hkind : m.kind
-  · by_cases hpre : σ.pre m = true <;> simp [lift, hkind, hpre, updateLift_host]
-  · by_cases hpost : σ.post m = true <;> simp [lift, hkind, hpost, updateLift_host]
-
-theorem lift_label (σ : State) (k : ContractName) (m : Msg) (l : Label) :
-    (lift σ k m l).label = σ.label := by
-  cases hkind : m.kind
-  · by_cases hpre : σ.pre m = true <;> simp [lift, hkind, hpre, updateLift_label]
-  · by_cases hpost : σ.post m = true <;> simp [lift, hkind, hpost, updateLift_label]
-
-theorem lift_blameReq (σ : State) (k : ContractName) (m : Msg) (l : Label) :
-    (lift σ k m l).blameReq = σ.blameReq := by
-  cases hkind : m.kind
-  · by_cases hpre : σ.pre m = true <;> simp [lift, hkind, hpre, updateLift_blameReq]
-  · by_cases hpost : σ.post m = true <;> simp [lift, hkind, hpost, updateLift_blameReq]
-
-/-- App. A, Lemma A.2 — `lift` preserves well-formedness. The error
-    addition in `lift` changes only `errors`, which well-formedness
-    does not mention. -/
-theorem lift_preserves_wellFormed (σ : State) (k : ContractName) (m : Msg)
-    (l : Label) (hwf : WellFormed σ) (hlabel : LabelCond σ m l) :
-    WellFormed (lift σ k m l) := by
-  have hwf1 := updateLift_preserves_wellFormed σ k m l hwf hlabel
-  exact wellFormed_of_fields_eq (lift_blame σ k m l)
-    (by rw [lift_blameReq σ k m l, updateLift_blameReq σ k m l])
-    (lift_prov σ k m l)
-    (by rw [lift_host σ k m l, updateLift_host σ k m l])
-    (by rw [lift_label σ k m l, updateLift_label σ k m l]) hwf1
-
-
-/-- Fig. 11, `update-lower`: for the identified entry (if present),
-    merge the sender's `idBlame` into its blame and, when fresh,
-    record provenance `learned se`; for a request message, set the
-    request entry's blame to the message's `seBlame`. Confirmation
-    lines of Fig. 11 are omitted (no confirmation map in `State`). -/
-def updateLower (σ : State) (em : EnhancedMsg) (k : ContractName) : State :=
-  match em.raw.identified with
-  | some s =>
-      let σ1 : State := { σ with blame := upd σ.blame s (σ.blame s ++ em.idBlame), prov := if σ.prov s = none then upd σ.prov s (some (Prov.learned (entries em.raw k).1)) else σ.prov }
-      if em.raw.kind = MsgKind.req then
-        { σ1 with blameReq := upd σ1.blameReq (entries em.raw k).2.1 em.seBlame }
-      else σ1
-  | none =>
-      if em.raw.kind = MsgKind.req then
-        { σ with blameReq := upd σ.blameReq (entries em.raw k).2.1 em.seBlame }
-      else σ
-
-/-- Fig. 10, `lower`: update the state and return the raw message.
-    In our State-only model `lower` is exactly `updateLower`. -/
-def lower (σ : State) (em : EnhancedMsg) (k : ContractName) : State :=
-  updateLower σ em k
-
-theorem lower_host (σ : State) (em : EnhancedMsg) (k : ContractName) :
-    (lower σ em k).host = σ.host := by
-  cases hid : em.raw.identified <;> by_cases hkind : em.raw.kind = MsgKind.req <;>
-    simp [lower, updateLower, hid, hkind]
-
-theorem lower_label (σ : State) (em : EnhancedMsg) (k : ContractName) :
-    (lower σ em k).label = σ.label := by
-  cases hid : em.raw.identified <;> by_cases hkind : em.raw.kind = MsgKind.req <;>
-    simp [lower, updateLower, hid, hkind]
-
-theorem lower_pre (σ : State) (em : EnhancedMsg) (k : ContractName) :
-    (lower σ em k).pre = σ.pre := by
-  cases hid : em.raw.identified <;> by_cases hkind : em.raw.kind = MsgKind.req <;>
-    simp [lower, updateLower, hid, hkind]
-
-theorem lower_post (σ : State) (em : EnhancedMsg) (k : ContractName) :
-    (lower σ em k).post = σ.post := by
-  cases hid : em.raw.identified <;> by_cases hkind : em.raw.kind = MsgKind.req <;>
-    simp [lower, updateLower, hid, hkind]
-
-theorem lower_errors (σ : State) (em : EnhancedMsg) (k : ContractName) :
-    (lower σ em k).errors = σ.errors := by
-  cases hid : em.raw.identified <;> by_cases hkind : em.raw.kind = MsgKind.req <;>
-    simp [lower, updateLower, hid, hkind]
-
-theorem lower_blame_apply (σ : State) (em : EnhancedMsg) (k : ContractName)
-    (y : ServiceEntry) :
-    (lower σ em k).blame y =
-      if em.raw.identified = some y then σ.blame y ++ em.idBlame else σ.blame y := by
-  cases hid : em.raw.identified
-  · by_cases hkind : em.raw.kind = MsgKind.req <;>
-      simp [lower, updateLower, hid, hkind]
-  · rename_i s
-    by_cases hkind : em.raw.kind = MsgKind.req <;> by_cases hy : y = s
-    · subst hy
-      simp [lower, updateLower, hid, hkind, upd_apply_eq]
-    · have hy2 : em.raw.identified ≠ some y := by
-        rw [hid]; intro h; injection h with h'; exact hy h'.symm
-      have hys : s ≠ y := fun h => hy h.symm
-      simp [lower, updateLower, hid, hkind, hy2, hys, upd_apply_ne _ _ hy]
-    · subst hy
-      simp [lower, updateLower, hid, hkind, upd_apply_eq]
-    · have hy2 : em.raw.identified ≠ some y := by
-        rw [hid]; intro h; injection h with h'; exact hy h'.symm
-      have hys : s ≠ y := fun h => hy h.symm
-      simp [lower, updateLower, hid, hkind, hy2, hys, upd_apply_ne _ _ hy]
-
-theorem lower_blameReq_apply (σ : State) (em : EnhancedMsg) (k : ContractName)
-    (re : RequestEntry) :
-    (lower σ em k).blameReq re =
-      if em.raw.kind = MsgKind.req ∧ re = (entries em.raw k).2.1 then em.seBlame
-      else σ.blameReq re := by
-  cases hid : em.raw.identified <;> by_cases hkind : em.raw.kind = MsgKind.req <;>
-    by_cases hre : re = (entries em.raw k).2.1
-  · simp [lower, updateLower, hid, hkind, hre, upd_apply_eq]
-  · simp [lower, updateLower, hid, hkind, hre, upd_apply_ne _ _ hre]
-  · simp [lower, updateLower, hid, hkind, hre]
-  · simp [lower, updateLower, hid, hkind, hre]
-  · simp [lower, updateLower, hid, hkind, hre, upd_apply_eq]
-  · simp [lower, updateLower, hid, hkind, hre, upd_apply_ne _ _ hre]
-  · simp [lower, updateLower, hid, hkind, hre]
-  · simp [lower, updateLower, hid, hkind, hre]
-
-theorem lower_prov_apply (σ : State) (em : EnhancedMsg) (k : ContractName)
-    (y : ServiceEntry) :
-    (lower σ em k).prov y =
-      if em.raw.identified = some y ∧ σ.prov y = none then
-        some (Prov.learned (entries em.raw k).1) else σ.prov y := by
-  cases hid : em.raw.identified
-  · by_cases hkind : em.raw.kind = MsgKind.req <;>
-      simp [lower, updateLower, hid, hkind]
-  · rename_i s
-    by_cases hkind : em.raw.kind = MsgKind.req <;> by_cases hy : y = s <;>
-      by_cases hnone : σ.prov s = none
-    · subst hy
-      simp [lower, updateLower, hid, hkind, hnone, upd_apply_eq]
-    · subst hy
-      simp [lower, updateLower, hid, hkind, hnone, upd_apply_eq]
-    · have hys : s ≠ y := fun h => hy h.symm
-      simp [lower, updateLower, hid, hkind, hys, hnone, upd_apply_ne _ _ hy]
-    · have hys : s ≠ y := fun h => hy h.symm
-      simp [lower, updateLower, hid, hkind, hys, hnone, upd_apply_ne _ _ hy]
-    · subst hy
-      simp [lower, updateLower, hid, hkind, hnone, upd_apply_eq]
-    · subst hy
-      simp [lower, updateLower, hid, hkind, hnone, upd_apply_eq]
-    · have hys : s ≠ y := fun h => hy h.symm
-      simp [lower, updateLower, hid, hkind, hys, hnone, upd_apply_ne _ _ hy]
-    · have hys : s ≠ y := fun h => hy h.symm
-      simp [lower, updateLower, hid, hkind, hys, hnone, upd_apply_ne _ _ hy]
-
-/-- `lower` agrees with the old provenance on `some` entries. -/
-theorem lower_prov_agree_some (σ : State) (em : EnhancedMsg) (k : ContractName)
-    (y : ServiceEntry) (hy : (σ.prov y).isSome = true) :
-    (lower σ em k).prov y = σ.prov y := by
-  rw [lower_prov_apply]
-  by_cases h : em.raw.identified = some y ∧ σ.prov y = none
-  · obtain ⟨-, hnone⟩ := h
-    simp [hnone] at hy
-  · simp [h]
-
-/-- App. A, Lemma A.3 — `lower` preserves well-formedness, under
-    message well-formedness of the incoming enhanced message (see the
-    Part II header note: in the paper this argument is at process
-    level P, which our single-adapter model cannot capture). -/
-theorem lower_preserves_wellFormed (σ : State) (em : EnhancedMsg)
-    (k : ContractName) (hwf : WellFormed σ)
-    (hmsg : MsgWellFormed (lower σ em k) em k) :
-    WellFormed (lower σ em k) := by
-  obtain ⟨w1, w2, w3⟩ := hwf
-  have hagree : ∀ y, (σ.prov y).isSome = true →
-      (lower σ em k).prov y = σ.prov y :=
-    fun y hy => lower_prov_agree_some σ em k y hy
-  have hhost : (lower σ em k).host = σ.host := lower_host σ em k
-  have hlabel : (lower σ em k).label = σ.label := lower_label σ em k
-  refine ⟨?_, ?_, ?_⟩
-  · intro y l hl
-    rw [lower_blame_apply] at hl
-    by_cases hyid : em.raw.identified = some y
-    · have hl' : l ∈ σ.blame y ++ em.idBlame := by
-        have : (if em.raw.identified = some y then σ.blame y ++ em.idBlame
-            else σ.blame y) = σ.blame y ++ em.idBlame := by simp [hyid]
-        rw [this] at hl; exact hl
-      rcases List.mem_append.mp hl' with hlold | hlid
-      · exact blameConsistent_transport_pointwise hagree hhost hlabel (w1 y l hlold)
-      · exact hmsg.2 l hlid y hyid
-    · have hl' : l ∈ σ.blame y := by
-        have : (if em.raw.identified = some y then σ.blame y ++ em.idBlame
-            else σ.blame y) = σ.blame y := by simp [hyid]
-        rw [this] at hl; exact hl
-      exact blameConsistent_transport_pointwise hagree hhost hlabel (w1 y l hl')
-  · intro re l hl
-    rw [lower_blameReq_apply] at hl
-    by_cases hreq : em.raw.kind = MsgKind.req ∧ re = (entries em.raw k).2.1
-    · have hl' : l ∈ em.seBlame := by
-        have : (if em.raw.kind = MsgKind.req ∧ re = (entries em.raw k).2.1 then
-            em.seBlame else σ.blameReq re) = em.seBlame := by simp [hreq]
-        rw [this] at hl; exact hl
-      have hre : re.se = (entries em.raw k).1 := by
-        rw [← entries_re_se, hreq.2]
-      rw [hre]
-      exact hmsg.1 l hl'
-    · have hl' : l ∈ σ.blameReq re := by
-        have : (if em.raw.kind = MsgKind.req ∧ re = (entries em.raw k).2.1 then
-            em.seBlame else σ.blameReq re) = σ.blameReq re := by simp [hreq]
-        rw [this] at hl; exact hl
-      exact blameConsistent_transport_pointwise hagree hhost hlabel (w2 re l hl')
-  · intro y hy
-    obtain ⟨l, hl⟩ := hy
-    rw [lower_blame_apply] at hl
-    by_cases hyid : em.raw.identified = some y
-    · rw [lower_prov_apply]
-      by_cases hnone : σ.prov y = none
-      · simp [hyid, hnone]
-      · have hsome : (σ.prov y).isSome = true := by
-          cases hprov : σ.prov y with
-          | none => exact absurd hprov hnone
-          | some _ => rfl
-        simp [hyid, hnone, hsome]
-    · have hl' : l ∈ σ.blame y := by
-        have : (if em.raw.identified = some y then σ.blame y ++ em.idBlame
-            else σ.blame y) = σ.blame y := by simp [hyid]
-        rw [this] at hl; exact hl
-      have hprov : (lower σ em k).prov y = σ.prov y := by
-        rw [lower_prov_apply]; simp [hyid]
-      rw [hprov]
-      exact w3 y ⟨l, hl'⟩
-
-/-- App. A, Lemma A.4(1) for `lower`: the specification does not change. -/
-theorem lower_spec (σ : State) (em : EnhancedMsg) (k : ContractName) :
-    (lower σ em k).pre = σ.pre ∧ (lower σ em k).post = σ.post :=
-  ⟨lower_pre σ em k, lower_post σ em k⟩
-
-/-- Errors produced by `lift`, by case. -/
-theorem lift_errors_req (σ : State) (k : ContractName) (m : Msg) (l : Label)
-    (h : m.kind = MsgKind.req) :
-    (lift σ k m l).errors =
-      if σ.pre m = true then σ.errors
-      else LogEntry.pre (entries m k).1 l :: σ.errors := by
-  by_cases hpre : σ.pre m = true <;> simp [lift, h, hpre, updateLift_errors]
-
-theorem lift_errors_reply (σ : State) (k : ContractName) (m : Msg) (l : Label)
-    (h : m.kind = MsgKind.reply) :
-    (lift σ k m l).errors =
-      if σ.post m = true then σ.errors
-      else LogEntry.post (entries m k).1
-        ((updateLift σ k m l).blameReq (entries m k).2.1) :: σ.errors := by
-  by_cases hpost : σ.post m = true <;> simp [lift, h, hpost, updateLift_errors]
-
-/-- Correct blame for a `lift` step (tie-in to `correctBlame`).
-    Note: a `lift` step is in general *not* a `Step` in the sense of
-    Part I — `updateLift` inserts into blame/provenance, while `Step`
-    requires those to be unchanged. So this is proved directly from
-    `lift_preserves_wellFormed` (Lemma A.2) instead of by casting the
-    lift step as a `Step` and applying `correctBlame`; the conclusions
-    are the same as `correctBlame`'s. -/
-theorem correctBlame_lift {σ : State} {k : ContractName} {m : Msg} {l : Label}
-    {le : LogEntry} (hwf : WellFormed σ) (hlabel : LabelCond σ m l)
-    (herr : (lift σ k m l).errors = le :: σ.errors) (hnew : le ∉ σ.errors) :
-    (∀ se l', le = LogEntry.pre se l' → l' = σ.label ∨ l' = Label.unknown) ∧
-    (∀ se H, le = LogEntry.post se H → ∀ l' ∈ H,
-      BlameConsistent (lift σ k m l) se l') := by
-  have hwf' := lift_preserves_wellFormed σ k m l hwf hlabel
-  have hle_mem : le ∈ (lift σ k m l).errors := by
-    rw [herr]; exact List.mem_cons_self _ _
-  -- First determine what the new error must be.
-  have hle_form : le = LogEntry.pre (entries m k).1 l ∨
-      le = LogEntry.post (entries m k).1
-        ((updateLift σ k m l).blameReq (entries m k).2.1) := by
-    cases hkind : m.kind
-    · by_cases hpre : σ.pre m = true
-      · exfalso
-        rw [lift_errors_req σ k m l hkind, hpre] at hle_mem
-        exact hnew hle_mem
-      · left
-        have herr2 := lift_errors_req σ k m l hkind
-        rw [if_neg hpre] at herr2
-        rw [herr] at herr2
-        exact (List.cons.inj herr2).1
-    · by_cases hpost : σ.post m = true
-      · exfalso
-        rw [lift_errors_reply σ k m l hkind, hpost] at hle_mem
-        exact hnew hle_mem
-      · right
-        have herr2 := lift_errors_reply σ k m l hkind
-        rw [if_neg hpost] at herr2
-        rw [herr] at herr2
-        exact (List.cons.inj herr2).1
-  constructor
-  · intro se l' hle
-    rcases hle_form with hform | hform
-    · rw [hle] at hform
-      injection hform with _ hl
-      -- `hl : l' = l`; the label condition gives the disjunction.
-      by_cases hsend : m.sender = σ.host
-      · exact Or.inl (by rw [hl]; exact hlabel.1 hsend)
-      · exact Or.inr (by rw [hl]; exact hlabel.2 hsend)
-    · rw [hle] at hform
-      injection hform
-  · intro se H hle l' hl'
-    rcases hle_form with hform | hform
-    · rw [hle] at hform
-      injection hform
-    · rw [hle] at hform
-      injection hform with hse hH
-      have hl'' : l' ∈ (updateLift σ k m l).blameReq (entries m k).2.1 := by
-        rw [← hH]; exact hl'
-      have hcons : BlameConsistent (lift σ k m l) (entries m k).2.1.se l' :=
-        hwf'.2.1 (entries m k).2.1 l' (by
-          rw [lift_blameReq, ← updateLift_blameReq]; exact hl'')
-      rw [entries_re_se, ← hse] at hcons
-      exact hcons
-
-/- ============================================================================
-   Part III — Process level (App. A, Thm A.5) and process-level Correct Blame
-   ============================================================================
-   Header note for Part III.
-   * The paper's well-formedness is a judgment about the whole process,
-     `P ⊢_SC P'` (App. A.3, p. 36:2): the adapter rule requires that
-     every blame label in an adapter's registry be blame-consistent
-     *in P*, `P ⊩ blame l for se`. The rules for `⊩` (§5, p. 36:20) are
-     written `P[mon_l(σ, Pa)] ⊩ blame l for se`, i.e. anchored at one
-     adapter σ — but A.3's proof for `lower` argues from message
-     well-formedness, whose derivation lives in the *sender's* adapter,
-     to consistency in the *receiver's* new state. That transfer is not
-     justified by the anchored rules as printed: it is the gap Part II
-     recorded. The repair used here is the process-level judgment
-     `ProcBlameConsistent`, whose `seIntro`/`learned` links may be
-     anchored at *different* adapters of P (in the paper every link is
-     anchored at the same σ; here a link is anchored at whichever
-     adapter of P records that provenance entry). With this judgment,
-     `WellFormedProc` below is the paper's well-formedness, and
-     Thm A.5 is proved for the steps defined here. The state-level
-     `WellFormed` of Parts I–II is the special case in which every
-     label is justified by its own adapter (the `base` rule below).
-   * The state-level `lower_preserves_wellFormed` (Part II) is NOT
-     used for A.5, and its `MsgWellFormed` hypothesis is NOT discharged
-     by a local bridge — no such bridge exists in general: a
-     `ProcBlameConsistent` derivation for a message label may be
-     anchored at the sender, and there is no reason it should localise
-     to the receiver's state. Instead A.5 is proved directly at process
-     level from process-level message well-formedness
-     (`MsgWellFormedProc`), which is the paper's actual A.3 argument.
-   * Steps are stated with the acting component at the left of the
-     top-level parallel composition and the rest of the process as `Q`
-     (a normal form); full structural congruence (App. A.2, Thm A.1)
-     is not formalised, so A.5 is proved for steps in this form.
-     Black-box sends/receives and adapter sends are fused with the
-     black box's production of the message, as in Fig. 9: an
-     adapter-send step is the wrapped black box producing `m` and the
-     adapter lifting it in one step; a receive step consumes the
-     message (delivery to the black box is abstracted away).
-     Unenhanced send/receive follow the paper (§4.4.2) in applying
-     `lift` *then* `lower`, with label `†` for unenhanced receive.
-   * The confirmation map C is still omitted, so `idConf` is carried
-     as `false` in `enhance` and the confirmation lines of Fig. 11
-     have no counterpart.
--/
-
-/-- §4.1, Fig. 6: processes. A black box `a`, a raw message `m to a`,
-    an enhanced message `m̂ to a`, an adapter `mon_l(σ, Pa)` wrapping
-    a process, and parallel composition. -/
+/-- Processes (Figs. 2.6–2.7). A message's destination is `to(m)`, so
+    `m to b` is `msg m` with `m.dest = b`. An enhanced message carries
+    the contract name its sender checked it against (the `k` of the
+    App. A.2 message rule). `mon σ p` is `mon^l(σ, P^a)` with
+    `l = σ.label` and `a = σ.host`. -/
 inductive Proc where
-  | black (h : Host)
-  | msg (m : Msg) (to : Host)
-  | emsg (em : EnhancedMsg) (k : ContractName) (to : Host)
-  | adapter (l : Label) (σ : State) (p : Proc)
+  | black (a : Host)
+  | msg (m : Msg)
+  | emsg (em : EnhancedMsg) (k : ContractName)
+  | mon (σ : State) (p : Proc)
   | par (p q : Proc)
 
-/-- All adapter states occurring in a process. -/
+open Proc
+
 def adapters : Proc → List State
-  | .black _ => []
-  | .msg _ _ => []
-  | .emsg _ _ _ => []
-  | .adapter _ σ p => σ :: adapters p
-  | .par p q => adapters p ++ adapters q
+  | mon σ _ => [σ]
+  | par p q => adapters p ++ adapters q
+  | _ => []
 
-/-- All enhanced messages occurring in a process, with the contract
-    name they are interpreted under. -/
-def procMsgs : Proc → List (EnhancedMsg × ContractName)
-  | .black _ => []
-  | .msg _ _ => []
-  | .emsg em k _ => [(em, k)]
-  | .adapter _ _ p => procMsgs p
-  | .par p q => procMsgs p ++ procMsgs q
+def emsgs : Proc → List (EnhancedMsg × ContractName)
+  | emsg em k => [(em, k)]
+  | par p q => emsgs p ++ emsgs q
+  | _ => []
 
-/-- §5, p. 36:20, at process level: blame consistent with provenance
-    in the whole process P. A label is consistent for `se` if some
-    adapter of P justifies it locally (`base`), or if some adapter of
-    P records `se'` as introduced by a reply from `se` and the label
-    is consistent for `se` (`seIntro`), or if some adapter records
-    `se` as learned via `src` and the label is consistent for `src`
-    (`learned`). In the paper all links are anchored at one adapter;
-    here each link is anchored at whichever adapter of P records it
-    (see the Part III header note). -/
-inductive ProcBlameConsistent (P : Proc) : ServiceEntry → Label → Prop where
-  | base (σ : State) {se : ServiceEntry} {l : Label} :
-      σ ∈ adapters P → BlameConsistent σ se l →
-      ProcBlameConsistent P se l
-  | seIntro (σ : State) {se se' : ServiceEntry} {l : Label} :
-      σ ∈ adapters P → σ.prov se' = some (Prov.seIntro se) →
-      ProcBlameConsistent P se l → ProcBlameConsistent P se' l
-  | learned (σ : State) {se src : ServiceEntry} {l : Label} :
-      σ ∈ adapters P → σ.prov se = some (Prov.learned src) →
-      ProcBlameConsistent P src l → ProcBlameConsistent P se l
+/-- `names(P)` and `labels(P)` (App. A.1). -/
+def names : Proc → List Host
+  | black a => [a]
+  | mon σ _ => [σ.host]
+  | par p q => names p ++ names q
+  | _ => []
 
-/-- A process-level derivation transports across an adapter-state
-    change, provided the changed adapter's provenance agrees with the
-    old one on every entry whose provenance was already `some`, and
-    host/label are unchanged; every other adapter of P is still
-    present in P'. Proved by induction on the derivation. -/
-theorem procBC_transport {P P' : Proc} {σold σnew : State}
-    {se : ServiceEntry} {l : Label}
-    (h : ProcBlameConsistent P se l)
-    (hkeep : ∀ σ, σ ∈ adapters P → σ = σold ∨ σ ∈ adapters P')
-    (hnew : σnew ∈ adapters P')
-    (hagree : ∀ y, (σold.prov y).isSome = true → σnew.prov y = σold.prov y)
-    (hhost : σnew.host = σold.host) (hlabel : σnew.label = σold.label) :
-    ProcBlameConsistent P' se l := by
+def labels : Proc → List Label
+  | mon σ _ => [σ.label]
+  | par p q => labels p ++ labels q
+  | _ => []
+
+/-- Structural congruence (App. A.1.1), closed under the contexts in
+    which reduction happens. The paper lists reflexivity, commutativity
+    and congruence; associativity is added, without which a message
+    cannot reach its receiver in `(a ∥ P) ∥ m to a`. -/
+inductive Cong : Proc → Proc → Prop where
+  | refl (p) : Cong p p
+  | symm {p q} : Cong p q → Cong q p
+  | trans {p q r} : Cong p q → Cong q r → Cong p r
+  | comm (p q) : Cong (par p q) (par q p)
+  | assoc (p q r) : Cong (par (par p q) r) (par p (par q r))
+  | par {p p' q q'} : Cong p p' → Cong q q' → Cong (par p q) (par p' q')
+  | mon {σ p p'} : Cong p p' → Cong (mon σ p) (mon σ p')
+
+/-- Who intercepted a message: nobody (`tau`), the adapter with label
+    `l` on the way out (`out l`), or on the way in (`inn l`). -/
+inductive Act where
+  | tau
+  | out (l : Label)
+  | inn (l : Label)
+  deriving DecidableEq
+
+/-- Reduction (Figs. 2.6 and 2.9). Contexts are `𝒫 ::= [·] | 𝒫 ∥ P`,
+    extended into the base process of an adapter. Request identifiers
+    are not tracked, so Send-Request and Send-Reply are one rule. -/
+inductive Step : Proc → Act → Proc → Prop where
+  | send {a m} : m.sender = a → m.dest ≠ a →
+      Step (black a) .tau (par (black a) (msg m))
+  | recv {a m} : m.dest = a →
+      Step (par (black a) (msg m)) .tau (black a)
+  | enhSend {σ p k m} : m.sender = σ.host → ContractFor σ m k true →
+      Step (mon σ (par p (msg m))) (.out σ.label)
+        (par (mon (lift σ k true m σ.label) p) (emsg (enhance σ k true m σ.label) k))
+  | enhRecv {σ p k em} : em.raw.dest = σ.host → ContractFor σ em.raw k true →
+      Step (par (mon σ p) (emsg em k)) (.inn σ.label)
+        (mon (lower σ k true em) (par p (msg em.raw)))
+  | unSend {σ p k m} : m.sender = σ.host → ContractFor σ m k false →
+      Step (mon σ (par p (msg m))) (.out σ.label)
+        (par (mon (lower (lift σ k false m σ.label) k false (enhance σ k false m σ.label)) p)
+          (msg m))
+  | unRecv {σ p k c m} : m.dest = σ.host → m.sender ≠ σ.host → ContractFor σ m k c →
+      Step (par (mon σ p) (msg m)) (.inn σ.label)
+        (mon (lower (lift σ k false m .unknown) k false (enhance σ k false m .unknown))
+          (par p (msg m)))
+  | bySend {σ p m} : m.sender = σ.host → (∀ k c, ¬ ContractFor σ m k c) →
+      Step (mon σ (par p (msg m))) .tau (par (mon σ p) (msg m))
+  | byRecv {σ p m} : m.dest = σ.host → (∀ k c, ¬ ContractFor σ m k c) →
+      Step (par (mon σ p) (msg m)) .tau (mon σ (par p (msg m)))
+  | ctx {p o p' q} : Step p o p' → Step (par p q) o (par p' q)
+  | inMon {σ p p'} : Step p .tau p' → Step (mon σ p) .tau (mon σ p')
+  | cong {p p₁ o p₂ p'} : Cong p p₁ → Step p₁ o p₂ → Cong p₂ p' → Step p o p'
+
+/-- Executions: the reflexive-transitive closure. -/
+inductive Steps : Proc → Proc → Prop where
+  | refl (p) : Steps p p
+  | step {p o q r} : Step p o q → Steps q r → Steps p r
+
+/-- Executions chain through congruence: a client's request reaches a
+    server in another part of the process and is consumed there. -/
+example (m : Msg) (h1 : m.sender = "c") (h2 : m.dest = "s") :
+    Steps (par (black "c") (black "s")) (par (black "c") (black "s")) := by
+  have hne : m.dest ≠ "c" := by rw [h2]; decide
+  refine .step (.ctx (q := black "s") (.send h1 hne)) (.step (o := .tau) ?_ (.refl _))
+  refine .cong (.trans (.assoc _ _ _) (.trans (.comm _ _) (.par (.comm _ _) (.refl _)))) (.ctx (q := black "c") (.recv h2)) (.comm _ _)
+
+/-! ## 4. Blame consistent with provenance, and well-formedness -/
+
+/-- `P ⊩ blame l for se` (§2.5, p. 31), over the adapters `A` of `P`:
+    exactly the paper's three rules. `P[mon^l(σ, P^a)]` names an
+    adapter of `P`; its label is `σ.label` and its host `σ.host`. -/
+inductive BC (A : List State) : ServiceEntry → Label → Prop where
+  | intro {σ se} : σ ∈ A → σ.prov se = some (.intro σ.host) → BC A se σ.label
+  | partialDeploy {σ se b} : σ ∈ A → σ.prov se = some (.intro b) → b ≠ σ.host →
+      BC A se .unknown
+  | seIntro {σ se sid l} : σ ∈ A → σ.prov sid = some (.seIntro se) → BC A se l →
+      BC A sid l
+
+/-- `σ'` extends `σ`: same host and label, and no provenance entry is
+    overwritten. -/
+def Ext (σ σ' : State) : Prop :=
+  σ'.host = σ.host ∧ σ'.label = σ.label ∧ ∀ y p, σ.prov y = some p → σ'.prov y = some p
+
+theorem Ext.refl (σ : State) : Ext σ σ := ⟨rfl, rfl, fun _ _ h => h⟩
+
+theorem Ext.trans {σ₁ σ₂ σ₃ : State} (h₁ : Ext σ₁ σ₂) (h₂ : Ext σ₂ σ₃) : Ext σ₁ σ₃ :=
+  ⟨h₂.1.trans h₁.1, h₂.2.1.trans h₁.2.1, fun y p h => h₂.2.2 y p (h₁.2.2 y p h)⟩
+
+/-- Derivations survive any change that extends every adapter. -/
+theorem BC.transport {A A' : List State} {se : ServiceEntry} {l : Label} (h : BC A se l)
+    (hA : ∀ τ ∈ A, ∃ τ' ∈ A', Ext τ τ') : BC A' se l := by
   induction h with
-  | base σw hmem hcons =>
-      rcases hkeep σw hmem with hEq | hmem'
-      · subst hEq
-        exact ProcBlameConsistent.base σnew hnew
-          (blameConsistent_transport_pointwise hagree hhost hlabel hcons)
-      · exact ProcBlameConsistent.base σw hmem' hcons
-  | seIntro σw hmem hprov _hsub ihP =>
-      rcases hkeep σw hmem with hEq | hmem'
-      · subst hEq
-        refine ProcBlameConsistent.seIntro σnew hnew ?_ ihP
-        have hs := congrArg Option.isSome hprov
-        simp only [Option.isSome_some] at hs
-        rw [hagree _ hs, hprov]
-      · exact ProcBlameConsistent.seIntro σw hmem' hprov ihP
-  | learned σw hmem hprov _hsub ihP =>
-      rcases hkeep σw hmem with hEq | hmem'
-      · subst hEq
-        refine ProcBlameConsistent.learned σnew hnew ?_ ihP
-        have hs := congrArg Option.isSome hprov
-        simp only [Option.isSome_some] at hs
-        rw [hagree _ hs, hprov]
-      · exact ProcBlameConsistent.learned σw hmem' hprov ihP
+  | intro hm hp =>
+    obtain ⟨τ', hm', hh, hl, hp'⟩ := hA _ hm
+    rw [← hl]; exact .intro hm' (by rw [hh]; exact hp' _ _ hp)
+  | partialDeploy hm hp hne =>
+    obtain ⟨τ', hm', hh, -, hp'⟩ := hA _ hm
+    exact .partialDeploy hm' (hp' _ _ hp) (by rw [hh]; exact hne)
+  | seIntro hm hp _ ih =>
+    obtain ⟨τ', hm', -, -, hp'⟩ := hA _ hm
+    exact .seIntro hm' (hp' _ _ hp) ih
 
-/-- A process-level derivation transports when every adapter of P is
-    still present in P' (e.g. a step that changes no adapter state). -/
-theorem procBC_subset {P P' : Proc} {se : ServiceEntry} {l : Label}
-    (hsub : ∀ σ, σ ∈ adapters P → σ ∈ adapters P')
-    (h : ProcBlameConsistent P se l) : ProcBlameConsistent P' se l := by
+theorem BC.mono {A A' : List State} {se : ServiceEntry} {l : Label} (h : BC A se l)
+    (hA : ∀ τ ∈ A, τ ∈ A') : BC A' se l :=
+  h.transport fun τ hτ => ⟨τ, hA τ hτ, Ext.refl τ⟩
+
+section WF
+variable (C : Host → Option ContractName) (S : Spec)
+
+/-- The local premises of the adapter rule of App. A.2: `conf_σ ≼ 𝒞`
+    (for service entries, and for the service of a confirmed request
+    entry), the adapter's own service is confirmed, `l ≠ †`,
+    `S = spec(σ)`, and `dom(blame_σ) = dom(prov_σ)`. -/
+def Local (σ : State) : Prop :=
+  (∀ s, σ.conf s = some true → C s.host = some s.contract) ∧
+  (∀ r, σ.confReq r = some true → C r.se.host = some r.se.contract) ∧
+  (∀ n, C σ.host = some n → ∀ v, σ.conf ⟨σ.host, n, v⟩ = some true) ∧
+  σ.label ≠ .unknown ∧ σ.spec = S ∧
+  ∀ s, (σ.blame s).isSome = (σ.prov s).isSome
+
+/-- The blame premises of the adapter rule: every blame label for a
+    service or request entry is consistent with provenance in `P`. -/
+def Blame (A : List State) (σ : State) : Prop :=
+  (∀ s l, inB (σ.blame s) l → BC A s l) ∧
+  (∀ r l, inB (σ.blameReq r) l → BC A r.se l)
+
+/-- The blame premises of the enhanced-message rule of App. A.2. -/
+def MsgBlame (A : List State) (em : EnhancedMsg) (k : ContractName) : Prop :=
+  (∀ l ∈ em.seBlame, BC A (svc em.raw k) l) ∧
+  (∀ s, em.raw.identified = some s → ∀ l ∈ em.idBlame, BC A s l)
+
+/-- The enhanced-message rule of App. A.2: `k = 𝒞(b)` for the service
+    the message is about, `{identified(m) ↦ c} ≼ 𝒞`, and the blame
+    premises. -/
+def MsgWF (A : List State) (e : EnhancedMsg × ContractName) : Prop :=
+  C (svc e.1.raw e.2).host = some e.2 ∧
+  (∀ s, e.1.raw.identified = some s → e.1.idConf = true → C s.host = some s.contract) ∧
+  MsgBlame A e.1 e.2
+
+/-- Adapters and enhanced messages of a process are well formed. -/
+def WFS (A : List State) (E : List (EnhancedMsg × ContractName)) : Prop :=
+  (∀ σ ∈ A, Local C S σ ∧ Blame A σ) ∧ ∀ e ∈ E, MsgWF C A e
+
+end WF
+
+/-- A base process `P^a ::= a | P^a ∥ m to b`, up to congruence. -/
+def Raw (a : Host) : Proc → Prop
+  | black b => b = a
+  | msg _ => True
+  | par p q => Raw a p ∧ Raw a q
+  | _ => False
+
+/-- `xs ∩ ys = ∅` -/
+def Dj {α : Type} (xs ys : List α) : Prop := ∀ x ∈ xs, x ∉ ys
+
+/-- `names(Q) ∩ names(R) = ∅` and `labels(Q) ∩ labels(R) = ∅` at every
+    parallel composition. -/
+def Disj : Proc → Prop
+  | par p q => Disj p ∧ Disj q ∧ Dj (names p) (names q) ∧ Dj (labels p) (labels q)
+  | _ => True
+
+/-- Every adapter wraps a base process with one black box, its own. -/
+def Bases : Proc → Prop
+  | mon σ p => Raw σ.host p ∧ Disj p ∧ σ.host ∈ names p
+  | par p q => Bases p ∧ Bases q
+  | _ => True
+
+/-- Well-formedness `⊢^𝒞_S P wf` (App. A.2). -/
+def WF (C : Host → Option ContractName) (S : Spec) (P : Proc) : Prop :=
+  WFS C S (adapters P) (emsgs P) ∧ Disj P ∧ Bases P
+
+/-! ## 5. Facts about the metafunctions -/
+
+section Facts
+variable (σ : State) (k : ContractName) (c : Bool) (m : Msg) (l : Label) (em : EnhancedMsg)
+
+/-- `lift` without its error log is `update-lift`. -/
+theorem lift_eq : ∃ es, lift σ k c m l = { updateLift σ c m k l with errors := es } := by
+  unfold lift; split
+  · exact ⟨_, rfl⟩
+  · exact ⟨_, rfl⟩
+
+theorem lift_errors : (lift σ k c m l).errors = σ.errors ∨
+    ((lift σ k c m l).errors = failEntry σ m k l :: σ.errors ∧ check σ m k = false) := by
+  unfold lift; split
+  · left; cases hk : m.kind <;> cases hi : m.identified <;>
+      simp [updateLift, hk, hi, insId, unconfId, ins]
+  · right; constructor
+    · cases hk : m.kind <;> cases hi : m.identified <;>
+        simp [updateLift, hk, hi, insId, unconfId, ins]
+    · rename_i h; simpa using h
+
+theorem lift_ext : Ext σ (lift σ k c m l) := by
+  obtain ⟨es, h⟩ := lift_eq σ k c m l
+  rw [h]; refine ⟨?_, ?_, ?_⟩
+  · cases hk : m.kind <;> cases hi : m.identified <;> simp [updateLift, hk, hi, insId, unconfId, ins]
+  · cases hk : m.kind <;> cases hi : m.identified <;> simp [updateLift, hk, hi, insId, unconfId, ins]
+  · intro y p hp
+    cases hk : m.kind <;> cases hi : m.identified <;>
+      simp [updateLift, hk, hi, insId, unconfId, ins, updOpt, hp]
+
+theorem lift_spec : (lift σ k c m l).spec = σ.spec ∧ (lift σ k c m l).blameReq = σ.blameReq := by
+  obtain ⟨es, h⟩ := lift_eq σ k c m l
+  rw [h]; cases hk : m.kind <;> cases hi : m.identified <;>
+    simp [updateLift, hk, hi, insId, unconfId, ins]
+
+theorem lift_blame (y : ServiceEntry) (l' : Label) (h : inB ((lift σ k c m l).blame y) l') :
+    inB (σ.blame y) l' ∨
+    (σ.prov y = none ∧ (lift σ k c m l).prov y = some (.intro m.sender) ∧ l' = l) ∨
+    (σ.prov y = none ∧ (lift σ k c m l).prov y = some (.seIntro (svc m k)) ∧
+      inB (σ.blameReq (reqE m k)) l') := by
+  obtain ⟨es, he⟩ := lift_eq σ k c m l
+  rw [he] at h ⊢
+  by_cases h2 : σ.prov y = none
+  · cases hk : m.kind <;> cases hi : m.identified <;>
+      simp [updateLift, hk, hi, insId, unconfId, ins, updOpt, h2] at h ⊢ <;>
+      (repeat' split at h) <;> simp_all [inB]
+  · cases hk : m.kind <;> cases hi : m.identified <;>
+      simp [updateLift, hk, hi, insId, unconfId, ins, updOpt, h2] at h ⊢ <;>
+      (repeat' split at h) <;> simp_all [inB]
+
+theorem lift_conf (s : ServiceEntry) :
+    (lift σ k c m l).conf s = some true ↔ σ.conf s = some true := by
+  obtain ⟨es, he⟩ := lift_eq σ k c m l
+  rw [he]; cases hk : m.kind <;> cases hi : m.identified <;>
+    simp [updateLift, hk, hi, insId, unconfId, ins, updOpt] <;> (repeat' split) <;> simp_all
+
+theorem lift_confReq (r : RequestEntry) (h : (lift σ k c m l).confReq r = some true) :
+    σ.confReq r = some true ∨ (r = reqE m k ∧ c = true) := by
+  obtain ⟨es, he⟩ := lift_eq σ k c m l
+  rw [he] at h; cases hk : m.kind <;> cases hi : m.identified <;>
+    simp [updateLift, hk, hi, insId, unconfId, ins, upd] at h ⊢ <;> (repeat' split at h) <;> simp_all
+
+theorem lift_dom (h : ∀ s, (σ.blame s).isSome = (σ.prov s).isSome) (s : ServiceEntry) :
+    ((lift σ k c m l).blame s).isSome = ((lift σ k c m l).prov s).isSome := by
+  obtain ⟨es, he⟩ := lift_eq σ k c m l
+  rw [he]; have := h s
+  cases hk : m.kind <;> cases hi : m.identified <;>
+    simp [updateLift, hk, hi, insId, unconfId, ins, updOpt] <;> (repeat' split) <;>
+    simp_all [isSome_iff_ne]
+
+theorem lower_ext : Ext σ (lower σ k c em) := by
+  refine ⟨?_, ?_, ?_⟩
+  · cases hk : em.raw.kind <;> cases hi : em.raw.identified <;> simp [lower, hk, hi]
+  · cases hk : em.raw.kind <;> cases hi : em.raw.identified <;> simp [lower, hk, hi]
+  · intro y p hp
+    cases hk : em.raw.kind <;> cases hi : em.raw.identified <;> simp [lower, hk, hi, updOpt, hp]
+
+theorem lower_spec : (lower σ k c em).spec = σ.spec ∧ (lower σ k c em).errors = σ.errors := by
+  cases hk : em.raw.kind <;> cases hi : em.raw.identified <;> simp [lower, hk, hi]
+
+theorem lower_blame (y : ServiceEntry) (l' : Label) (h : inB ((lower σ k c em).blame y) l') :
+    inB (σ.blame y) l' ∨ (em.raw.identified = some y ∧ l' ∈ em.idBlame) := by
+  cases hk : em.raw.kind <;> cases hi : em.raw.identified <;>
+    simp [lower, hk, hi, upd] at h ⊢ <;> (repeat' split at h) <;> simp_all [inB]
+
+theorem lower_blameReq (r : RequestEntry) (l' : Label) (h : inB ((lower σ k c em).blameReq r) l') :
+    inB (σ.blameReq r) l' ∨ (r = reqE em.raw k ∧ l' ∈ em.seBlame) := by
+  cases hk : em.raw.kind <;> cases hi : em.raw.identified <;>
+    simp [lower, hk, hi, upd] at h ⊢ <;> (repeat' split at h) <;> simp_all [inB]
+
+theorem lower_conf (s : ServiceEntry) :
+    ((lower σ k c em).conf s = some true →
+      σ.conf s = some true ∨ (em.raw.identified = some s ∧ em.idConf = true)) ∧
+    (σ.conf s = some true → (lower σ k c em).conf s = some true) := by
+  cases hi : em.raw.identified with
+  | none => cases hk : em.raw.kind <;> simp [lower, hk, hi]
+  | some t =>
+    by_cases hs : s = t
+    · subst hs; cases hk : em.raw.kind <;> cases hc : em.idConf <;>
+        simp [lower, hk, hi, hc, upd, updOpt]
+    · have : t ≠ s := fun h => hs h.symm
+      cases hk : em.raw.kind <;> simp [lower, hk, hi, upd, updOpt, hs, this] <;> split <;> simp [upd, updOpt, hs, this]
+
+theorem lower_confReq (r : RequestEntry) (h : (lower σ k c em).confReq r = some true) :
+    σ.confReq r = some true ∨ (r = reqE em.raw k ∧ c = true ∧ em.raw.kind = .req) := by
+  cases hk : em.raw.kind <;> cases hi : em.raw.identified <;>
+    simp [lower, hk, hi, upd] at h ⊢ <;> (repeat' split at h) <;> simp_all
+
+theorem lower_dom (h : ∀ s, (σ.blame s).isSome = (σ.prov s).isSome) (s : ServiceEntry) :
+    ((lower σ k c em).blame s).isSome = ((lower σ k c em).prov s).isSome := by
+  have := h s
+  cases hk : em.raw.kind <;> cases hi : em.raw.identified <;>
+    simp [lower, hk, hi, upd, updOpt] <;> (repeat' split) <;> simp_all
+
+end Facts
+
+/-! ## 6. One adapter step preserves well-formedness -/
+
+section Adapter
+variable {C : Host → Option ContractName} {S : Spec}
+
+theorem svc_host_contract (m : Msg) (k : ContractName) : (svc m k).contract = k := by
+  unfold svc; split <;> rfl
+
+theorem lift_local {σ : State} {k c m l} (hL : Local C S σ)
+    (hc : c = true → C (svc m k).host = some k) : Local C S (lift σ k c m l) := by
+  obtain ⟨h1, h2, h3, h4, h5, h6⟩ := hL
+  have he := lift_ext σ k c m l
+  refine ⟨fun s hs => h1 s ((lift_conf σ k c m l s).1 hs), fun r hr => ?_, fun n hn v => ?_,
+    by rw [he.2.1]; exact h4, by rw [(lift_spec σ k c m l).1]; exact h5, lift_dom σ k c m l h6⟩
+  · rcases lift_confReq σ k c m l r hr with h | ⟨rfl, rfl⟩
+    · exact h2 r h
+    · rw [reqE_se, hc rfl, svc_host_contract]
+  · rw [he.1] at hn ⊢; exact (lift_conf σ k c m l _).2 (h3 n hn v)
+
+theorem lower_local {σ : State} {k c em} (hL : Local C S σ)
+    (hid : ∀ s, em.raw.identified = some s → em.idConf = true → C s.host = some s.contract)
+    (hc : c = true → em.raw.kind = .req → C (svc em.raw k).host = some k) :
+    Local C S (lower σ k c em) := by
+  obtain ⟨h1, h2, h3, h4, h5, h6⟩ := hL
+  have he := lower_ext σ k c em
+  refine ⟨fun s hs => ?_, fun r hr => ?_, fun n hn v => ?_,
+    by rw [he.2.1]; exact h4, by rw [(lower_spec σ k c em).1]; exact h5, lower_dom σ k c em h6⟩
+  · rcases (lower_conf σ k c em s).1 hs with h | ⟨h, h'⟩
+    · exact h1 s h
+    · exact hid s h h'
+  · rcases lower_confReq σ k c em r hr with h | ⟨rfl, h, h'⟩
+    · exact h2 r h
+    · rw [reqE_se, hc h h', svc_host_contract]
+  · rw [he.1] at hn ⊢; exact (lower_conf σ k c em _).2 (h3 n hn v)
+
+/-- Lemma 2 (blame part): after `lift`, every blame label is consistent
+    with provenance, given the label condition. -/
+theorem lift_blame_wf {A : List State} {σ : State} {k c m l} (hB : Blame A σ)
+    (hlc : LabelCond σ m l) : Blame (lift σ k c m l :: A) (lift σ k c m l) := by
+  have he := lift_ext σ k c m l
+  have hbl := lift_blame σ k c m l
+  have hbr := (lift_spec σ k c m l).2
+  generalize lift σ k c m l = σ' at *
+  have hsub : ∀ τ ∈ A, τ ∈ σ' :: A := fun τ h => List.mem_cons_of_mem _ h
+  have hme : σ' ∈ σ' :: A := List.mem_cons_self _ _
+  refine ⟨fun y l' h => ?_, fun r l' h => ?_⟩
+  · rcases hbl y l' h with h | ⟨-, hp, rfl⟩ | ⟨-, hp, hr⟩
+    · exact (hB.1 y l' h).mono hsub
+    · by_cases hs : m.sender = σ.host
+      · rw [hlc.1 hs, ← he.2.1]; exact .intro hme (by rw [hp, hs, he.1])
+      · rw [hlc.2 hs]; exact .partialDeploy hme hp (by rw [he.1]; exact hs)
+    · have := (hB.2 _ l' hr).mono hsub
+      rw [reqE_se] at this; exact .seIntro hme hp this
+  · rw [hbr] at h; exact (hB.2 r l' h).mono hsub
+
+/-- The enhanced message `lift` sends satisfies the confirmation and
+    blame premises of the message rule. -/
+theorem enhance_wf {A : List State} {σ : State} {k c m l} (hL : Local C S (lift σ k c m l))
+    (hB : Blame A (lift σ k c m l)) :
+    (∀ s, m.identified = some s → (enhance σ k c m l).idConf = true →
+      C s.host = some s.contract) ∧ MsgBlame A (enhance σ k c m l) k := by
+  refine ⟨fun s hs hc => ?_, fun l' h => hB.1 _ l' h, fun s hs l' h => ?_⟩
+  · simp only [enhance] at hc; rw [hs] at hc; exact hL.1 s ((getD_false_eq_true _).1 hc)
+  · replace hs : m.identified = some s := hs
+    simp only [enhance] at h; rw [hs] at h; exact hB.1 s l' h
+
+/-- Lemma 3 (blame part): `lower` keeps every blame label consistent,
+    given the message's blame premises. -/
+theorem lower_blame_wf {A : List State} {σ : State} {k c em} (hB : Blame A σ)
+    (hm : MsgBlame A em k) : Blame (lower σ k c em :: A) (lower σ k c em) := by
+  have hsub : ∀ τ ∈ A, τ ∈ lower σ k c em :: A := fun τ h => List.mem_cons_of_mem _ h
+  refine ⟨fun y l' h => ?_, fun r l' h => ?_⟩
+  · rcases lower_blame σ k c em y l' h with h | ⟨hi, h⟩
+    · exact (hB.1 y l' h).mono hsub
+    · exact (hm.2 y hi l' h).mono hsub
+  · rcases lower_blameReq σ k c em r l' h with h | ⟨rfl, h₂⟩
+    · exact (hB.2 r l' h).mono hsub
+    · rw [reqE_se]; exact (hm.1 l' h₂).mono hsub
+
+theorem contractFor_conf {σ : State} {m k} (hL : Local C S σ) (h : ContractFor σ m k true) :
+    C (svc m k).host = some k := by
+  unfold ContractFor at h; unfold svc
+  split at h
+  · rename_i hk; simp only [hk]
+    rcases h with ⟨-, v, hv⟩ | ⟨h, -⟩
+    · exact hL.1 _ hv
+    · cases h
+  · rename_i hk
+    have := hL.2.1 _ h.1
+    simp only [reqE_se, svc_host_contract] at this
+    unfold svc at this; simpa [hk] using this
+
+end Adapter
+
+/-- The six adapter rules of Fig. 2.9, as steps of one adapter state:
+    `AStep σ o σ' i e` consumes the enhanced message `i` and emits `e`. -/
+inductive AStep : State → Act → State → Option (EnhancedMsg × ContractName) →
+    Option (EnhancedMsg × ContractName) → Prop where
+  | enhSend {σ k m} : m.sender = σ.host → ContractFor σ m k true →
+      AStep σ (.out σ.label) (lift σ k true m σ.label) none (some (enhance σ k true m σ.label, k))
+  | unSend {σ k m} : m.sender = σ.host → ContractFor σ m k false →
+      AStep σ (.out σ.label) (lower (lift σ k false m σ.label) k false (enhance σ k false m σ.label))
+        none none
+  | enhRecv {σ k em} : em.raw.dest = σ.host → ContractFor σ em.raw k true →
+      AStep σ (.inn σ.label) (lower σ k true em) (some (em, k)) none
+  | unRecv {σ k c m} : m.dest = σ.host → m.sender ≠ σ.host → ContractFor σ m k c →
+      AStep σ (.inn σ.label)
+        (lower (lift σ k false m .unknown) k false (enhance σ k false m .unknown)) none none
+
+theorem AStep.ext {σ o σ' i e} (h : AStep σ o σ' i e) : Ext σ σ' := by
+  cases h with
+  | enhSend => exact lift_ext ..
+  | unSend => exact (lift_ext ..).trans (lower_ext ..)
+  | enhRecv => exact lower_ext ..
+  | unRecv => exact (lift_ext ..).trans (lower_ext ..)
+
+/-- Lemmas 2–4 together: an adapter step of a well-formed adapter yields
+    a well-formed adapter and a well-formed emitted message. -/
+theorem AStep.wf {C S A E σ o σ' i e} (h : AStep σ o σ' i e) (hσ : σ ∈ A)
+    (hW : WFS C S A E) (hi : ∀ x, i = some x → x ∈ E) :
+    Local C S σ' ∧ Blame (σ' :: A) σ' ∧ ∀ x, e = some x → MsgWF C (σ' :: A) x := by
+  obtain ⟨hL, hB⟩ := hW.1 σ hσ
+  -- Moving from `σ₁ :: A` to `σ₂ :: σ₁ :: A` and back to `σ₂ :: A`.
+  have back : ∀ {σ₁ σ₂ : State}, Ext σ₁ σ₂ → ∀ {se l}, BC (σ₂ :: σ₁ :: A) se l →
+      BC (σ₂ :: A) se l := fun h₁₂ _ _ hbc => hbc.transport fun τ hτ => by
+    rcases List.mem_cons.1 hτ with rfl | hτ
+    · exact ⟨τ, List.mem_cons_self _ _, Ext.refl _⟩
+    rcases List.mem_cons.1 hτ with rfl | hτ
+    · exact ⟨_, List.mem_cons_self _ _, h₁₂⟩
+    · exact ⟨τ, List.mem_cons_of_mem _ hτ, Ext.refl _⟩
+  have lowerUn : ∀ {σ₁ k em}, Local C S σ₁ → Blame (σ₁ :: A) σ₁ → MsgBlame (σ₁ :: A) em k →
+      (∀ s, em.raw.identified = some s → em.idConf = true → C s.host = some s.contract) →
+      Local C S (lower σ₁ k false em) ∧ Blame (lower σ₁ k false em :: A) (lower σ₁ k false em) :=
+    fun hL₁ hB₁ hm hid => by
+      refine ⟨lower_local hL₁ hid (fun h => by cases h), ?_⟩
+      have hB₂ := lower_blame_wf (c := false) hB₁ hm
+      exact ⟨fun y l h => back (lower_ext ..) (hB₂.1 y l h),
+        fun r l h => back (lower_ext ..) (hB₂.2 r l h)⟩
+  cases h with
+  | @enhSend k m hs hcf =>
+    have hk := contractFor_conf hL hcf
+    have hL' := lift_local (c := true) (l := σ.label) hL (fun _ => hk)
+    have hB' := lift_blame_wf (c := true) (k := k) (m := m) hB ⟨fun _ => rfl, fun h => absurd hs h⟩
+    exact ⟨hL', hB', fun x hx => by cases hx; exact ⟨hk, enhance_wf hL' hB'⟩⟩
+  | @unSend k m hs hcf =>
+    have hL' := lift_local (c := false) (l := σ.label) (k := k) (m := m) hL (fun h => by cases h)
+    have hB' := lift_blame_wf (c := false) (k := k) (m := m) hB ⟨fun _ => rfl, fun h => absurd hs h⟩
+    have hm := enhance_wf hL' hB'
+    exact ⟨(lowerUn hL' hB' hm.2 hm.1).1, (lowerUn hL' hB' hm.2 hm.1).2, fun x hx => by cases hx⟩
+  | enhRecv hd hcf =>
+    have hm := hW.2 _ (hi _ rfl)
+    exact ⟨lower_local hL hm.2.1 (fun _ _ => hm.1), lower_blame_wf hB hm.2.2, fun x hx => by cases hx⟩
+  | @unRecv k _ m hd hne hcf =>
+    have hL' := lift_local (c := false) (l := .unknown) (k := k) (m := m) hL (fun h => by cases h)
+    have hB' := lift_blame_wf (c := false) (k := k) (m := m) hB ⟨fun h => absurd h hne, fun _ => rfl⟩
+    have hm := enhance_wf hL' hB'
+    exact ⟨(lowerUn hL' hB' hm.2 hm.1).1, (lowerUn hL' hB' hm.2 hm.1).2, fun x hx => by cases hx⟩
+
+/-! ## 7. Congruence and steps, seen from the adapters and messages -/
+
+theorem Dj.congr {α : Type} {xs xs' ys ys' : List α} (hx : ∀ x, x ∈ xs ↔ x ∈ xs')
+    (hy : ∀ y, y ∈ ys ↔ y ∈ ys') : Dj xs ys ↔ Dj xs' ys' := by
+  simp only [Dj, ← hx, ← hy]
+
+theorem Dj.comm {α : Type} {xs ys : List α} : Dj xs ys ↔ Dj ys xs :=
+  ⟨fun h y hy hx => h y hx hy, fun h x hx hy => h x hy hx⟩
+
+theorem Dj.append_left {α : Type} {xs ys zs : List α} : Dj (xs ++ ys) zs ↔ Dj xs zs ∧ Dj ys zs := by
+  simp only [Dj, List.mem_append]
+  exact ⟨fun h => ⟨fun x hx => h x (.inl hx), fun x hx => h x (.inr hx)⟩,
+    fun h x hx => hx.elim (h.1 x) (h.2 x)⟩
+
+theorem Dj.append_right {α : Type} {xs ys zs : List α} : Dj xs (ys ++ zs) ↔ Dj xs ys ∧ Dj xs zs := by
+  rw [Dj.comm, Dj.append_left, Dj.comm, @Dj.comm _ zs]
+
+/-- What congruence preserves. -/
+def Same (p q : Proc) : Prop :=
+  (∀ x, x ∈ names p ↔ x ∈ names q) ∧ (∀ x, x ∈ labels p ↔ x ∈ labels q) ∧
+  (∀ σ, σ ∈ adapters p ↔ σ ∈ adapters q) ∧ (∀ e, e ∈ emsgs p ↔ e ∈ emsgs q) ∧
+  (Disj p ↔ Disj q) ∧ (Bases p ↔ Bases q) ∧ ∀ a, Raw a p ↔ Raw a q
+
+theorem Cong.same {p q : Proc} (h : Cong p q) : Same p q := by
   induction h with
-  | base σw hmem hcons =>
-      exact ProcBlameConsistent.base σw (hsub σw hmem) hcons
-  | seIntro σw hmem hprov _hsub ihP =>
-      exact ProcBlameConsistent.seIntro σw (hsub σw hmem) hprov ihP
-  | learned σw hmem hprov _hsub ihP =>
-      exact ProcBlameConsistent.learned σw (hsub σw hmem) hprov ihP
+  | refl => exact ⟨fun _ => .rfl, fun _ => .rfl, fun _ => .rfl, fun _ => .rfl, .rfl, .rfl, fun _ => .rfl⟩
+  | symm _ ih =>
+    obtain ⟨a, b, c, d, e, f, g⟩ := ih
+    exact ⟨fun x => (a x).symm, fun x => (b x).symm, fun x => (c x).symm, fun x => (d x).symm,
+      e.symm, f.symm, fun x => (g x).symm⟩
+  | trans _ _ ih₁ ih₂ =>
+    obtain ⟨a, b, c, d, e, f, g⟩ := ih₁
+    obtain ⟨a', b', c', d', e', f', g'⟩ := ih₂
+    exact ⟨fun x => (a x).trans (a' x), fun x => (b x).trans (b' x), fun x => (c x).trans (c' x),
+      fun x => (d x).trans (d' x), e.trans e', f.trans f', fun x => (g x).trans (g' x)⟩
+  | comm p q =>
+    refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;>
+      simp only [names, labels, adapters, emsgs, Disj, Bases, Raw, List.mem_append]
+    all_goals first
+      | exact fun _ => Or.comm | exact fun _ => And.comm
+      | exact ⟨fun ⟨a, b, c, d⟩ => ⟨b, a, Dj.comm.1 c, Dj.comm.1 d⟩,
+               fun ⟨a, b, c, d⟩ => ⟨b, a, Dj.comm.1 c, Dj.comm.1 d⟩⟩
+      | exact And.comm
+  | assoc p q r =>
+    refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;>
+      simp only [names, labels, adapters, emsgs, Disj, Bases, Raw, List.mem_append,
+        Dj.append_left, Dj.append_right]
+    all_goals first
+      | exact fun _ => or_assoc | exact fun _ => and_assoc | exact and_assoc
+      | exact ⟨fun ⟨⟨a, b, c, d⟩, e, ⟨f, g⟩, ⟨h, i⟩⟩ => ⟨a, ⟨b, e, g, i⟩, ⟨c, f⟩, ⟨d, h⟩⟩,
+               fun ⟨a, ⟨b, e, g, i⟩, ⟨c, f⟩, ⟨d, h⟩⟩ => ⟨⟨a, b, c, d⟩, e, ⟨f, g⟩, ⟨h, i⟩⟩⟩
+  | par _ _ ih₁ ih₂ =>
+    obtain ⟨a, b, c, d, e, f, g⟩ := ih₁
+    obtain ⟨a', b', c', d', e', f', g'⟩ := ih₂
+    refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;>
+      simp only [names, labels, adapters, emsgs, Disj, Bases, Raw, List.mem_append]
+    · exact fun x => or_congr (a x) (a' x)
+    · exact fun x => or_congr (b x) (b' x)
+    · exact fun x => or_congr (c x) (c' x)
+    · exact fun x => or_congr (d x) (d' x)
+    · rw [e, e', Dj.congr a a', Dj.congr b b']
+    · rw [f, f']
+    · exact fun x => and_congr (g x) (g' x)
+  | @mon σ _ _ _ ih =>
+    obtain ⟨a, -, -, -, e, -, g⟩ := ih
+    refine ⟨fun _ => .rfl, fun _ => .rfl, fun _ => .rfl, fun _ => .rfl, .rfl, ?_, fun _ => .rfl⟩
+    simp only [Bases]; rw [g, e, a]
 
-/-- App. A.3, enhanced-message well-formedness at process level: the
-    blame labels carried by an enhanced message are blame-consistent
-    in P — for the service entry (`seBlame`) and for the identified
-    service entry (`idBlame`). -/
-def MsgWellFormedProc (P : Proc) (em : EnhancedMsg) (k : ContractName) : Prop :=
-  (∀ l ∈ em.seBlame, ProcBlameConsistent P (entries em.raw k).1 l) ∧
-  (∀ l ∈ em.idBlame, ∀ seid, em.raw.identified = some seid →
-    ProcBlameConsistent P seid l)
+theorem Raw.bases {a : Host} : ∀ {p : Proc}, Raw a p → Bases p
+  | black _, _ => trivial
+  | msg _, _ => trivial
+  | par _ _, ⟨h₁, h₂⟩ => ⟨Raw.bases h₁, Raw.bases h₂⟩
 
-/-- App. A.3, at process level: every blame label in every adapter's
-    registry is blame-consistent in the whole process P; every
-    request entry's blame is consistent for its service entry; a
-    non-empty blame entry has provenance recorded; and every enhanced
-    message in P is well-formed in P. -/
-def WellFormedProc (P : Proc) : Prop :=
-  (∀ σ ∈ adapters P, ∀ se l, l ∈ σ.blame se →
-    ProcBlameConsistent P se l) ∧
-  (∀ σ ∈ adapters P, ∀ re l, l ∈ σ.blameReq re →
-    ProcBlameConsistent P re.se l) ∧
-  (∀ σ ∈ adapters P, ∀ se, (∃ l, l ∈ σ.blame se) →
-    (σ.prov se).isSome = true) ∧
-  (∀ em k, (em, k) ∈ procMsgs P → MsgWellFormedProc P em k)
+/-- The effect of a step on names, labels, structure, adapters and
+    messages: either nobody intercepted a message and the adapters are
+    unchanged, or one adapter took an `AStep`. -/
+def Effect (p : Proc) (o : Act) (p' : Proc) : Prop :=
+  (∀ x, x ∈ names p' ↔ x ∈ names p) ∧ (∀ x, x ∈ labels p' ↔ x ∈ labels p) ∧
+  (Disj p → Bases p → Disj p' ∧ Bases p') ∧ (∀ a, Raw a p → Raw a p') ∧
+  ((o = .tau ∧ (∀ τ, τ ∈ adapters p' ↔ τ ∈ adapters p) ∧ ∀ e ∈ emsgs p', e ∈ emsgs p) ∨
+   ∃ σ σ' i e, σ ∈ adapters p ∧ AStep σ o σ' i e ∧ σ' ∈ adapters p' ∧
+    (∀ τ ∈ adapters p', τ = σ' ∨ τ ∈ adapters p) ∧ (∀ τ ∈ adapters p, τ = σ ∨ τ ∈ adapters p') ∧
+    (∀ x, i = some x → x ∈ emsgs p) ∧ ∀ x ∈ emsgs p', e = some x ∨ x ∈ emsgs p)
 
-/-- Fig. 10, line 10: the enhanced message `lift` produces, with
-    blame taken from the lifted state. `idConf` is `false`: the
-    confirmation map C is omitted from `State`. -/
-def enhance (σ : State) (k : ContractName) (m : Msg) (l : Label) : EnhancedMsg :=
-  { raw := m
-    seBlame := (lift σ k m l).blame (entries m k).1
-    idBlame := match m.identified with
-      | some s => (lift σ k m l).blame s
-      | none => []
-    idConf := false }
+/-- An adapter rule of Fig. 2.9 seen as an effect. -/
+theorem Effect.adapter {σ σ' : State} {o i e} {p p' : Proc} (h : AStep σ o σ' i e)
+    (hn : ∀ x, x ∈ names p' ↔ x ∈ names p) (hl : ∀ x, x ∈ labels p' ↔ x ∈ labels p)
+    (hd : Disj p → Bases p → Disj p' ∧ Bases p') (hr : ∀ a, ¬ Raw a p)
+    (ha : adapters p = [σ]) (ha' : adapters p' = [σ'])
+    (hi : ∀ x, i = some x → x ∈ emsgs p) (he : ∀ x ∈ emsgs p', e = some x ∨ x ∈ emsgs p) :
+    Effect p o p' := by
+  refine ⟨hn, hl, hd, fun a h => absurd h (hr a), .inr ⟨σ, σ', i, e, ?_, h, ?_, ?_, ?_, hi, he⟩⟩ <;>
+    simp [ha, ha']
 
-theorem enhance_seBlame (σ : State) (k : ContractName) (m : Msg) (l : Label) :
-    (enhance σ k m l).seBlame = (lift σ k m l).blame (entries m k).1 := rfl
+theorem Step.effect {p o p'} (h : Step p o p') : Effect p o p' := by
+  induction h with
+  | send =>
+    refine ⟨?_, ?_, ?_, ?_, .inl ⟨rfl, ?_, ?_⟩⟩ <;>
+      simp [names, labels, Disj, Bases, Raw, adapters, emsgs, Dj]
+  | recv =>
+    refine ⟨?_, ?_, ?_, ?_, .inl ⟨rfl, ?_, ?_⟩⟩ <;>
+      simp [names, labels, Disj, Bases, Raw, adapters, emsgs, Dj]
+  | enhSend hs hcf =>
+    refine Effect.adapter (.enhSend hs hcf) ?_ ?_ ?_ ?_ rfl rfl ?_ ?_ <;>
+      simp [names, labels, Disj, Bases, Raw, adapters, emsgs, Dj, (lift_ext ..).1, (lift_ext ..).2.1]
+  | enhRecv hd hcf =>
+    refine Effect.adapter (.enhRecv hd hcf) ?_ ?_ ?_ ?_ rfl rfl ?_ ?_ <;>
+      simp [names, labels, Disj, Bases, Raw, adapters, emsgs, Dj, (lower_ext ..).1, (lower_ext ..).2.1]
+  | unSend hs hcf =>
+    have he := (AStep.unSend hs hcf).ext
+    refine Effect.adapter (.unSend hs hcf) ?_ ?_ ?_ ?_ rfl ?_ ?_ ?_ <;>
+      simp [names, labels, Disj, Bases, Raw, adapters, emsgs, Dj, he.1, he.2.1]
+  | unRecv hd hne hcf =>
+    have he := (AStep.unRecv hd hne hcf).ext
+    refine Effect.adapter (.unRecv hd hne hcf) ?_ ?_ ?_ ?_ rfl ?_ ?_ ?_ <;>
+      simp [names, labels, Disj, Bases, Raw, adapters, emsgs, Dj, he.1, he.2.1]
+  | bySend =>
+    refine ⟨?_, ?_, ?_, ?_, .inl ⟨rfl, ?_, ?_⟩⟩ <;>
+      simp [names, labels, Disj, Bases, Raw, adapters, emsgs, Dj]
+  | byRecv =>
+    refine ⟨?_, ?_, ?_, ?_, .inl ⟨rfl, ?_, ?_⟩⟩ <;>
+      simp [names, labels, Disj, Bases, Raw, adapters, emsgs, Dj]
+  | @ctx p o p' q _ ih =>
+    obtain ⟨hn, hl, hd, hr, hx⟩ := ih
+    refine ⟨?_, ?_, ?_, ?_, ?_⟩
+    · simp [names, hn]
+    · simp [labels, hl]
+    · rintro ⟨dp, dq, dn, dl⟩ ⟨bp, bq⟩
+      obtain ⟨dp', bp'⟩ := hd dp bp
+      exact ⟨⟨dp', dq, (Dj.congr hn fun _ => .rfl).2 dn, (Dj.congr hl fun _ => .rfl).2 dl⟩, bp', bq⟩
+    · exact fun a ⟨h₁, h₂⟩ => ⟨hr a h₁, h₂⟩
+    · rcases hx with ⟨ho, ha, he⟩ | ⟨σ, σ', i, e, h₁, h₂, h₃, h₄, h₅, h₆, h₇⟩
+      · refine .inl ⟨ho, ?_, ?_⟩ <;> simp only [adapters, emsgs, List.mem_append]
+        · exact fun τ => or_congr (ha τ) .rfl
+        · exact fun x hx => hx.imp (he x) id
+      · refine .inr ⟨σ, σ', i, e, ?_, h₂, ?_, ?_, ?_, ?_, ?_⟩ <;>
+          simp only [adapters, emsgs, List.mem_append]
+        · exact .inl h₁
+        · exact .inl h₃
+        · exact fun τ hτ => hτ.elim (fun h => (h₄ τ h).imp id .inl) (fun h => .inr (.inr h))
+        · exact fun τ hτ => hτ.elim (fun h => (h₅ τ h).imp id .inl) (fun h => .inr (.inr h))
+        · exact fun x hx => .inl (h₆ x hx)
+        · exact fun x hx => hx.elim (fun h => (h₇ x h).imp id .inl) (fun h => .inr (.inr h))
+  | @inMon σ p p' _ ih =>
+    obtain ⟨hn, -, hd, hr, -⟩ := ih
+    refine ⟨fun _ => .rfl, fun _ => .rfl, fun _ ⟨r, d, n⟩ => ⟨trivial, hr _ r, (hd d r.bases).1,
+      (hn _).2 n⟩, fun _ h => h.elim, .inl ⟨rfl, fun _ => .rfl, fun _ h => h⟩⟩
+  | cong h₁ _ h₂ ih =>
+    obtain ⟨a, b, c, d, e, f, g⟩ := h₁.same
+    obtain ⟨a', b', c', d', e', f', g'⟩ := h₂.same
+    obtain ⟨hn, hl, hd, hr, hx⟩ := ih
+    refine ⟨fun x => (a' x).symm.trans ((hn x).trans (a x).symm),
+      fun x => (b' x).symm.trans ((hl x).trans (b x).symm),
+      fun hd₀ hb₀ => ?_, fun x h => (g' x).1 (hr x ((g x).1 h)), ?_⟩
+    · obtain ⟨d₁, b₁⟩ := hd (e.1 hd₀) (f.1 hb₀); exact ⟨e'.1 d₁, f'.1 b₁⟩
+    · rcases hx with ⟨ho, ha, he⟩ | ⟨σ, σ', i, ee, h₁, h₂, h₃, h₄, h₅, h₆, h₇⟩
+      · exact .inl ⟨ho, fun τ => (c' τ).symm.trans ((ha τ).trans (c τ).symm),
+          fun x hx => (d x).2 (he x ((d' x).2 hx))⟩
+      · refine .inr ⟨σ, σ', i, ee, (c σ).2 h₁, h₂, (c' σ').1 h₃, fun τ hτ => ?_, fun τ hτ => ?_,
+          fun x hx => (d x).2 (h₆ x hx), fun x hx => ?_⟩
+        · exact (h₄ τ ((c' τ).2 hτ)).imp id (c τ).2
+        · exact (h₅ τ ((c τ).1 hτ)).imp id (c' τ).1
+        · exact (h₇ x ((d' x).2 hx)).imp id (d x).2
 
-theorem enhance_idBlame_some (σ : State) (k : ContractName) (m : Msg) (l : Label)
-    (s : ServiceEntry) (h : m.identified = some s) :
-    (enhance σ k m l).idBlame = (lift σ k m l).blame s := by
-  simp [enhance, h]
+/-! ## 8. Preservation and Correct Blame -/
 
-theorem enhance_idBlame_none (σ : State) (k : ContractName) (m : Msg) (l : Label)
-    (h : m.identified = none) :
-    (enhance σ k m l).idBlame = [] := by simp [enhance, h]
+section Theorems
+variable {C : Host → Option ContractName} {S : Spec}
 
-/-- Process well-formedness depends only on the adapter list and the
-    enhanced-message list, so it transfers across any change that
-    preserves both (e.g. adding or removing a raw message). -/
-theorem wellFormedProc_of_eq {P P' : Proc}
-    (had : adapters P = adapters P') (hms : procMsgs P = procMsgs P')
-    (hwf : WellFormedProc P) : WellFormedProc P' := by
-  obtain ⟨c1, c2, c3, c4⟩ := hwf
-  have hsub : ∀ σ, σ ∈ adapters P → σ ∈ adapters P' := by
-    intro σ h; rw [had] at h; exact h
-  refine ⟨?_, ?_, ?_, ?_⟩
-  · intro σw hmem se l hl
-    exact procBC_subset hsub (c1 σw (by rw [← had] at hmem; exact hmem) se l hl)
-  · intro σw hmem re l hl
-    exact procBC_subset hsub (c2 σw (by rw [← had] at hmem; exact hmem) re l hl)
-  · intro σw hmem se hne
-    exact c3 σw (by rw [← had] at hmem; exact hmem) se hne
-  · intro em k hmem
-    rw [← hms] at hmem
-    obtain ⟨m1, m2⟩ := c4 em k hmem
-    exact ⟨fun l hl => procBC_subset hsub (m1 l hl),
-      fun l hl seid hid => procBC_subset hsub (m2 l hl seid hid)⟩
+theorem MsgWF.transport {A A' : List State} {e} (h : MsgWF C A e)
+    (hA : ∀ τ ∈ A, ∃ τ' ∈ A', Ext τ τ') : MsgWF C A' e :=
+  ⟨h.1, h.2.1, fun l hl => (h.2.2.1 l hl).transport hA,
+    fun s hs l hl => (h.2.2.2 s hs l hl).transport hA⟩
 
-/-- A conditional insert preserves the domain clause of
-    well-formedness. -/
-theorem insertSE_dom {σ : State}
-    (hdom : ∀ se, (∃ l, l ∈ σ.blame se) → (σ.prov se).isSome = true)
-    (x : ServiceEntry) (bl : List Label) (pv : Prov) :
-    ∀ se, (∃ l, l ∈ (insertSE σ x bl pv).blame se) →
-      ((insertSE σ x bl pv).prov se).isSome = true := by
-  intro se ⟨l, hl⟩
-  rw [insertSE_blame] at hl
-  by_cases hf : se = x ∧ σ.prov x = none
-  · rw [insertSE_prov]; simp [hf]
-  · have hl' : l ∈ σ.blame se := by simpa [hf] using hl
-    have hprov : (insertSE σ x bl pv).prov se = σ.prov se := by
-      rw [insertSE_prov]; simp [hf]
-    rw [hprov]; exact hdom se ⟨l, hl'⟩
+theorem Blame.transport {A A' : List State} {σ} (h : Blame A σ)
+    (hA : ∀ τ ∈ A, ∃ τ' ∈ A', Ext τ τ') : Blame A' σ :=
+  ⟨fun s l hl => (h.1 s l hl).transport hA, fun r l hl => (h.2 r l hl).transport hA⟩
 
-/-- `updateLift` preserves the domain clause. -/
-theorem updateLift_dom {σ : State}
-    (hdom : ∀ se, (∃ l, l ∈ σ.blame se) → (σ.prov se).isSome = true)
-    (k : ContractName) (m : Msg) (l : Label) :
-    ∀ se, (∃ l', l' ∈ (updateLift σ k m l).blame se) →
-      ((updateLift σ k m l).prov se).isSome = true := by
-  cases hkind : m.kind <;> cases hid : m.identified
-  · have hu : updateLift σ k m l =
-        insertSE σ (entries m k).1 [l] (Prov.intro m.sender) := by
-      simp [updateLift, hkind, hid]
-    rw [hu]; exact insertSE_dom hdom _ _ _
-  · rename_i s
-    have hu : updateLift σ k m l =
-        insertSE (insertSE σ (entries m k).1 [l] (Prov.intro m.sender)) s [l]
-          (Prov.intro m.sender) := by
-      simp [updateLift, hkind, hid]
-    rw [hu]; exact insertSE_dom (insertSE_dom hdom _ _ _) _ _ _
-  · have hu : updateLift σ k m l = σ := by simp [updateLift, hkind, hid]
-    rw [hu]; exact hdom
-  · rename_i s
-    have hu : updateLift σ k m l =
-        insertSE σ s (σ.blameReq (entries m k).2.1)
-          (Prov.seIntro (entries m k).1) := by
-      simp [updateLift, hkind, hid]
-    rw [hu]; exact insertSE_dom hdom _ _ _
+theorem mem_labels {σ : State} : ∀ (p : Proc), σ ∈ adapters p → σ.label ∈ labels p
+  | mon _ _, h => by simp [adapters] at h; simp [labels, h]
+  | par p q, h => by
+    simp only [adapters, labels, List.mem_append] at h ⊢
+    exact h.imp (mem_labels p) (mem_labels q)
+  | black _, h => by simp [adapters] at h
+  | msg _, h => by simp [adapters] at h
+  | emsg _ _, h => by simp [adapters] at h
 
-/-- `lift` preserves the domain clause (App. A.4(2), the direction
-    well-formedness needs). -/
-theorem lift_dom {σ : State}
-    (hdom : ∀ se, (∃ l, l ∈ σ.blame se) → (σ.prov se).isSome = true)
-    (k : ContractName) (m : Msg) (l : Label) :
-    ∀ se, (∃ l', l' ∈ (lift σ k m l).blame se) →
-      ((lift σ k m l).prov se).isSome = true := by
-  intro se ⟨l', hl⟩
-  rw [lift_blame] at hl
-  rw [lift_prov]
-  exact updateLift_dom hdom k m l se ⟨l', hl⟩
+/-- Labels identify adapters (from `labels(Q) ∩ labels(R) = ∅`). -/
+theorem label_unique {σ τ : State} : ∀ (p : Proc), Disj p → σ ∈ adapters p → τ ∈ adapters p →
+    σ.label = τ.label → σ = τ
+  | mon _ _, _, h₁, h₂, _ => by simp [adapters] at h₁ h₂; rw [h₁, h₂]
+  | par p q, ⟨dp, dq, _, dl⟩, h₁, h₂, hl => by
+    simp only [adapters, List.mem_append] at h₁ h₂
+    rcases h₁ with h₁ | h₁ <;> rcases h₂ with h₂ | h₂
+    · exact label_unique p dp h₁ h₂ hl
+    · exact absurd (hl ▸ mem_labels q h₂) (dl _ (mem_labels p h₁))
+    · exact absurd (hl ▸ mem_labels q h₁) (dl _ (mem_labels p h₂))
+    · exact label_unique q dq h₁ h₂ hl
+  | black _, _, h, _, _ => by simp [adapters] at h
+  | msg _, _, h, _, _ => by simp [adapters] at h
+  | emsg _ _, _, h, _, _ => by simp [adapters] at h
 
-/-- `lower` preserves the domain clause. -/
-theorem lower_dom {σ : State}
-    (hdom : ∀ se, (∃ l, l ∈ σ.blame se) → (σ.prov se).isSome = true)
-    (em : EnhancedMsg) (k : ContractName) :
-    ∀ se, (∃ l, l ∈ (lower σ em k).blame se) →
-      ((lower σ em k).prov se).isSome = true := by
-  intro se ⟨l, hl⟩
-  rw [lower_blame_apply] at hl
-  by_cases hyid : em.raw.identified = some se
-  · have hl' : l ∈ σ.blame se ++ em.idBlame := by simpa [hyid] using hl
-    rcases List.mem_append.mp hl' with hold | _hnew
-    · have hprov : (lower σ em k).prov se = σ.prov se :=
-        lower_prov_agree_some σ em k se (hdom se ⟨l, hold⟩)
-      rw [hprov]; exact hdom se ⟨l, hold⟩
-    · rw [lower_prov_apply]
-      by_cases hnone : σ.prov se = none
-      · simp [hyid, hnone]
-      · have hsome : (σ.prov se).isSome = true := by
-          cases hprov : σ.prov se with
-          | none => exact absurd hprov hnone
-          | some _ => rfl
-        simp [hyid, hnone, hsome]
-  · have hl' : l ∈ σ.blame se := by simpa [hyid] using hl
-    have hprov : (lower σ em k).prov se = σ.prov se := by
-      rw [lower_prov_apply]; simp [hyid]
-    rw [hprov]; exact hdom se ⟨l, hl'⟩
+/-- Theorem 14 (Preservation of Well-formedness). -/
+theorem preservation {P P' : Proc} {o : Act} (hW : WF C S P) (hs : Step P o P') : WF C S P' := by
+  obtain ⟨-, -, hd, -, hx⟩ := hs.effect
+  obtain ⟨⟨hA, hE⟩, d, b⟩ := hW
+  refine ⟨?_, hd d b⟩
+  rcases hx with ⟨-, ha, he⟩ | ⟨σ, σ', i, e, h₁, h₂, h₃, h₄, h₅, h₆, h₇⟩
+  · have hm : ∀ τ ∈ adapters P, τ ∈ adapters P' := fun τ h => (ha τ).2 h
+    have hT : ∀ τ ∈ adapters P, ∃ τ' ∈ adapters P', Ext τ τ' := fun τ h => ⟨τ, hm τ h, Ext.refl τ⟩
+    exact ⟨fun τ h => ⟨(hA τ ((ha τ).1 h)).1, (hA τ ((ha τ).1 h)).2.transport hT⟩,
+      fun x h => (hE x (he x h)).transport hT⟩
+  · obtain ⟨hL', hB', hM'⟩ := h₂.wf h₁ ⟨hA, hE⟩ h₆
+    have hT : ∀ τ ∈ adapters P, ∃ τ' ∈ adapters P', Ext τ τ' := fun τ h =>
+      (h₅ τ h).elim (fun h => ⟨σ', h₃, h ▸ h₂.ext⟩) (fun h => ⟨τ, h, Ext.refl τ⟩)
+    have hT' : ∀ τ ∈ σ' :: adapters P, ∃ τ' ∈ adapters P', Ext τ τ' := fun τ h =>
+      (List.mem_cons.1 h).elim (fun h => ⟨σ', h₃, h ▸ Ext.refl _⟩) (hT τ)
+    refine ⟨fun τ h => ?_, fun x h => ?_⟩
+    · rcases h₄ τ h with rfl | h
+      · exact ⟨hL', hB'.transport hT'⟩
+      · exact ⟨(hA τ h).1, (hA τ h).2.transport hT⟩
+    · rcases h₇ x h with h | h
+      · exact (hM' x h).transport hT'
+      · exact (hE x h).transport hT
 
-/-- For a request, `lift` either leaves an entry's blame unchanged or
-    sets it to the singleton `[l]` with provenance `intro m.sender`
-    (Fig. 11, lines 3–6). -/
-theorem lift_blame_req {σ : State} {k : ContractName} {m : Msg} {l : Label}
-    (hkind : m.kind = MsgKind.req) (y : ServiceEntry) :
-    (lift σ k m l).blame y = σ.blame y ∨
-    ((lift σ k m l).blame y = [l] ∧
-      (lift σ k m l).prov y = some (Prov.intro m.sender)) := by
-  cases hid : m.identified
-  · have hu : updateLift σ k m l =
-        insertSE σ (entries m k).1 [l] (Prov.intro m.sender) := by
-      simp [updateLift, hkind, hid]
-    rw [lift_blame, hu]
-    by_cases hy : y = (entries m k).1 ∧ σ.prov (entries m k).1 = none
-    · right
-      constructor
-      · rw [insertSE_blame]; simp [hy]
-      · rw [lift_prov, hu, insertSE_prov]; simp [hy]
-    · left
-      rw [insertSE_blame]; simp [hy]
-  · rename_i s
-    have hu : updateLift σ k m l =
-        insertSE (insertSE σ (entries m k).1 [l] (Prov.intro m.sender)) s [l]
-          (Prov.intro m.sender) := by
-      simp [updateLift, hkind, hid]
-    rw [lift_blame, hu]
-    by_cases hy1 : y = s ∧
-        (insertSE σ (entries m k).1 [l] (Prov.intro m.sender)).prov s = none
-    · right
-      constructor
-      · rw [insertSE_blame]; simp [hy1]
-      · rw [lift_prov, hu, insertSE_prov]; simp [hy1]
-    · by_cases hy2 : y = (entries m k).1 ∧ σ.prov (entries m k).1 = none
-      · right
-        constructor
-        · rw [insertSE_blame]
-          have h1 : (insertSE σ (entries m k).1 [l]
-              (Prov.intro m.sender)).blame y = [l] := by
-            rw [insertSE_blame]; simp [hy2]
-          simp [hy1, h1]
-        · rw [lift_prov, hu, insertSE_prov]
-          have h1 : (insertSE σ (entries m k).1 [l]
-              (Prov.intro m.sender)).prov y =
-              some (Prov.intro m.sender) := by
-            rw [insertSE_prov]; simp [hy2]
-          simp [hy1, h1]
-      · left
-        rw [insertSE_blame]
-        have h1 : (insertSE σ (entries m k).1 [l]
-            (Prov.intro m.sender)).blame y = σ.blame y := by
-          rw [insertSE_blame]; simp [hy2]
-        simp [hy1, h1]
+theorem preservation_steps {P P' : Proc} (hW : WF C S P) (hs : Steps P P') : WF C S P' := by
+  induction hs with
+  | refl => exact hW
+  | step h _ ih => exact ih (preservation hW h)
 
-/-- For a reply, `lift` either leaves an entry's blame unchanged or,
-    for the identified entry when fresh, sets it to the blame recorded
-    for the request entry with provenance `seIntro se`
-    (Fig. 11, lines 9–10). -/
-theorem lift_blame_reply {σ : State} {k : ContractName} {m : Msg} {l : Label}
-    (hkind : m.kind = MsgKind.reply) (y : ServiceEntry) :
-    (lift σ k m l).blame y = σ.blame y ∨
-    (∃ s, m.identified = some s ∧ y = s ∧
-      (lift σ k m l).blame y = σ.blameReq (entries m k).2.1 ∧
-      (lift σ k m l).prov y = some (Prov.seIntro (entries m k).1)) := by
-  cases hid : m.identified
-  · left
-    have hu : updateLift σ k m l = σ := by simp [updateLift, hkind, hid]
-    rw [lift_blame, hu]
-  · rename_i s
-    have hu : updateLift σ k m l =
-        insertSE σ s (σ.blameReq (entries m k).2.1)
-          (Prov.seIntro (entries m k).1) := by
-      simp [updateLift, hkind, hid]
-    rw [lift_blame, hu]
-    by_cases hy : y = s ∧ σ.prov s = none
-    · right
-      exact ⟨s, rfl, hy.1, by rw [insertSE_blame]; simp [hy],
-        by rw [lift_prov, hu, insertSE_prov]; simp [hy]⟩
-    · left
-      rw [insertSE_blame]; simp [hy]
+theorem failEntry_pre {σ : State} {m k l₀ se l} (h : failEntry σ m k l₀ = .pre se l) : l = l₀ := by
+  unfold failEntry at h; split at h <;> cases h; rfl
 
-/-- Replacing one adapter's state in a process preserves process
-    well-formedness, provided the new state's blame / request-blame
-    labels are already consistent in the new process, its domain
-    clause holds, and the enhanced messages already in the process
-    stay well-formed. Derivations for the other adapters transport
-    from the old process (`procBC_transport`). -/
-theorem wf_replace_adapter {l : Label} {σ σ' : State} {a : Host} {Q : Proc}
-    (hwf : WellFormedProc (Proc.par (Proc.adapter l σ (Proc.black a)) Q))
-    (hagree : ∀ y, (σ.prov y).isSome = true → σ'.prov y = σ.prov y)
-    (hhost : σ'.host = σ.host) (hlabel : σ'.label = σ.label)
-    (hnew1 : ∀ y l', l' ∈ σ'.blame y →
-      ProcBlameConsistent (Proc.par (Proc.adapter l σ' (Proc.black a)) Q) y l')
-    (hnew2 : ∀ re l', l' ∈ σ'.blameReq re →
-      ProcBlameConsistent (Proc.par (Proc.adapter l σ' (Proc.black a)) Q) re.se l')
-    (hdom : ∀ se, (∃ l', l' ∈ σ'.blame se) → (σ'.prov se).isSome = true)
-    (hmsg : ∀ em k, (em, k) ∈ procMsgs Q →
-      MsgWellFormedProc (Proc.par (Proc.adapter l σ' (Proc.black a)) Q) em k) :
-    WellFormedProc (Proc.par (Proc.adapter l σ' (Proc.black a)) Q) := by
-  obtain ⟨c1, c2, c3, _c4⟩ := hwf
-  have had0 : adapters (Proc.par (Proc.adapter l σ (Proc.black a)) Q) = σ :: adapters Q := by
-    simp [adapters]
-  have had1 : adapters (Proc.par (Proc.adapter l σ' (Proc.black a)) Q) = σ' :: adapters Q := by
-    simp [adapters]
-  have hms1 : procMsgs (Proc.par (Proc.adapter l σ' (Proc.black a)) Q) = procMsgs Q := by
-    simp [procMsgs]
-  have htrans : ∀ {se : ServiceEntry} {l' : Label},
-      ProcBlameConsistent (Proc.par (Proc.adapter l σ (Proc.black a)) Q) se l' →
-      ProcBlameConsistent (Proc.par (Proc.adapter l σ' (Proc.black a)) Q) se l' := by
-    intro se l' h
-    apply procBC_transport h
-    · intro σw hmem
-      rw [had0] at hmem
-      rcases List.mem_cons.mp hmem with hEq | hmem'
-      · exact Or.inl hEq
-      · exact Or.inr (by rw [had1]; exact List.mem_cons_of_mem σ' hmem')
-    · rw [had1]; exact List.mem_cons_self _ _
-    · exact hagree
-    · exact hhost
-    · exact hlabel
-  refine ⟨?_, ?_, ?_, ?_⟩
-  · intro σw hmem se l' hl'
-    rw [had1] at hmem
-    rcases List.mem_cons.mp hmem with hEq | hmem'
-    · subst hEq; exact hnew1 se l' hl'
-    · exact htrans (c1 σw (by rw [had0]; exact List.mem_cons_of_mem σ hmem')
-        se l' hl')
-  · intro σw hmem re l' hl'
-    rw [had1] at hmem
-    rcases List.mem_cons.mp hmem with hEq | hmem'
-    · subst hEq; exact hnew2 re l' hl'
-    · exact htrans (c2 σw (by rw [had0]; exact List.mem_cons_of_mem σ hmem')
-        re l' hl')
-  · intro σw hmem se hne
-    rw [had1] at hmem
-    rcases List.mem_cons.mp hmem with hEq | hmem'
-    · subst hEq; exact hdom se hne
-    · exact c3 σw (by rw [had0]; exact List.mem_cons_of_mem σ hmem') se hne
-  · intro em k hmem
-    rw [hms1] at hmem
-    exact hmsg em k hmem
+theorem failEntry_post {σ : State} {m k l₀ se H} (h : failEntry σ m k l₀ = .post se H) :
+    se = svc m k ∧ H = (σ.blameReq (reqE m k)).getD [] := by
+  unfold failEntry at h; split at h <;> cases h; exact ⟨rfl, rfl⟩
 
-/-- App. A, Lemma A.2 at process level: `lift` preserves process
-    well-formedness, under the label condition of A.2. The enhanced
-    message `lift` produces is itself well-formed in the new process.
-    The lift label `l'` is separate from the adapter label `l`: for
-    enhanced send they coincide, for unenhanced receive `l'` is `†`. -/
-theorem wf_lift_adapter {l l' : Label} {σ : State} {a : Host} {Q : Proc}
-    {k : ContractName} {m : Msg}
-    (hwf : WellFormedProc (Proc.par (Proc.adapter l σ (Proc.black a)) Q))
-    (hlabel : LabelCond σ m l') :
-    WellFormedProc (Proc.par (Proc.adapter l (lift σ k m l') (Proc.black a)) Q) ∧
-    MsgWellFormedProc (Proc.par (Proc.adapter l (lift σ k m l') (Proc.black a)) Q)
-      (enhance σ k m l') k := by
-  have had0 : adapters (Proc.par (Proc.adapter l σ (Proc.black a)) Q) =
-      σ :: adapters Q := by simp [adapters]
-  have had1 : adapters (Proc.par (Proc.adapter l (lift σ k m l') (Proc.black a)) Q) =
-      (lift σ k m l') :: adapters Q := by simp [adapters]
-  have hmemσ : σ ∈ adapters (Proc.par (Proc.adapter l σ (Proc.black a)) Q) := by
-    simp [adapters]
-  have htrans : ∀ {se : ServiceEntry} {l₀ : Label},
-      ProcBlameConsistent (Proc.par (Proc.adapter l σ (Proc.black a)) Q) se l₀ →
-      ProcBlameConsistent (Proc.par (Proc.adapter l (lift σ k m l') (Proc.black a)) Q)
-        se l₀ := by
-    intro se l₀ h
-    apply procBC_transport h
-    · intro σw hmem
-      rw [had0] at hmem
-      rcases List.mem_cons.mp hmem with hEq | hmem'
-      · exact Or.inl hEq
-      · exact Or.inr (by rw [had1]; exact List.mem_cons_of_mem _ hmem')
-    · rw [had1]; exact List.mem_cons_self _ _
-    · intro y hy
-      rw [lift_prov]
-      exact updateLift_prov_agree_some σ k m l' y hy
-    · exact lift_host σ k m l'
-    · exact lift_label σ k m l'
-  have hnew1 : ∀ y l₀, l₀ ∈ (lift σ k m l').blame y →
-      ProcBlameConsistent (Proc.par (Proc.adapter l (lift σ k m l') (Proc.black a)) Q)
-        y l₀ := by
-    intro y l₀ hl₀
-    cases hkind : m.kind
-    · rcases lift_blame_req hkind y with hEq | ⟨hEq, hprov⟩
-      · have hl'' : l₀ ∈ σ.blame y := by rw [← hEq]; exact hl₀
-        exact htrans (hwf.1 σ hmemσ y l₀ hl'')
-      · have hl'l : l₀ = l' := by
-          rw [hEq] at hl₀; exact List.mem_singleton.mp hl₀
-        have hcons : BlameConsistent (lift σ k m l') y l₀ := by
-          rw [hl'l]
-          by_cases hsend : m.sender = σ.host
-          · exact BlameConsistentAux.introSelf hprov
-              (by rw [lift_host]; exact hsend)
-              (by rw [lift_label]; exact (hlabel.1 hsend).symm)
-          · exact BlameConsistentAux.introOther hprov
-              (by rw [lift_host]; exact hsend)
-              (by exact hlabel.2 hsend)
-        exact ProcBlameConsistent.base (lift σ k m l')
-          (by simp [adapters]) hcons
-    · rcases lift_blame_reply hkind y with hEq | ⟨s, _hid, _hys, hEq, hprov⟩
-      · have hl'' : l₀ ∈ σ.blame y := by rw [← hEq]; exact hl₀
-        exact htrans (hwf.1 σ hmemσ y l₀ hl'')
-      · have hP : ProcBlameConsistent
-            (Proc.par (Proc.adapter l (lift σ k m l') (Proc.black a)) Q)
-            (entries m k).1 l₀ := by
-          have hl'' : l₀ ∈ σ.blameReq (entries m k).2.1 := by
-            rw [← hEq]; exact hl₀
-          have h0 := hwf.2.1 σ hmemσ (entries m k).2.1 l₀ hl''
-          rw [entries_re_se] at h0
-          exact htrans h0
-        exact ProcBlameConsistent.seIntro (lift σ k m l')
-          (by simp [adapters]) hprov hP
-  have hnew2 : ∀ re l₀, l₀ ∈ (lift σ k m l').blameReq re →
-      ProcBlameConsistent (Proc.par (Proc.adapter l (lift σ k m l') (Proc.black a)) Q)
-        re.se l₀ := by
-    intro re l₀ hl₀
-    rw [lift_blameReq] at hl₀
-    exact htrans (hwf.2.1 σ hmemσ re l₀ hl₀)
-  have hms0 : procMsgs (Proc.par (Proc.adapter l σ (Proc.black a)) Q) =
-      procMsgs Q := by simp [procMsgs]
-  have hmsg : ∀ em k', (em, k') ∈ procMsgs Q →
-      MsgWellFormedProc (Proc.par (Proc.adapter l (lift σ k m l') (Proc.black a)) Q)
-        em k' := by
-    intro em k' hmem
-    obtain ⟨m1, m2⟩ := hwf.2.2.2 em k' (by rw [hms0]; exact hmem)
-    exact ⟨fun l₀ hl₀ => htrans (m1 l₀ hl₀),
-      fun l₀ hl₀ seid hid => htrans (m2 l₀ hl₀ seid hid)⟩
-  have hwf1 : WellFormedProc
-      (Proc.par (Proc.adapter l (lift σ k m l') (Proc.black a)) Q) :=
-    wf_replace_adapter hwf
-      (fun y hy => by rw [lift_prov]; exact updateLift_prov_agree_some σ k m l' y hy)
-      (lift_host σ k m l') (lift_label σ k m l')
-      hnew1 hnew2
-      (lift_dom (hwf.2.2.1 σ hmemσ) k m l')
-      hmsg
-  refine ⟨hwf1, ?_⟩
-  constructor
-  · intro l₀ hl₀
-    rw [enhance_seBlame] at hl₀
-    exact hnew1 _ l₀ hl₀
-  · intro l₀ hl₀ seid hid
-    by_cases hnone : m.identified = none
-    · rw [enhance_idBlame_none σ k m l' hnone] at hl₀
-      exact absurd hl₀ (List.not_mem_nil l₀)
-    · have hEq : (enhance σ k m l').idBlame = (lift σ k m l').blame seid :=
-        enhance_idBlame_some σ k m l' seid hid
-      rw [hEq] at hl₀
-      exact hnew1 _ l₀ hl₀
+/-- Theorem 15 (Correct Blame). If a well-formed process takes a step
+    after which the adapter with label `l` has logged a new entry `le`,
+    then (1) a pre-condition violation blames `l` when that adapter
+    intercepted the message on its way out (case 1a), and `†` when on
+    its way in (case 1b); (2) every label blamed for a post-condition
+    violation is consistent with provenance in the new process. -/
+theorem correctBlame {P₁ P₂ : Proc} {o : Act} {σ₁ σ₂ : State} {le : LogEntry}
+    (hW : WF C S P₁) (hs : Step P₁ o P₂) (h₁ : σ₁ ∈ adapters P₁) (h₂ : σ₂ ∈ adapters P₂)
+    (hl : σ₂.label = σ₁.label) (he : σ₂.errors = le :: σ₁.errors) :
+    (∀ se l, le = .pre se l →
+      (o = .out σ₁.label ∧ l = σ₁.label) ∨ (o = .inn σ₁.label ∧ l = .unknown)) ∧
+    (∀ se H, le = .post se H → ∀ l ∈ H, BC (adapters P₂) se l) := by
+  have hne : ∀ τ : State, τ.errors ≠ le :: τ.errors := fun τ h => by
+    have := congrArg List.length h; simp at this; omega
+  obtain ⟨-, -, -, -, hx⟩ := hs.effect
+  -- An adapter left unchanged cannot have logged anything.
+  have stale : σ₂ ∉ adapters P₁ := fun h =>
+    hne σ₁ (by rw [← he, label_unique _ hW.2.1 h h₁ hl])
+  rcases hx with ⟨-, ha, -⟩ | ⟨σ, σ', i, e, hσ, hA, -, h₄, h₅, -, -⟩
+  · exact absurd ((ha σ₂).1 h₂) stale
+  obtain rfl := (h₄ σ₂ h₂).resolve_right stale
+  have hext := hA.ext
+  obtain rfl : σ = σ₁ := label_unique _ hW.2.1 hσ h₁ (hext.2.1.symm.trans hl)
+  have hT : ∀ τ ∈ adapters P₁, ∃ τ' ∈ adapters P₂, Ext τ τ' := fun τ h =>
+    (h₅ τ h).elim (fun h => ⟨σ₂, h₂, h ▸ hext⟩) (fun h => ⟨τ, h, Ext.refl τ⟩)
+  have hB := (hW.1.1 σ hσ).2
+  -- The new entry is the failing check of `lift`.
+  have post : ∀ {m k l₀ se H}, failEntry σ m k l₀ = .post se H → ∀ l ∈ H, BC (adapters P₂) se l :=
+    fun h l hl => by
+      obtain ⟨rfl, rfl⟩ := failEntry_post h
+      have := (hB.2 _ l hl).transport hT; rwa [reqE_se] at this
+  cases hA with
+  | @enhSend k m _ _ =>
+    rcases lift_errors σ k true m σ.label with h | ⟨h, -⟩
+    · exact absurd (h ▸ he) (hne σ)
+    rw [he] at h; obtain rfl := (List.cons.inj h).1
+    exact ⟨fun _ _ hp => .inl ⟨rfl, failEntry_pre hp⟩, fun _ _ hp => post hp⟩
+  | @unSend k m _ _ =>
+    rcases lift_errors σ k false m σ.label with h | ⟨h, -⟩
+    · rw [(lower_spec ..).2, h] at he; exact absurd he (hne σ)
+    rw [← (lower_spec ..).2, he] at h; obtain rfl := (List.cons.inj h).1
+    exact ⟨fun _ _ hp => .inl ⟨rfl, failEntry_pre hp⟩, fun _ _ hp => post hp⟩
+  | enhRecv =>
+    exact absurd ((lower_spec ..).2 ▸ he) (hne σ)
+  | @unRecv k _ m _ _ _ =>
+    rcases lift_errors σ k false m .unknown with h | ⟨h, -⟩
+    · rw [(lower_spec ..).2, h] at he; exact absurd he (hne σ)
+    rw [← (lower_spec ..).2, he] at h; obtain rfl := (List.cons.inj h).1
+    exact ⟨fun _ _ hp => .inr ⟨rfl, failEntry_pre hp⟩, fun _ _ hp => post hp⟩
 
-/-- App. A, Lemma A.3 at process level: `lower` preserves process
-    well-formedness, under process-level message well-formedness of
-    the incoming enhanced message. This is the paper's actual A.3
-    argument (see the Part III header note): the message's blame
-    labels are justified in P, and the receiving adapter's existing
-    derivations transport. -/
-theorem wf_lower_adapter {l : Label} {σ : State} {a : Host} {Q : Proc}
-    {k : ContractName} {em : EnhancedMsg}
-    (hwf : WellFormedProc (Proc.par (Proc.adapter l σ (Proc.black a)) Q))
-    (hmsg0 : MsgWellFormedProc (Proc.par (Proc.adapter l σ (Proc.black a)) Q)
-      em k) :
-    WellFormedProc (Proc.par (Proc.adapter l (lower σ em k) (Proc.black a)) Q) := by
-  have had0 : adapters (Proc.par (Proc.adapter l σ (Proc.black a)) Q) =
-      σ :: adapters Q := by simp [adapters]
-  have had1 : adapters (Proc.par (Proc.adapter l (lower σ em k) (Proc.black a)) Q) =
-      (lower σ em k) :: adapters Q := by simp [adapters]
-  have hmemσ : σ ∈ adapters (Proc.par (Proc.adapter l σ (Proc.black a)) Q) := by
-    simp [adapters]
-  have htrans : ∀ {se : ServiceEntry} {l' : Label},
-      ProcBlameConsistent (Proc.par (Proc.adapter l σ (Proc.black a)) Q) se l' →
-      ProcBlameConsistent (Proc.par (Proc.adapter l (lower σ em k) (Proc.black a)) Q)
-        se l' := by
-    intro se l' h
-    apply procBC_transport h
-    · intro σw hmem
-      rw [had0] at hmem
-      rcases List.mem_cons.mp hmem with hEq | hmem'
-      · exact Or.inl hEq
-      · exact Or.inr (by rw [had1]; exact List.mem_cons_of_mem _ hmem')
-    · rw [had1]; exact List.mem_cons_self _ _
-    · exact lower_prov_agree_some σ em k
-    · exact lower_host σ em k
-    · exact lower_label σ em k
-  have hnew1 : ∀ y l', l' ∈ (lower σ em k).blame y →
-      ProcBlameConsistent (Proc.par (Proc.adapter l (lower σ em k) (Proc.black a)) Q)
-        y l' := by
-    intro y l' hl'
-    rw [lower_blame_apply] at hl'
-    by_cases hyid : em.raw.identified = some y
-    · have hl'' : l' ∈ σ.blame y ++ em.idBlame := by simpa [hyid] using hl'
-      rcases List.mem_append.mp hl'' with hold | hnew
-      · exact htrans (hwf.1 σ hmemσ y l' hold)
-      · exact htrans (hmsg0.2 l' hnew y hyid)
-    · have hl'' : l' ∈ σ.blame y := by simpa [hyid] using hl'
-      exact htrans (hwf.1 σ hmemσ y l' hl'')
-  have hnew2 : ∀ re l', l' ∈ (lower σ em k).blameReq re →
-      ProcBlameConsistent (Proc.par (Proc.adapter l (lower σ em k) (Proc.black a)) Q)
-        re.se l' := by
-    intro re l' hl'
-    rw [lower_blameReq_apply] at hl'
-    by_cases hreq : em.raw.kind = MsgKind.req ∧ re = (entries em.raw k).2.1
-    · have hl'' : l' ∈ em.seBlame := by simpa [hreq] using hl'
-      have hP := htrans (hmsg0.1 l' hl'')
-      have hre : re.se = (entries em.raw k).1 := by
-        rw [← entries_re_se, hreq.2]
-      rw [hre]; exact hP
-    · have hl'' : l' ∈ σ.blameReq re := by simpa [hreq] using hl'
-      exact htrans (hwf.2.1 σ hmemσ re l' hl'')
-  have hms0 : procMsgs (Proc.par (Proc.adapter l σ (Proc.black a)) Q) =
-      procMsgs Q := by simp [procMsgs]
-  have hmsg : ∀ em' k', (em', k') ∈ procMsgs Q →
-      MsgWellFormedProc (Proc.par (Proc.adapter l (lower σ em k) (Proc.black a)) Q)
-        em' k' := by
-    intro em' k' hmem
-    obtain ⟨m1, m2⟩ := hwf.2.2.2 em' k' (by rw [hms0]; exact hmem)
-    exact ⟨fun l' hl' => htrans (m1 l' hl'),
-      fun l' hl' seid hid => htrans (m2 l' hl' seid hid)⟩
-  exact wf_replace_adapter hwf
-    (lower_prov_agree_some σ em k) (lower_host σ em k) (lower_label σ em k)
-    hnew1 hnew2
-    (lower_dom (hwf.2.2.1 σ hmemσ) em k)
-    hmsg
+/-- Correct Blame holds at every step of every execution that starts
+    from a well-formed process. -/
+theorem correctBlame_exec {P₀ P₁ P₂ : Proc} {o : Act} {σ₁ σ₂ : State} {le : LogEntry}
+    (hW : WF C S P₀) (hex : Steps P₀ P₁) (hs : Step P₁ o P₂) (h₁ : σ₁ ∈ adapters P₁)
+    (h₂ : σ₂ ∈ adapters P₂) (hl : σ₂.label = σ₁.label) (he : σ₂.errors = le :: σ₁.errors) :
+    (∀ se l, le = .pre se l →
+      (o = .out σ₁.label ∧ l = σ₁.label) ∨ (o = .inn σ₁.label ∧ l = .unknown)) ∧
+    (∀ se H, le = .post se H → ∀ l ∈ H, BC (adapters P₂) se l) :=
+  correctBlame (preservation_steps hW hex) hs h₁ h₂ hl he
 
-/-- §4.4, Fig. 9: process steps. The acting component is at the left
-    of the top-level parallel composition and the rest of the process
-    is `Q` (see the Part III header note). A black-box send/receive
-    is a Core WM step; an adapter send fuses the wrapped black box's
-    production of the message with `lift`; an adapter receive
-    consumes the message and applies `lower`; unenhanced send/receive
-    apply `lift` then `lower` (§4.4.2), with label `†` for unenhanced
-    receive; bypass forwards a message with the adapter state
-    unchanged. -/
-inductive ProcStep : Proc → Proc → Prop where
-  | blackSend (a b : Host) (m : Msg) (Q : Proc) :
-      m.sender = a → m.dest = b →
-      ProcStep (Proc.par (Proc.black a) Q)
-        (Proc.par (Proc.black a) (Proc.par (Proc.msg m b) Q))
-  | blackRecv (a : Host) (m : Msg) (Q : Proc) :
-      m.dest = a →
-      ProcStep (Proc.par (Proc.black a) (Proc.par (Proc.msg m a) Q))
-        (Proc.par (Proc.black a) Q)
-  | adapterSendEnhanced (l : Label) (σ : State) (a : Host)
-      (k : ContractName) (m : Msg) (Q : Proc) :
-      σ.host = a → m.sender = a → LabelCond σ m l →
-      ProcStep (Proc.par (Proc.adapter l σ (Proc.black a)) Q)
-        (Proc.par (Proc.adapter l (lift σ k m l) (Proc.black a))
-          (Proc.par (Proc.emsg (enhance σ k m l) k m.dest) Q))
-  | adapterRecvEnhanced (l : Label) (σ : State) (a : Host)
-      (k : ContractName) (em : EnhancedMsg) (Q : Proc) :
-      σ.host = a →
-      ProcStep (Proc.par (Proc.adapter l σ (Proc.black a))
-          (Proc.par (Proc.emsg em k σ.host) Q))
-        (Proc.par (Proc.adapter l (lower σ em k) (Proc.black a)) Q)
-  | adapterSendUnenhanced (l : Label) (σ : State) (a : Host)
-      (k : ContractName) (m : Msg) (Q : Proc) :
-      σ.host = a → m.sender = a → LabelCond σ m l →
-      ProcStep (Proc.par (Proc.adapter l σ (Proc.black a)) Q)
-        (Proc.par (Proc.adapter l
-          (lower (lift σ k m l) (enhance σ k m l) k) (Proc.black a))
-          (Proc.par (Proc.msg m m.dest) Q))
-  | adapterRecvUnenhanced (l : Label) (σ : State) (a : Host)
-      (k : ContractName) (m : Msg) (Q : Proc) :
-      σ.host = a → m.dest = a → m.sender ≠ σ.host →
-      ProcStep (Proc.par (Proc.adapter l σ (Proc.black a))
-          (Proc.par (Proc.msg m σ.host) Q))
-        (Proc.par (Proc.adapter l
-          (lower (lift σ k m Label.unknown) (enhance σ k m Label.unknown) k)
-          (Proc.black a)) Q)
-  | bypassSend (l : Label) (σ : State) (a : Host) (m : Msg) (Q : Proc) :
-      σ.host = a → m.sender = a →
-      ProcStep (Proc.par (Proc.adapter l σ (Proc.black a)) Q)
-        (Proc.par (Proc.adapter l σ (Proc.black a))
-          (Proc.par (Proc.msg m m.dest) Q))
-  | bypassRecv (l : Label) (σ : State) (a : Host) (m : Msg) (Q : Proc) :
-      σ.host = a → m.dest = a →
-      ProcStep (Proc.par (Proc.adapter l σ (Proc.black a))
-          (Proc.par (Proc.msg m σ.host) Q))
-        (Proc.par (Proc.adapter l σ (Proc.black a)) Q)
+end Theorems
 
-/-- App. A, Theorem A.5 — preservation of well-formedness over
-    process steps, for the steps defined above. -/
-theorem process_preserves_wellFormed {P P' : Proc}
-    (hwf : WellFormedProc P) (hstep : ProcStep P P') :
-    WellFormedProc P' := by
-  cases hstep with
-  | blackSend a b m Q _hsend _hdest =>
-      have had : adapters (Proc.par (Proc.black a) Q) =
-          adapters (Proc.par (Proc.black a) (Proc.par (Proc.msg m b) Q)) := by
-        simp [adapters]
-      have hms : procMsgs (Proc.par (Proc.black a) Q) =
-          procMsgs (Proc.par (Proc.black a) (Proc.par (Proc.msg m b) Q)) := by
-        simp [procMsgs]
-      exact wellFormedProc_of_eq had hms hwf
-  | blackRecv a m Q _hdest =>
-      have had : adapters (Proc.par (Proc.black a) (Proc.par (Proc.msg m a) Q)) =
-          adapters (Proc.par (Proc.black a) Q) := by
-        simp [adapters]
-      have hms : procMsgs (Proc.par (Proc.black a) (Proc.par (Proc.msg m a) Q)) =
-          procMsgs (Proc.par (Proc.black a) Q) := by
-        simp [procMsgs]
-      exact wellFormedProc_of_eq had hms hwf
-  | adapterSendEnhanced l σ a k m Q _hhost _hsend hlabel =>
-      obtain ⟨hwf1, hmsg1⟩ := wf_lift_adapter hwf hlabel
-      have had : adapters (Proc.par (Proc.adapter l (lift σ k m l) (Proc.black a)) Q) =
-          adapters (Proc.par (Proc.adapter l (lift σ k m l) (Proc.black a))
-            (Proc.par (Proc.emsg (enhance σ k m l) k m.dest) Q)) := by
-        simp [adapters]
-      have hms : procMsgs (Proc.par (Proc.adapter l (lift σ k m l) (Proc.black a))
-            (Proc.par (Proc.emsg (enhance σ k m l) k m.dest) Q)) =
-          (enhance σ k m l, k) :: procMsgs Q := by
-        simp [procMsgs]
-      have hms1 : procMsgs (Proc.par (Proc.adapter l (lift σ k m l) (Proc.black a)) Q) =
-          procMsgs Q := by simp [procMsgs]
-      -- First transfer well-formedness to the process with the emitted
-      -- message, using adapter-list equality.
-      have hwf2 : WellFormedProc (Proc.par (Proc.adapter l (lift σ k m l) (Proc.black a))
-          (Proc.par (Proc.emsg (enhance σ k m l) k m.dest) Q)) := by
-        obtain ⟨c1, c2, c3, c4⟩ := hwf1
-        have hsub : ∀ σw, σw ∈ adapters
-            (Proc.par (Proc.adapter l (lift σ k m l) (Proc.black a)) Q) →
-            σw ∈ adapters (Proc.par (Proc.adapter l (lift σ k m l) (Proc.black a))
-              (Proc.par (Proc.emsg (enhance σ k m l) k m.dest) Q)) := by
-          intro σw h; rw [had] at h; exact h
-        refine ⟨?_, ?_, ?_, ?_⟩
-        · intro σw hmem se l' hl'
-          exact procBC_subset hsub (c1 σw (by rw [← had] at hmem; exact hmem) se l' hl')
-        · intro σw hmem re l' hl'
-          exact procBC_subset hsub (c2 σw (by rw [← had] at hmem; exact hmem) re l' hl')
-        · intro σw hmem se hne
-          exact c3 σw (by rw [← had] at hmem; exact hmem) se hne
-        · intro em k' hmem
-          rw [hms] at hmem
-          rcases List.mem_cons.mp hmem with hEq | hmem'
-          · -- the emitted enhanced message: well-formed by `wf_lift_adapter`
-            have hEq' : (em, k') = (enhance σ k m l, k) := hEq
-            injection hEq' with hem hk'
-            subst hem; subst hk'
-            obtain ⟨m1, m2⟩ := hmsg1
-            exact ⟨fun l' hl' => procBC_subset hsub (m1 l' hl'),
-              fun l' hl' seid hid => procBC_subset hsub (m2 l' hl' seid hid)⟩
-          · have hmemQ : (em, k') ∈ procMsgs Q := hmem'
-            obtain ⟨m1, m2⟩ := c4 em k' (by rw [hms1]; exact hmemQ)
-            exact ⟨fun l' hl' => procBC_subset hsub (m1 l' hl'),
-              fun l' hl' seid hid => procBC_subset hsub (m2 l' hl' seid hid)⟩
-      exact hwf2
-  | adapterRecvEnhanced l σ a k em Q _hhost =>
-      have hms0 : procMsgs (Proc.par (Proc.adapter l σ (Proc.black a))
-          (Proc.par (Proc.emsg em k σ.host) Q)) =
-          (em, k) :: procMsgs Q := by simp [procMsgs]
-      have hmsg0 : MsgWellFormedProc (Proc.par (Proc.adapter l σ (Proc.black a))
-          (Proc.par (Proc.emsg em k σ.host) Q)) em k :=
-        hwf.2.2.2 em k (by rw [hms0]; exact List.mem_cons_self _ _)
-      have had0 : adapters (Proc.par (Proc.adapter l σ (Proc.black a))
-          (Proc.par (Proc.emsg em k σ.host) Q)) =
-          adapters (Proc.par (Proc.adapter l σ (Proc.black a)) Q) := by
-        simp [adapters]
-      have hms0' : procMsgs (Proc.par (Proc.adapter l σ (Proc.black a))
-          (Proc.par (Proc.emsg em k σ.host) Q)) =
-          (em, k) :: procMsgs (Proc.par (Proc.adapter l σ (Proc.black a)) Q) := by
-        simp [procMsgs]
-      have hwf0 : WellFormedProc (Proc.par (Proc.adapter l σ (Proc.black a)) Q) := by
-        obtain ⟨c1, c2, c3, c4⟩ := hwf
-        have hsub : ∀ σw, σw ∈ adapters (Proc.par (Proc.adapter l σ (Proc.black a))
-            (Proc.par (Proc.emsg em k σ.host) Q)) →
-            σw ∈ adapters (Proc.par (Proc.adapter l σ (Proc.black a)) Q) := by
-          intro σw h; rw [had0] at h; exact h
-        refine ⟨?_, ?_, ?_, ?_⟩
-        · intro σw hmem se l' hl'
-          exact procBC_subset hsub (c1 σw (by rw [← had0] at hmem; exact hmem) se l' hl')
-        · intro σw hmem re l' hl'
-          exact procBC_subset hsub (c2 σw (by rw [← had0] at hmem; exact hmem) re l' hl')
-        · intro σw hmem se hne
-          exact c3 σw (by rw [← had0] at hmem; exact hmem) se hne
-        · intro em' k' hmem
-          have hmem' : (em', k') ∈ procMsgs (Proc.par (Proc.adapter l σ (Proc.black a))
-              (Proc.par (Proc.emsg em k σ.host) Q)) := by
-            rw [hms0']; exact List.mem_cons_of_mem _ hmem
-          obtain ⟨m1, m2⟩ := c4 em' k' hmem'
-          exact ⟨fun l' hl' => procBC_subset hsub (m1 l' hl'),
-            fun l' hl' seid hid => procBC_subset hsub (m2 l' hl' seid hid)⟩
-      have hmsg0' : MsgWellFormedProc (Proc.par (Proc.adapter l σ (Proc.black a)) Q)
-          em k := by
-        obtain ⟨m1, m2⟩ := hmsg0
-        have hsub : ∀ σw, σw ∈ adapters (Proc.par (Proc.adapter l σ (Proc.black a))
-            (Proc.par (Proc.emsg em k σ.host) Q)) →
-            σw ∈ adapters (Proc.par (Proc.adapter l σ (Proc.black a)) Q) := by
-          intro σw h; rw [had0] at h; exact h
-        exact ⟨fun l' hl' => procBC_subset hsub (m1 l' hl'),
-          fun l' hl' seid hid => procBC_subset hsub (m2 l' hl' seid hid)⟩
-      exact wf_lower_adapter hwf0 hmsg0'
-  | adapterSendUnenhanced l σ a k m Q _hhost _hsend hlabel =>
-      obtain ⟨hwf1, hmsg1⟩ := wf_lift_adapter hwf hlabel
-      have hwf2 := wf_lower_adapter hwf1 hmsg1
-      have had : adapters (Proc.par (Proc.adapter l
-          (lower (lift σ k m l) (enhance σ k m l) k) (Proc.black a)) Q) =
-          adapters (Proc.par (Proc.adapter l
-            (lower (lift σ k m l) (enhance σ k m l) k) (Proc.black a))
-            (Proc.par (Proc.msg m m.dest) Q)) := by
-        simp [adapters]
-      have hms : procMsgs (Proc.par (Proc.adapter l
-          (lower (lift σ k m l) (enhance σ k m l) k) (Proc.black a)) Q) =
-          procMsgs (Proc.par (Proc.adapter l
-            (lower (lift σ k m l) (enhance σ k m l) k) (Proc.black a))
-            (Proc.par (Proc.msg m m.dest) Q)) := by
-        simp [procMsgs]
-      exact wellFormedProc_of_eq had hms hwf2
-  | adapterRecvUnenhanced l σ a k m Q _hhost _hdest hne =>
-      have hlabel : LabelCond σ m Label.unknown :=
-        ⟨fun h => absurd h hne, fun _ => rfl⟩
-      have had0 : adapters (Proc.par (Proc.adapter l σ (Proc.black a))
-          (Proc.par (Proc.msg m σ.host) Q)) =
-          adapters (Proc.par (Proc.adapter l σ (Proc.black a)) Q) := by
-        simp [adapters]
-      have hms0 : procMsgs (Proc.par (Proc.adapter l σ (Proc.black a))
-          (Proc.par (Proc.msg m σ.host) Q)) =
-          procMsgs (Proc.par (Proc.adapter l σ (Proc.black a)) Q) := by
-        simp [procMsgs]
-      have hwf0 : WellFormedProc (Proc.par (Proc.adapter l σ (Proc.black a)) Q) :=
-        wellFormedProc_of_eq had0 hms0 hwf
-      obtain ⟨hwf1, hmsg1⟩ := wf_lift_adapter hwf0 hlabel
-      exact wf_lower_adapter hwf1 hmsg1
-  | bypassSend l σ a m Q _hhost _hsend =>
-      have had : adapters (Proc.par (Proc.adapter l σ (Proc.black a)) Q) =
-          adapters (Proc.par (Proc.adapter l σ (Proc.black a))
-            (Proc.par (Proc.msg m m.dest) Q)) := by
-        simp [adapters]
-      have hms : procMsgs (Proc.par (Proc.adapter l σ (Proc.black a)) Q) =
-          procMsgs (Proc.par (Proc.adapter l σ (Proc.black a))
-            (Proc.par (Proc.msg m m.dest) Q)) := by
-        simp [procMsgs]
-      exact wellFormedProc_of_eq had hms hwf
-  | bypassRecv l σ a m Q _hhost _hdest =>
-      have had : adapters (Proc.par (Proc.adapter l σ (Proc.black a))
-          (Proc.par (Proc.msg m σ.host) Q)) =
-          adapters (Proc.par (Proc.adapter l σ (Proc.black a)) Q) := by
-        simp [adapters]
-      have hms : procMsgs (Proc.par (Proc.adapter l σ (Proc.black a))
-          (Proc.par (Proc.msg m σ.host) Q)) =
-          procMsgs (Proc.par (Proc.adapter l σ (Proc.black a)) Q) := by
-        simp [procMsgs]
-      exact wellFormedProc_of_eq had hms hwf
-
-/-- §5 Correct Blame at process level, for an enhanced send: if the
-    `lift` in an `adapterSendEnhanced` step logs a new error, then a
-    pre-condition violation blames the sending adapter's own label or
-    `†`, and a post-condition violation blames only labels that are
-    blame-consistent in the new process. The post case uses clause 2
-    of process well-formedness (transported to the new process), so
-    no local well-formedness of the sending adapter is needed. The
-    unenhanced-send case is identical, since `lower` does not change
-    `errors` (`lower_errors`). -/
-theorem correctBlame_proc_sendEnhanced {l : Label} {σ : State} {a : Host}
-    {k : ContractName} {m : Msg} {Q : Proc} {le : LogEntry}
-    (hwf : WellFormedProc (Proc.par (Proc.adapter l σ (Proc.black a)) Q))
-    (hlabel : LabelCond σ m l)
-    (herr : (lift σ k m l).errors = le :: σ.errors) (hnew : le ∉ σ.errors) :
-    (∀ se l', le = LogEntry.pre se l' → l' = σ.label ∨ l' = Label.unknown) ∧
-    (∀ se H, le = LogEntry.post se H → ∀ l' ∈ H,
-      ProcBlameConsistent
-        (Proc.par (Proc.adapter l (lift σ k m l) (Proc.black a))
-          (Proc.par (Proc.emsg (enhance σ k m l) k m.dest) Q)) se l') := by
-  have hle_mem : le ∈ (lift σ k m l).errors := by
-    rw [herr]; exact List.mem_cons_self _ _
-  have hle_form : le = LogEntry.pre (entries m k).1 l ∨
-      le = LogEntry.post (entries m k).1
-        ((updateLift σ k m l).blameReq (entries m k).2.1) := by
-    cases hkind : m.kind
-    · by_cases hpre : σ.pre m = true
-      · exfalso
-        rw [lift_errors_req σ k m l hkind, hpre] at hle_mem
-        exact hnew hle_mem
-      · left
-        have herr2 := lift_errors_req σ k m l hkind
-        rw [if_neg hpre] at herr2
-        rw [herr] at herr2
-        exact (List.cons.inj herr2).1
-    · by_cases hpost : σ.post m = true
-      · exfalso
-        rw [lift_errors_reply σ k m l hkind, hpost] at hle_mem
-        exact hnew hle_mem
-      · right
-        have herr2 := lift_errors_reply σ k m l hkind
-        rw [if_neg hpost] at herr2
-        rw [herr] at herr2
-        exact (List.cons.inj herr2).1
-  constructor
-  · intro se l' hle
-    rcases hle_form with hform | hform
-    · rw [hle] at hform
-      injection hform with _ hl
-      by_cases hsend : m.sender = σ.host
-      · exact Or.inl (by rw [hl]; exact hlabel.1 hsend)
-      · exact Or.inr (by rw [hl]; exact hlabel.2 hsend)
-    · rw [hle] at hform
-      injection hform
-  · intro se H hle l' hl'
-    rcases hle_form with hform | hform
-    · rw [hle] at hform
-      injection hform
-    · rw [hle] at hform
-      injection hform with hse hH
-      have hl'' : l' ∈ (updateLift σ k m l).blameReq (entries m k).2.1 := by
-        rw [← hH]; exact hl'
-      rw [updateLift_blameReq] at hl''
-      have hmemσ : σ ∈ adapters (Proc.par (Proc.adapter l σ (Proc.black a)) Q) := by
-        simp [adapters]
-      have h0 := hwf.2.1 σ hmemσ (entries m k).2.1 l' hl''
-      rw [entries_re_se] at h0
-      have had0 : adapters (Proc.par (Proc.adapter l σ (Proc.black a)) Q) =
-          σ :: adapters Q := by simp [adapters]
-      have had1 : adapters (Proc.par (Proc.adapter l (lift σ k m l) (Proc.black a))
-          (Proc.par (Proc.emsg (enhance σ k m l) k m.dest) Q)) =
-          (lift σ k m l) :: adapters Q := by simp [adapters]
-      have htrans : ProcBlameConsistent
-          (Proc.par (Proc.adapter l σ (Proc.black a)) Q) (entries m k).1 l' →
-          ProcBlameConsistent (Proc.par (Proc.adapter l (lift σ k m l) (Proc.black a))
-            (Proc.par (Proc.emsg (enhance σ k m l) k m.dest) Q))
-            (entries m k).1 l' := by
-        intro h
-        apply procBC_transport h
-        · intro σw hmem
-          rw [had0] at hmem
-          rcases List.mem_cons.mp hmem with hEq | hmem'
-          · exact Or.inl hEq
-          · exact Or.inr (by rw [had1]; exact List.mem_cons_of_mem _ hmem')
-        · rw [had1]; exact List.mem_cons_self _ _
-        · intro y hy
-          rw [lift_prov]
-          exact updateLift_prov_agree_some σ k m l y hy
-        · exact lift_host σ k m l
-        · exact lift_label σ k m l
-      have h1 := htrans h0
-      rw [← hse] at h1
-      exact h1
+/-- Well-formedness is satisfiable with adapters: an adapter with empty
+    registries next to an unenhanced service. -/
+example (S : Spec) :
+    WF (fun _ => none) S
+      (par (mon ⟨"a", .ofHost "a", S, fun _ => none, fun _ => none, fun _ => none,
+        fun _ => none, fun _ => none, []⟩ (black "a")) (black "b")) := by
+  refine ⟨⟨fun σ h => ?_, fun e h => by simp [emsgs] at h⟩, ?_, ?_⟩
+  · simp [adapters] at h; subst h
+    exact ⟨⟨by simp, by simp, by simp, by simp, rfl, by simp⟩, by simp [Blame], by simp [Blame]⟩
+  · simp [Disj, Dj, names, labels]
+  · simp [Bases, Raw, Disj, names]
