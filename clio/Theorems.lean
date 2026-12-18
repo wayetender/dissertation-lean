@@ -23,7 +23,7 @@ App. C.1.7).  See `README.md` for the statements in words and
 #check @Forgery.Ex.literal_win           -- the literal statement is false (relabelling)
 #check @Forgery.Ex.leveraged_forgery_satisfiable
 
-/-! ## The old model leaks (advantage 1) -/
+/-! ## A store that does not bind labels to entries leaks (advantage 1) -/
 #check @leak_b0
 #check @leak_b1
 

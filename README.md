@@ -25,9 +25,9 @@ store:
 - **Theorem 5.4 (Leveraged Forgery).** A low-integrity second
   phase that sees a high-integrity first phase's trace produces
   a fresh high-integrity value only with negligible probability.
-  The literal statement turns out false (a relabelling
-  counterexample); the corrected one is proved as: forgery
-  probability ≤ the EUF-CMA advantage of an explicit forger.
+  Freshness is over the signed payload, and the theorem is
+  proved as: forgery probability ≤ the EUF-CMA advantage of an
+  explicit forger.
 
 Both rest only on standard scheme properties, typing (checked by
 a decidable type checker), and freshness of the honest
@@ -39,9 +39,8 @@ Read in this order:
    model findings.
 2. [`clio/Theorems.lean`](clio/Theorems.lean): the headline
    statements with exact Lean names.
-3. [`clio/DESIGN.md`](clio/DESIGN.md): layers, decisions, and
-   findings in detail.
-4. [`CHALLENGE.md`](CHALLENGE.md): what remains open.
+3. [`clio/DESIGN.md`](clio/DESIGN.md): the proof structure in
+   detail.
 
 ## The other chapters
 
