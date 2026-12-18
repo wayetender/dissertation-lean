@@ -1,4 +1,4 @@
-import NI
+import NIBridge
 import Prog
 
 /-! # The CTA simulator as an LR-CCA oracle program (Layer 4b, part 1)
