@@ -56,9 +56,13 @@ signature covers only `(v, vk, n)`, not the label.
 
 ## Statement choices that change the theorem (to decide)
 
-- **What the adversary may write to the store.** Chosen plan
-  (Lucas, 2026-12-18): arbitrary bits, as a random store client.
-  Assumptions are IND-CPA plus EUF-CMA. Clio signs per integrity
+- **What the adversary may write to the store.** Decided (Lucas,
+  2026-12-18): arbitrary bits, as a random store client, with an
+  IND-CCA2 scheme (the paper assumes a CCA-secure cryptosystem). The
+  reduction answers the program's decryptions of non-challenge
+  ciphertexts with the decryption oracle, so no fetch restriction is
+  needed. (Earlier alternative, kept for reference: IND-CPA plus
+  EUF-CMA. Clio signs per integrity
   category and then encrypts, so a mauled or forged ciphertext under a
   label with *protected integrity* fails verification except with
   negligible probability. The reduction can then answer "reject"
@@ -114,3 +118,16 @@ Reuse from `CTAGame`: `Val`, `Term`, `Label`, `LIOCfg`, `findRedex`,
   deserializable interactions.
 - **Regression check.** The `Leak.lean` attack must have advantage 0
   in this model.
+
+## Layer 4a status (`NI.lean`, done)
+
+Deterministic lock-step noninterference for the LIO fragment, with the
+store abstracted as a fetch oracle. Remaining hypotheses: `RetTyped`
+(high `toLabeled` blocks return values of the same type in both runs;
+the paper gets it from typing), oracle agreement (discharged by the
+store relation in Layer 4b), return within fuel (the paper's
+termination assumption), `spineOK` (preserved; holds for comp-free
+programs). Model findings to fix in Layer 4b: stored payloads and keys
+must be flat (no nested labeled values), as Clio's ground-value typing
+requires; otherwise a nested secret is encrypted only for the outer
+label.
