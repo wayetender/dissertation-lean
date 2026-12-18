@@ -1,7 +1,6 @@
 import Example
 import TypingHigh
 import ForgeryEx
-import Leak
 
 /-! # Clio headline theorems (entry point)
 
@@ -22,10 +21,6 @@ App. C.1.7).  See `README.md` for the statements in words and
 #check @Forgery.leveraged_forgery
 #check @Forgery.Ex.literal_win           -- the literal statement is false (relabelling)
 #check @Forgery.Ex.leveraged_forgery_satisfiable
-
-/-! ## A store that does not bind labels to entries leaks (advantage 1) -/
-#check @leak_b0
-#check @leak_b1
 
 #print axioms Sim.cta_le_cca
 #print axioms TypingHigh.cta_le_cca_typedHigh

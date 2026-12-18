@@ -17,12 +17,12 @@ the theorems ask whether the cryptography actually enforces the
 labels against a polynomial-time adversary who controls the
 store:
 
-- **Theorem 5.3 (CTA Security).** An adversary choosing a
+- **Theorem 5.3 (CTA Security; dissertation Theorem 12).** An adversary choosing a
   term and two low-equivalent values, and writing arbitrary bits
   to the store, cannot tell from the trace which value ran.
   Proved as: CTA advantage ≤ K·q × the IND-CCA2 advantage of an
   explicit adversary built from it.
-- **Theorem 5.4 (Leveraged Forgery).** A low-integrity second
+- **Theorem 5.4 (Leveraged Forgery; dissertation Theorem 13).** A low-integrity second
   phase that sees a high-integrity first phase's trace produces
   a fresh high-integrity value only with negligible probability.
   Freshness is over the signed payload, and the theorem is
@@ -61,7 +61,6 @@ each `lean-toolchain` pins it), then from a chapter directory:
 ```sh
 lean Whip.lean                 # in whip/
 lean RestrictedPrivileges.lean # in restricted-privileges/
-lean Clio.lean                 # in clio/, deterministic core
 ```
 
 For Clio, from `clio/` run `./build.sh` (about 5 minutes; peak
