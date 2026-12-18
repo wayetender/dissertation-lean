@@ -4,7 +4,7 @@
 set -e
 cd "$(dirname "$0")"
 for f in ClioBase Store NI CCA Prog Sim SimProof SimStep Headline Example \
-         Typing EUF Forgery ForgeryThm ForgeryEx; do
+         Typing EUF Forgery ForgeryThm ForgeryEx CpaVsCca; do
   echo "== $f"; LEAN_PATH=. lean -o $f.olean $f.lean
 done
 LEAN_PATH=. lean Theorems.lean
