@@ -139,3 +139,29 @@ multi-key LR-CCA advantage by `K * q` times the IND-CCA2 advantage of one explic
 secret keys, challenge key via the CCA oracle; ciphertexts returned by LR queries are refused
 per key). Hypotheses: encryption has weight 1, `Inhabited Msg`, `DecidableEq Cipher`.
 `q` counts LR and decryption queries together.
+
+## Layer 4b and headline status (Prog, Sim, SimProof, SimStep, Headline, Example)
+Proved: `Sim.cta_le_cca` gives
+`ctaAdv (pairCS ce sg) … ≤ (j·B+1)·(j·qLow fuel B+1) · ccaAdvantage ce (cStar …)`, where `cStar`
+is an explicit CCA adversary built from the CTA adversary. `Sim.cta_negligible` is the
+asymptotic form. `OracleEq` is proved for the simulator (`sim_oracleEq`), no longer assumed.
+
+Remaining hypotheses:
+- weight-one `gen`/`enc`/`sign`, and decryption correctness on supports;
+- `hdisj` (honest principals are not adversary principals) and `hpriv` (every adversary
+  principal holds its private key);
+- `ChoiceOK` on the adversary's choices: valid low-equivalent inputs, `Good` (typed returns,
+  return to low within fuel, flat store/fetch keys and payloads, at most B categories per
+  label), and a strategy-written label has at most B confidentiality clauses.
+`Example.hyps_satisfiable` instantiates every hypothesis, so they are jointly satisfiable.
+
+Findings:
+- One key pair cannot serve both signing and decryption: IND-CCA2 says nothing about
+  `sign`, and a scheme with `sign sk _ = sk` leaks the key. The store scheme is therefore a
+  pair `pairCS ce sg` of an encryption scheme and a signature scheme.
+- `Good` is semantic. A syntactic type system implying it (the paper's typing) is the
+  natural next layer.
+
+Build order (each `LEAN_PATH=<CTAGame dir>:. lean -o X.olean X.lean`):
+LR, MLR, Store, NI, CCA, Prog, Sim, SimProof, SimStep, Headline, Example. Leak is standalone.
+Store needs about 9 GB and 70 s; the rest take seconds.
