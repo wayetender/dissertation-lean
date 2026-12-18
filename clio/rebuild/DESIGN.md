@@ -78,3 +78,39 @@ signature covers only `(v, vk, n)`, not the label.
 - **Lengths.** LR queries need equal-length plaintexts, so the
   codec must encode values of the same type to the same length (the
   paper's assumption).
+
+## Layer 3 spec: the rebuilt store model (`Store.lean`)
+
+Reuse from `CTAGame`: `Val`, `Term`, `Label`, `LIOCfg`, `findRedex`,
+`plug`, `pureStep`, `labelLeDec`, `impDec`, `Codec`, `Cryptosystem`,
+`Dist`. New:
+
+- **Categories.** A category is a clause (`List Principal`), compared
+  up to set equality (`catEq`). A category is *protected* for adversary
+  principals `adv` iff no member is in `adv`.
+- **Category keystore.** `CK := List (Clause × (PubKey × PrivKey))`.
+  Initially empty. The first use of a category samples `cs.gen n` and
+  emits `putCK cl pk` to the trace (paper: `create_ck`). The adversary
+  learns `pk` and, for non-protected categories, the private key too
+  (it is encrypted to a member it controls). Model the latter by giving
+  the guess and strategy `sk` for non-protected categories.
+- **Interactions.** `skip | putCK cl pk | putBits b l vk` with the label
+  `l` in the clear.
+- **serialize** (`l`, payload `(v, vk, n)`): sign the payload under each
+  integrity category key, bundle, then layered-encrypt under each
+  confidentiality category key (C.1.7).
+- **deserialize** (stored `⟨b : l⟩`, expected type `τ`): decrypt with
+  `l`'s confidentiality keys, unbundle, verify with `l`'s integrity
+  keys, decode, check the type, and return `⟨v : l⟩` with the *stored*
+  label.
+- **fetch** `vk` with default `⟨vd : ld⟩`: requires
+  `A(ℓstore) ⊑ A(ld)`. If the entry deserializes to `⟨(v, vk', n) : l⟩`
+  with `vk' = vk`, `n ≥ version(vk)` and `l ⊑ ld`, return `⟨v : ld⟩`,
+  otherwise return `⟨vd : ld⟩` (FetchValid / FetchInvalid / FetchReplay).
+- **store**: as now (`lcur ⊑ ℓstore`, `lcur ⊑ l`), with a version
+  increment.
+- **Strategy** is a kernel `List Interaction → Dist (List Interaction)`
+  (appended). The paper's class is the constant kernel adding only low,
+  deserializable interactions.
+- **Regression check.** The `Leak.lean` attack must have advantage 0
+  in this model.
