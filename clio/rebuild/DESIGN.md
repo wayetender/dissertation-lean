@@ -165,3 +165,11 @@ Findings:
 Build order (each `LEAN_PATH=<CTAGame dir>:. lean -o X.olean X.lean`):
 LR, MLR, Store, NI, CCA, Prog, Sim, SimProof, SimStep, Headline, Example. Leak is standalone.
 Store needs about 9 GB and 70 s; the rest take seconds.
+
+## Typing layer (Typing.lean), part 1
+`Typing.cta_le_cca_typed` replaces the semantic `Good` hypothesis with a decidable checker
+`WT`. The fragment is secret-oblivious: secret labeled values can be stored, passed and
+relabeled-by-storage but not `unlabel`led above ℓ, so the current label stays low.
+`Demo.prog_WT` checks the store/fetch/unlabel/relabel/store program by `decide`;
+`Demo.leaky_not_WT` rejects the leaky variant. Open: secret-dependent `toLabeled` blocks
+(high excursions), which need a termination measure and a typed-result argument.
