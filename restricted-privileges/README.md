@@ -1,104 +1,121 @@
 # Restricted Privileges for DC-Labels in Lean 4
 
-A formalisation in Lean 4 of Chapter 3, "Restricted Privileges for
+A formalisation of Chapter 4, "Restricted Privileges for
 Downgrading", of Lucas Waye's PhD dissertation, *Composable
-Enhancements for Gradual Assurances* (Harvard, June 2017), based on:
+Enhancements for Gradual Assurances* (Harvard, June 2017), §§4.1–4.4, pp. 50–60,
+with the proofs of Appendix B (pp. 113–114). The chapter is an
+expanded version of:
 
 > Waye, Buiras, King, Chong & Russo, "It's My Privilege:
 > Controlling Downgrading in DC-Labels", STM 2015, LNCS 9331,
 > pp. 203–219. https://lucaswaye.com/papers/rprivs-stm15.pdf
 
-## What is formalised
+Everything is in `RestrictedPrivileges.lean` (core Lean 4.10.0, no
+Mathlib).
 
-In `RestrictedPrivileges.lean` (Lean 4.10, core Lean only — no
-Mathlib, no `Set`):
+## What is proved
 
-| Paper statement | Lean theorem |
-|---|---|
-| DC-label lattice (§2, Figs. 1–3) | `conf_join_lub`, `conf_meet_glb`, `int_join_lub`, `int_meet_glb`, `labelJoin_lub`, `labelMeet_glb`, `labelLe_refl`, `labelLe_trans` |
-| Privileges (Fig. 6) | `confLePriv_of_confLe`, `intLePriv_of_intLe`, `labelLePriv_of_labelLe`, `confLePriv_mono`, `intLePriv_mono` |
-| Downgrading bounds, bounded privileges (Defs. 1–2) | `downgradeBounds`, `boundedDeclassifies_iff`, `boundedEndorses_iff` |
-| Robust declassification / endorsement (Defs. 3–4) | `robustDeclass`, `robustEndorse` |
-| **Thm 1 — Robust Declassification Check (§3.4)** | `robustDeclassCheck` |
-| **Thm 2 — Robust Endorsement Check (§3.4)** | `robustEndorseCheck` |
-| Cor. 1 — weakened privilege, declassification (§4) | `robustDeclassWeakened` |
-| Cor. 2 — weakened privilege, endorsement (§4) | `robustEndorseWeakened` |
-| Composition of bounded privileges (§3.5) | `downgradeBounds_compose`, `robust_idempotent` |
-| Concrete lattice (axioms are satisfiable) | `boolLattice` (+ a worked example) |
-| **CNF model (§2, lowering)** | `cnfLattice`, `evalCNF_conj`, `evalCNF_disj`, `evalCNF_eq_true` |
-| **Thm 1 at CNF** | `robustDeclassCheckCNF` |
-| **Thm 2 at CNF** | `robustEndorseCheckCNF` |
-| Cors. 1–2 at CNF | `robustDeclassWeakenedCNF`, `robustEndorseWeakenedCNF` |
-| Worked examples in CNF | `aliceDeclassRobust`, `aliceEndorseRobust` |
+The dissertation numbers definitions and theorems consecutively
+through the thesis; the STM paper restarts them. Both are given.
 
-Formulas are modelled abstractly: a `FormulaLattice` structure
-carries implication `⇒` with the lattice laws for `∧`/`∨`,
-`⊤`/`⊥`, and distributivity of `∧` over `∨`. Every theorem is
-proved for all such lattices, so the lattice laws are explicit
-hypotheses, not hidden axioms. That abstract model is then
-lowered to concrete CNF in Parts 9–10: `Principal := String`,
-a clause is `List Principal`, a formula is `List (List Principal)`,
-`⇒` is semantic implication, `∧` is list append, `∨` is the
-pairwise union of clauses, and `cnfLattice` is proved to satisfy
-all the lattice laws — the substantive step is `evalCNF_disj`,
-that a disjunction is true exactly when one side is true.
+| Dissertation (page) | STM paper | Lean |
+|---|---|---|
+| Def. 1, downgrading bounds (53) | Def. 1 | `downgradeBounds` |
+| Def. 2, bounded privileges (53) | Def. 2 | `BoundedPrivilege`, `Priv.bounded`, `BoundedPrivilege.permits_declass` |
+| Def. 3, robust declassification (54) | Def. 3 | `robustDeclass` |
+| Def. 4, robust endorsement (55) | Def. 4 | `robustEndorse` |
+| Def. 5, robust privilege (55) | Def. 5 | `RobustPrivilege`, `Priv.robust`, `RobustPrivilege.permits_declass`, `RobustPrivilege.permits_endorse` |
+| **Thm. 6, robust declassification check (56)** | Thm. 1 | `robustDeclassCheck` |
+| **Thm. 7, robust endorsement check (57)** | Thm. 2 | `robustEndorseCheck` |
+| Cor. 8, weakened privilege for declassification (57) | Cor. 1 | `robustDeclassWeakened` |
+| Cor. 9, weakened privilege for endorsement (57) | Cor. 2 | `robustEndorseWeakened` |
+| §4.4, a composition's guarantee is the intersection (58) | §5 | `Priv.permits_comp` |
+| §4.4, bounded with bounded, bounded with robust, robust idempotent (58) | §5 | `Priv.bounded_bounded`, `Priv.bounded_robust_comm`, `Priv.robust_robust` |
+| §4.4, endorsement then robust declassification (59) | §5 | `Examples.robust_B_refuses`, `Examples.endorse_with_B`, `Examples.robust_B_permits_after_endorse` |
+| §4.2, Fig. 4.2 example (55) | §3 | `Examples.fig42_robust`, `Examples.fig42_not_robust` |
+| §4.2, "Only Bob controls Alice's privilege" (53–54) | §3 | `Examples.bobControls_refuses`, `Examples.bobControls_permits` |
+
+The proofs of Theorems 6 and 7 follow Appendix B: completeness
+instantiates the quantified condition at the witnesses
+`C(Lto) ∧ I(Lpc)` and `C(Lto) ∧ I(Lfrom)` (declassification) or
+`I(Lpc) ∧ I(Lfrom)` (endorsement); soundness goes through the least
+upper bound.
+
+## The model
+
+**Formulas.** `FormulaLattice` is a class: implication `⇒` with the
+lattice laws for `∧`/`∨`, `⊤`/`⊥`, and distributivity of `∧` over `∨`
+(Corollaries 8–9 need it). Every abstract theorem holds for every
+instance. The intended instance, `cnfLattice`, is positive CNF over
+principals (`Principal := String`, a clause is a list of principals,
+a formula a list of clauses) with semantic implication; this is the
+set "CNF" that Definitions 3–4 quantify over. `boolLattice` is a
+second instance.
+
+**Restricted privileges.** `Priv` is an inductive type:
+
+```lean
+inductive Priv (F : Type) where
+  | raw (p : F)
+  | bounded (high low : DCLabel F) (mode : Mode) (inner : Priv F)
+  | robust (mode : Mode) (inner : Priv F)
+```
+
+`Priv.permits q op Lfrom Lto Lpc` says whether `q` allows the
+declassification or endorsement (`op`) from `Lfrom` to `Lto` under
+current label `Lpc`: every layer's mode allows `op`, every bounded
+layer's bounds hold (Def. 1), every robust layer's condition holds
+(Defs. 3–4), and the raw privilege at the core permits the flow
+(`C(Lfrom) ⊑c_p C(Lto)` or `I(Lfrom) ⊑i_p I(Lto)`). A bounded or robust
+privilege on a raw privilege, as in Definitions 2 and 5, is the
+one-layer case; `BoundedPrivilege` and `RobustPrivilege` name it.
+
+`Priv.comp q₁ q₂` puts `q₂` in place of the raw core of `q₁`.
+`Priv.permits_comp` states the §4.4 claim for every nesting: if the
+two privileges share their raw privilege, the composition permits a
+downgrade exactly when both do.
 
 ## Checking it
 
-Install Lean 4.10.0 (e.g. via [elan](https://lean-lang.org/)), then
-from this directory:
+With Lean 4.10.0 installed (the `lean-toolchain` file pins it), from
+this directory:
 
 ```sh
-lean RestrictedPrivileges.lean   # exits 0, no errors
+lean RestrictedPrivileges.lean   # exits 0 with no output
 ```
 
-There is no `sorry` anywhere. Axioms, checked with
-`#print axioms <theorem>`:
+There is no `sorry` and no `axiom`. Axioms reported by
+`#print axioms`:
 
-- `robustDeclassCheck`, `robustEndorseCheck`,
-  `robustDeclassWeakened`, `robustEndorseWeakened`:
-  `[propext, Classical.choice, Quot.sound]` — the standard
-  classical axioms. They arise genuinely: Definitions 3–4 are
-  stated with negations, and the forward directions of
-  Theorems 1–2 are proved by contrapositive, via
-  `Classical.byContradiction` (core Lean has no `by_contra`).
-- `boolLattice`: `[propext]`.
-- `cnfLattice`, `evalCNF_disj`: `[propext, Quot.sound]` — no
-  `Classical.choice`: the lattice instance is proved without
-  classical logic.
-- `robustDeclassCheckCNF`, `robustEndorseCheckCNF`,
-  `robustDeclassWeakenedCNF`, `robustEndorseWeakenedCNF`,
-  `aliceDeclassRobust`, `aliceEndorseRobust`:
-  `[propext, Classical.choice, Quot.sound]` — inherited from
-  the abstract Theorems 1–2.
-- Lattice and composition lemmas (`labelLe_meet`,
-  `downgradeBounds_compose`, `robust_idempotent`, …): no axioms.
+- Theorems 6–7, Corollaries 8–9, and the examples that use them:
+  `[propext, Classical.choice, Quot.sound]`. Definitions 3–4 are
+  stated with negations, and completeness is proved by contradiction.
+- `cnfLattice`, `evalCNF_disj`, `Priv.permits_comp`,
+  `Priv.bounded_bounded`, the bounded-privilege examples: `[propext]`.
+- `Priv.robust_robust`, `Priv.bounded_robust_comm`, the
+  `BoundedPrivilege`/`RobustPrivilege` unfoldings: none.
 
-## What is *not* formalised (yet)
+## Differences from the dissertation
 
-- The dissertation PDF's text is garbled (custom font encoding),
-  so the definitions and theorems were verified against the STM
-  2015 paper instead; the dissertation's Appendix B proofs of
-  Theorems 1–2 were not recovered verbatim, so the Lean proofs
-  are reconstructions of the paper's argument (contrapositive
-  plus a witness instantiation), not a transcription.
-- No language or operational semantics: the chapter is about
-  labels and privileges, and LIO-style floating labels appear
-  only as the current label `Lpc`.
-- §3.5's multi-privilege interactions are figure-driven; only
-  bounded composition and robust idempotence are formalised.
-- §3.6 case studies and the Hails vulnerability (§6) are
-  examples, not theorems, and are not formalised.
+- In the §4.4 and §4.2 examples the dissertation does not give the
+  current label. The Lean examples use `⟨True, False⟩`, a context
+  that no principal has influenced, so only the labels in the text
+  matter. The Fig. 4.2 example states no privilege; the negative half
+  is proved for every privilege, the positive half for privilege `A`.
+- §4.4 also discusses flows built from several separate privileges
+  used in sequence (Figs. 4.3–4.5). Those are diagrams of reachable
+  labels, not theorems, and are not formalised. Neither is the case
+  study of §4.5.
+- There is no language or operational semantics. LIO's floating
+  current label appears only as `Lpc`.
+- The CNF evaluation lemmas repeat ones in `clio/ClioBase.lean`,
+  because each chapter is a standalone file.
 
 ## Layout
 
-- `RestrictedPrivileges.lean` — the whole formalisation:
-  the formula lattice, DC-labels, privileges, bounded and
-  robust privileges, Theorems 1–2, Corollaries 1–2,
-  composition, the Boolean instance, and the CNF lowering
-  (Parts 9–10: `cnfLattice`, the CNF specialisations of
-  Theorems 1–2 and Corollaries 1–2, and two worked examples).
-- `lean-toolchain` — pins Lean 4.10.0.
-
-Sources: the dissertation and the STM paper are at
-https://lucaswaye.com/ (not included in this repo).
+- `RestrictedPrivileges.lean`: Part 1 labels and privileges (§4.1);
+  Part 2 bounds and robustness (Defs. 1, 3, 4); Part 3 Theorems 6–7
+  and Corollaries 8–9; Part 4 `Priv`, composition, Defs. 2 and 5;
+  Part 5 the CNF instance; Part 6 the worked examples; an appendix
+  with the Boolean instance.
+- `lean-toolchain`: pins Lean 4.10.0.
