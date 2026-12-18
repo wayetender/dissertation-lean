@@ -58,6 +58,19 @@ about the sketch, not about the paper. What is proved:
   discipline below supplies the mixed item, so it is retired
   rather than outstanding.
 
+**Vacuity of the corrected Theorem 5.3.** The bundle
+`CTAPptHypothesesM` includes `CPA_secure_pptM`, which quantifies over
+every cost model, including the trivial one under which every
+adversary is ppt. With `CryptoCorrect` and `CodecLength` (also in the
+bundle), it is contradictory for every scheme whose generation and
+encryption have total weight one (`headline53_hyps_unsat` in
+`HeadlineTheorems.lean`, from `not_cpa1005`). The paper-level
+`CPA_secure` is likewise false for every such scheme
+(`cpa_secure_unsat`). So `headline53_corrected` applies only to
+schemes whose encryption loses weight. A meaningful Theorem 5.3 needs
+a computational CPA assumption first; discharging carries inside the
+current model cannot supply one.
+
 The deterministic core is proved outright in
 [`Clio.lean`](Clio.lean): the label lattice, keystores, the
 floor invariant (Lemma B.9, corrected reading), the
@@ -190,16 +203,19 @@ Install Lean 4.10.0 (e.g. via [elan](https://lean-lang.org/);
 lean Clio.lean   # deterministic core; exits 0
 ```
 
-`CTAGame.lean` is about 1.9 million lines: a single-file
-`lean CTAGame.lean` run needs more than 6 GB of memory. On a
-6 GB machine it is verified by split compilation instead: the
-first ~40,000 lines are compiled to an `.olean`, then the rest
-is elaborated against it in chained parts, with `#print axioms`
-probes at the end of each part (no `sorryAx`; the main theorems
-depend only on `propext`, `Classical.choice`, `Quot.sound`).
-`HeadlineTheorems.lean` imports `CTAGame`, so checking it needs
-a `CTAGame.olean` from such a split build (or a machine with
-enough memory for the single-file build) on the search path.
+`CTAGame.lean` is about 54,000 lines and builds as a single file
+in about 4 minutes (peak memory about 8 GB):
+
+```sh
+lean -o CTAGame.olean CTAGame.lean
+LEAN_PATH=. lean HeadlineTheorems.lean   # axioms: propext, Classical.choice, Quot.sound
+```
+
+It was pruned from the 1.9-million-line history file (commit
+65a6bcc) to the declarations that `HeadlineTheorems.lean`
+references, directly or transitively; superseded sections, refuted
+forms and `#print axioms` probes were dropped. `SECTIONS.md`
+still describes every section, including the dropped ones.
 
 ## Layout
 

@@ -73,12 +73,16 @@ lean RestrictedPrivileges.lean # in restricted-privileges/
 lean Clio.lean                 # in clio/, deterministic core
 ```
 
-`clio/CTAGame.lean` is about 1.9 million lines; a single-file
-`lean CTAGame.lean` needs more than 6 GB of memory. On a 6 GB
-machine it is verified by split compilation instead — see
-"Checking it" in [`clio/README.md`](clio/README.md).
-`HeadlineTheorems.lean` imports `CTAGame`, so checking it needs
-a `CTAGame.olean` from such a build on the search path.
+`clio/CTAGame.lean` is about 54,000 lines (pruned from 1.9 million
+to the declarations the headline theorems depend on; the full
+history is in git). It builds as a single file in about 4 minutes (peak memory about
+8 GB):
+
+```sh
+cd clio
+lean -o CTAGame.olean CTAGame.lean
+LEAN_PATH=. lean HeadlineTheorems.lean
+```
 
 The dissertation and papers are at https://lucaswaye.com/.
 

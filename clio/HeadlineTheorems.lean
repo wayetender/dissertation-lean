@@ -127,6 +127,53 @@ theorem headline53_bundleM2
     CTA_secure_of_pptM cs codec :=
   cta_secure_of_pptM_of_bundleM2 cs codec hM2
 
+/-! ## Theorem 5.3: the corrected form is vacuous for real schemes
+
+The bundle `CTAPptHypothesesM` contains `CPA_secure_pptM`,
+`CodecLength` and `CryptoCorrect`.  `CPA_secure_pptM` quantifies over
+every cost model, including the trivial one (`cmTrivialM`) under
+which every adversary is ppt, so it is information-theoretic.  With
+correct decryption, an unbounded adversary that tests membership in
+the support of `enc pk m1` wins with advantage ≈ 1 whenever generation
+and encryption have total weight one (`not_cpa1005`).  So the
+hypotheses of `headline53_corrected` can be met only by schemes whose
+encryption loses weight: every scheme with weight-one encryption makes
+them contradictory.  The same holds for the paper-level `CPA_secure`
+(`not_cpa1034`).  Removing the carried assumptions inside this model
+therefore cannot give a meaningful Theorem 5.3: the CPA slot itself
+must first be made computational (see `../CHALLENGE.md`). -/
+
+/-- The hypotheses of `headline53_corrected` are contradictory for
+    every scheme whose encryption has total weight one. -/
+theorem headline53_hyps_unsat
+    {Msg Signature PubKey PrivKey : Type} [DecidableEq Msg]
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature)
+    (hM : CTAPptHypothesesM cs codec)
+    (hWgen : ∀ n : Nat, Dist.totalWeight (cs.gen n) ≈ Frac.one)
+    (hWenc : ∀ (pk : PubKey) (m : Msg),
+      Dist.totalWeight (cs.enc pk m) ≈ Frac.one) : False := by
+  obtain ⟨-, -, -, -, hCpa, -, -, -, hLen, hCor, -⟩ :=
+    hM (fun _ => []) [] [] 0
+  exact not_cpa1005 hLen ⟨hWgen, hWenc⟩ hCor hCpa
+
+/-- The paper-level CPA assumption `CPA_secure` (no cost bound) is
+    false for every correct scheme with weight-one generation and
+    encryption and a `CodecLength` codec. -/
+theorem cpa_secure_unsat
+    {Msg Signature PubKey PrivKey : Type} [DecidableEq Msg]
+    (cs : Cryptosystem Msg Msg Signature PubKey PrivKey)
+    (codec : Codec Msg Signature)
+    (hLen : CodecLength cs codec) (hCor : CryptoCorrect cs)
+    (hWgen : ∀ n : Nat, Dist.totalWeight (cs.gen n) ≈ Frac.one)
+    (hWenc : ∀ (pk : PubKey) (m : Msg),
+      Dist.totalWeight (cs.enc pk m) ≈ Frac.one) :
+    ¬ CPA_secure cs :=
+  not_cpa1034 hLen ⟨hWgen, hWenc⟩ hCor
+
+#print axioms headline53_hyps_unsat
+#print axioms cpa_secure_unsat
+
 /-! ## Theorem 5.4 (Leveraged Forgery): the original statement
 
 Paper statement: if Π is EUF-CMA-secure, then in the two-phase

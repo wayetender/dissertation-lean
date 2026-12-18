@@ -17,6 +17,29 @@ relocation, not a proof from the primitive guards (CPA/EUF
 security, typing, correctness, and the model definitions). The
 challenges below are the discharge problems that remain.
 
+## Read this first: the CPA slot makes Theorem 5.3 vacuous
+
+`headline53_hyps_unsat` (in `clio/HeadlineTheorems.lean`) proves
+that the hypotheses of `headline53_corrected` are contradictory for
+every scheme whose key generation and encryption have total weight
+one. The reason is the CPA slot: `CPA_secure_pptM` ranges over all
+cost models, including the trivial one, so it is information-theoretic,
+and an unbounded adversary that tests support membership breaks any
+correct weight-one scheme (`not_cpa1005`). The paper-level
+`CPA_secure` fails the same way (`cpa_secure_unsat`).
+
+Consequences for the list below:
+
+- Challenge 1 (scheme weight) cannot be discharged by folding
+  weight one into `Cryptosystem`: that would make the corrected
+  Theorem 5.3 provably vacuous for every scheme in scope.
+- The "faithful CPA" item under "Adjacent open work" is not
+  adjacent: it is the prerequisite. Until CPA security is stated
+  against a genuinely bounded adversary class (or as an explicit
+  reduction bound, ctaAdv(A) ≤ Σ cpaAdv(Bᵢ(A)) with each Bᵢ built
+  from A), discharging any other carry does not yield a meaningful
+  Theorem 5.3.
+
 ## What counts as a discharge
 
 For each carried assumption, any of these would count:
