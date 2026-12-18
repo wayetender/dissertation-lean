@@ -182,3 +182,17 @@ fixed ground result type, which gives `RetTyped`; a size measure `blk t ≤ fuel
 return to low. `Demo.progH` (negate a secret bit in a block, then store it) passes by
 `decide`, and `Demo.progH_runs` checks it really goes high and returns. Build order adds
 Typing, TypingHigh after Example.
+
+## Theorem 5.4, leveraged forgery (EUF, Forgery, ForgeryThm, ForgeryEx)
+- The literal statement is false in the model (`ForgeryEx.literal_win`): phase 2 decrypts a
+  phase-1 p-integrity entry with the adversary's own category key and re-puts it under a
+  different confidentiality label, giving a "new" valid labeled bitstring with no forgery.
+  Freshness must be about the signed payload, not the labeled bitstring.
+- Corrected: `Forgery.lf_le_euf` gives `lfAdv ≤ eufAdv sg n (lfB …)` exactly, with an explicit
+  EUF-CMA adversary `lfB` (own EUF game in EUF.lean; CTAGame's lets the adversary report its
+  own queries). Win: a valid entry whose label has an integrity clause equal to the target
+  category and whose payload was not signed under it in phase 1. Hypotheses: the target
+  category's members are not adversary principals, and phase-2 terms contain no run-time
+  `comp` node. `leveraged_forgery` is the asymptotic form against a parameter class `C`.
+  `Ex.hyps_satisfiable` and `Ex.leveraged_forgery_satisfiable` instantiate everything.
+- Open: the empty integrity clause (needs a union bound over two target categories).
