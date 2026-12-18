@@ -47,8 +47,9 @@ Read in this order:
 - [`whip/`](whip/) — Whip, higher-order contracts for modern
   services: Correct Blame and lift/lower preservation.
 - [`restricted-privileges/`](restricted-privileges/) —
-  restricted privileges for DC-labels: the label lattice and
-  the robust declassification/endorsement checks.
+  Chapter 4, restricted privileges for DC-labels: bounded and
+  robust privileges and their composition, and the robust
+  declassification and endorsement checks (Theorems 6–7).
 
 Each directory's own README says what is formalised there and
 how to check it.
