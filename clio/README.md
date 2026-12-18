@@ -51,32 +51,39 @@ bits; it must guess which input ran.
 **Theorem 5.4 (leveraged forgery).** A high-integrity first phase,
 then a low-integrity second phase that sees the first phase's trace.
 
-- The literal statement is false in the model
-  (`Forgery.Ex.literal_win`): re-encrypting an existing p-integrity
-  entry under another confidentiality label yields a "new" valid
-  labeled bitstring without any forgery. Freshness is therefore
-  stated over the signed payload.
-- `Forgery.lf_le_euf`: forgery probability ≤ the EUF-CMA advantage
-  of an explicit forger, exactly, with no scheme assumptions.
-  Hypotheses: p is not an adversary principal; the second-phase
-  program contains no run-time `comp` node.
-  `Forgery.leveraged_forgery` is the asymptotic form.
+- `Forgery.lf_le_euf`: the probability that the second phase yields
+  a valid p-integrity entry whose signed payload was never signed in
+  the first phase is ≤ the EUF-CMA advantage of an explicit forger,
+  exactly, with no scheme assumptions. Hypotheses: p is not an
+  adversary principal; the second-phase program contains no run-time
+  `comp` node. `Forgery.leveraged_forgery` is the asymptotic form.
 
-**Model findings** (details in `DESIGN.md`):
+## Relation to the dissertation
 
-- The earlier `lioModel` leaked secrets with advantage 1
-  (`Leak.lean`): its category keys and stored labels did not follow
-  the dissertation's C.1.7 semantics. `Store.lean` follows it.
-- The earlier CPA hypothesis quantified over all cost models and was
-  unsatisfiable for every correct scheme. The rebuild uses explicit
-  reductions instead.
-- The dissertation's proof assumed a fixed adversary strategy, but its
-  interaction grammar lets the adversary write arbitrary bits. With
-  arbitrary bits, IND-CCA2 is the right assumption; the dissertation
-  already assumed a CCA-secure scheme.
-- One key pair cannot serve both signing and decryption under these
-  notions, so the store scheme is a pair of an encryption scheme and
-  a signature scheme (`Sim.pairCS`).
+- **Store semantics.** `Store.lean` follows App. C.1.7: one key pair
+  per category, labels stored in cleartext next to the ciphertext,
+  signatures over (value, key, version), and fetch checking the
+  stored label against the requested one. `Leak.lean` shows why the
+  label must be bound to the entry: a store that does not bind it leaks the secret
+  with advantage 1.
+- **Arbitrary adversary writes.** The interaction grammar lets the
+  adversary write arbitrary bits to the store, so the honest program
+  may decrypt adversary-chosen ciphertexts. The security assumption
+  is therefore IND-CCA2, matching the dissertation's assumption of a
+  CCA-secure scheme.
+- **Separate keys for signing and encryption.** IND-CCA2 says nothing
+  about signatures made with the same key pair, so the store scheme
+  is a pair of an encryption scheme and a signature scheme
+  (`Sim.pairCS`).
+- **Freshness in Theorem 5.4.** The dissertation counts any labeled
+  bitstring absent from the first phase as fresh. That admits a
+  counterexample without forgery (`Forgery.Ex.literal_win`):
+  re-encrypting an existing p-integrity entry under another
+  confidentiality label gives a new valid bitstring. Freshness is
+  therefore stated over the signed payload.
+- **Typing.** The program hypothesis is a decidable type checker
+  (`TypingHigh`). Inside a `toLabeled` block, code is first-order and
+  cannot store, fetch, relabel or nest blocks.
 
 The deterministic core is proved outright in
 [`Clio.lean`](Clio.lean): the label lattice, keystores, the floor
@@ -94,7 +101,8 @@ round trip.
 | `Prog`, `Sim`, `SimProof`, `SimStep`, `Headline` | simulator and the Theorem 5.3 reduction |
 | `Typing`, `TypingHigh` | type checker implying the program condition |
 | `EUF`, `Forgery`, `ForgeryThm`, `ForgeryEx` | EUF-CMA game and Theorem 5.4 |
-| `Example`, `Leak` | satisfiability witnesses; the old model's leak |
+| `Example` | satisfiability witnesses |
+| `Leak` | a store that does not bind labels to entries leaks (advantage 1) |
 | `Clio.lean` | deterministic core (standalone) |
 
 ## Checking it

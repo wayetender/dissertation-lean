@@ -20,7 +20,7 @@ CryptHOL concrete-security proofs.
    `redStar` is one adversary that picks the hybrid index at random.
    `adv_negligible` is the asymptotic form. Because `redStar` is a
    single adversary, no per-index uniformity assumption is needed
-   (CHALLENGE items 3 and 5 disappear).
+   (two uniformity assumptions disappear).
 2. **`MLR.lean` (done): multi-key LR.** Clio encrypts under one key per protected
    category. Extend LR to `k` keys, either by a key hybrid or by
    running a separate LR game per key.
@@ -52,7 +52,7 @@ signature covers only `(v, vk, n)`, not the label.
 - **Proper weights.** Scheme operations have total weight 1, so padding
   queries are free.
 - **Sign then encrypt.** Signatures live inside the encrypted payload,
-  so they cannot leak (CHALLENGE item 8 does not arise).
+  so they cannot leak.
 
 ## Statement choices that change the theorem (to decide)
 

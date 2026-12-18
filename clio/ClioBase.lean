@@ -2,12 +2,6 @@
   Clio base library: exact rationals `Frac`, weighted distributions
   `Dist`, negligible functions, the `Cryptosystem` interface, DC labels,
   keystores, and the LIO term language with its small-step semantics.
-
-  Extracted from the former `CTAGame.lean` (1.9M lines, then 54k) by
-  dependency closure from the rebuilt development; that file's own
-  game definitions and headline statements were removed (see git
-  history and DESIGN.md).  Some remaining declarations are unused by
-  the rebuild but kept by the syntactic closure.
 -/
 
 
