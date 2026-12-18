@@ -1,7 +1,8 @@
 import Forgery
 
-/-! # Theorem 5.4: phase 2 never signs under the target category, and
-    the reduction `lf_le_euf` -/
+/-! # Theorem 5.4: phase 2 never signs under the target category, the
+    reduction `lf_le_euf`, and the full statement `lfP_le_euf` /
+    `leveraged_forgery` (integrity clauses `{p}` and `{}`) -/
 
 namespace Forgery
 open Store OP Sim EUF
@@ -116,9 +117,9 @@ theorem stepLog_nil {v : Principal → Bool} (hv : ∀ q ∈ tc, v q = false) (r
 
 theorem lowStepL_good {v : Principal → Bool} (hv : ∀ q ∈ tc, v q = false)
     (S : List (Clause × SK) → Strategy Msg PK) (fuel : Nat)
-    (y y' : Cfg Msg PK SK × List Payload) (hg : GoodI v y.1.cfg)
-    (hy : y' ∈ (lowStepL cs codec n ell adv tc S fuel y).map Prod.fst) :
-    y'.2 = y.2 ∧ GoodI v y'.1.cfg := by
+    (y y' : Cfg Msg PK SK × Log) (hg : GoodI v y.1.cfg)
+    (hy : y' ∈ (lowStepL cs codec n ell adv S fuel y).map Prod.fst) :
+    logOf tc y'.2 = logOf tc y.2 ∧ GoodI v y'.1.cfg := by
   unfold lowStepL at hy
   rw [mem_bind_fst] at hy
   obtain ⟨ext, -, hy⟩ := hy
@@ -130,8 +131,9 @@ theorem lowStepL_good {v : Principal → Bool} (hv : ∀ q ∈ tc, v q = false)
   have e2 := (NI.realStep_cfg cs codec n ell _ rc2 h2).1
   have e3 := (NI.runUntilLow_cfg cs codec n ell fuel rc2 rc3 h3).1
   refine ⟨?_, ?_⟩
-  · show y.2 ++ stepLog tc ell { y.1 with hist := y.1.hist ++ ext } = y.2
-    rw [stepLog_nil ell tc hv { y.1 with hist := y.1.hist ++ ext } hg, List.append_nil]
+  · show logOf tc (y.2 ++ stepLogA ell { y.1 with hist := y.1.hist ++ ext }) = logOf tc y.2
+    rw [logOf_append, logOf_stepLogA,
+      stepLog_nil ell tc hv { y.1 with hist := y.1.hist ++ ext } hg, List.append_nil]
   · simp only
     rw [e3]
     apply run_good
@@ -140,8 +142,8 @@ theorem lowStepL_good {v : Principal → Bool} (hv : ∀ q ∈ tc, v q = false)
 
 theorem stepJL_good {v : Principal → Bool} (hv : ∀ q ∈ tc, v q = false)
     (S : List (Clause × SK) → Strategy Msg PK) (fuel : Nat) :
-    ∀ (j : Nat) (y y' : Cfg Msg PK SK × List Payload), GoodI v y.1.cfg →
-      y' ∈ (stepJL cs codec n ell adv tc S fuel j y).map Prod.fst → y'.2 = y.2
+    ∀ (j : Nat) (y y' : Cfg Msg PK SK × Log), GoodI v y.1.cfg →
+      y' ∈ (stepJL cs codec n ell adv S fuel j y).map Prod.fst → logOf tc y'.2 = logOf tc y.2
   | 0, y, y', _, hy => by
       simp only [stepJL] at hy; rw [mem_pure hy]
   | j + 1, y, y', hg, hy => by
@@ -159,15 +161,18 @@ theorem start_good (P0 : Keystore PK SK) (lclr : Label) {t : Term} (ht : compTri
   exact (evalCNF_max P0 _).mpr fun q hq => by simpa using privPrins_sub_dom P0 hq
 
 /-- **Phase 2 never signs under the target category**: on every outcome
-    of the experiment the ghost log after phase 2 equals the log after
-    phase 1, provided no member of `tc` is a principal of `P0` and the
-    phase-2 term has no `comp` node. -/
+    of the experiment the `tc` part of the ghost log after phase 2
+    equals that after phase 1, provided no member of `tc` is a principal
+    of `P0` and the phase-2 term has no `comp` node.  (For `tc = []` the
+    first hypothesis is vacuous: the integrity of the current label is
+    satisfiable, so it never implies an empty clause.) -/
 theorem lfRun_noSign (P0 : Keystore PK SK) (A : LFAdversary Msg PK SK) (p : Principal)
     (j j' fuel : Nat) (htc : ∀ q ∈ tc, q ∉ domPrins P0)
     (hA : ∀ pubs a, a ∈ (A pubs).map Prod.fst → ∀ keys h a', a' ∈ (a.2.2 keys h).map Prod.fst →
       compTriples a'.1 = [])
-    (y : (Cfg Msg PK SK × List Payload) × (Cfg Msg PK SK × List Payload))
-    (hy : y ∈ (lfRun cs codec n tc P0 A p j j' fuel).map Prod.fst) : y.2.2 = y.1.2 := by
+    (y : (Cfg Msg PK SK × Log) × (Cfg Msg PK SK × Log))
+    (hy : y ∈ (lfRun cs codec n P0 A p j j' fuel).map Prod.fst) :
+    logOf tc y.2.2 = logOf tc y.1.2 := by
   unfold lfRun at hy
   rw [mem_bind_fst] at hy
   obtain ⟨P', -, hy⟩ := hy
@@ -182,8 +187,8 @@ theorem lfRun_noSign (P0 : Keystore PK SK) (A : LFAdversary Msg PK SK) (p : Prin
   have := mem_pure hy; subst this
   have := stepJL_good cs codec n _ _ tc (v := fun q => decide (q ∈ domPrins P0))
     (fun q hq => by simpa using htc q hq) _ fuel j'
-    ({ y1.1 with cfg := ⟨startLabel P0, clearanceLabel P0, a'.1⟩ }, y1.2) y2
-    (start_good P0 (clearanceLabel P0) (hA _ a ha _ _ a' ha')) h2
+    ({ y1.1 with cfg := ⟨startLabel P0, clearanceLabel (P0 ++ P'), a'.1⟩ }, y1.2) y2
+    (start_good P0 _ (hA _ a ha _ _ a' ha')) h2
   exact this
 
 end Phase2
@@ -322,12 +327,12 @@ theorem forgeAt_complete (ck : CK (PKe × PKs) (SKe × SKs)) (L : List Payload)
     and phase 2 signed nothing under `tc`, the forgery extracted by
     `lfB` wins the EUF-CMA game for the `tc` signing key. -/
 theorem win_forge
-    (y : (Cfg Msg (PKe × PKs) (SKe × SKs) × List Payload) ×
-      (Cfg Msg (PKe × PKs) (SKe × SKs) × List Payload))
-    (hL : y.2.2 = y.1.2) (hw : lfWin (pairCS ce sg) codec tc y = true) :
+    (y : (Cfg Msg (PKe × PKs) (SKe × SKs) × Log) × (Cfg Msg (PKe × PKs) (SKe × SKs) × Log))
+    (hL : logOf tc y.2.2 = logOf tc y.1.2) (hw : lfWin (pairCS ce sg) codec tc y = true) :
     ∃ k, stOf tc y.2.1.ck = some k ∧
-      eufWin sg k.1 (y.2.1.hist.findSome? (forgeAt ce sg codec tc (blankCK tc y.2.1.ck) y.2.2))
-        (y.2.2.map codec.encode) = true := by
+      eufWin sg k.1 (y.2.1.hist.findSome?
+          (forgeAt ce sg codec tc (blankCK tc y.2.1.ck) (logOf tc y.2.2)))
+        ((logOf tc y.2.2).map codec.encode) = true := by
   simp only [lfWin, List.any_eq_true] at hw
   obtain ⟨i, hi, hw⟩ := hw
   rw [← hL] at hw
@@ -362,12 +367,12 @@ theorem lf_le_euf (P0 : Keystore (PKe × PKs) (SKe × SKs))
     intro q hq
     have := htc q hq
     simpa using this
-  have h2 : Dist.prob (Dist.bind (lfRun (pairCS ce sg) codec n tc P0 A p j j' fuel)
+  have h2 : Dist.prob (Dist.bind (lfRun (pairCS ce sg) codec n P0 A p j j' fuel)
         fun y => Dist.pure (lfWin (pairCS ce sg) codec tc y)) (fun b => b) ≤
-      Dist.prob (Dist.bind (lfRun (pairCS ce sg) codec n tc P0 A p j j' fuel) fun y =>
+      Dist.prob (Dist.bind (lfRun (pairCS ce sg) codec n P0 A p j j' fuel) fun y =>
         fin sg n (fun out k Q => Dist.pure (eufWin sg k.1 out Q))
-          (y.2.1.hist.findSome? (forgeAt ce sg codec tc (blankCK tc y.2.1.ck) y.2.2),
-            (stOf tc y.2.1.ck, y.2.2.map codec.encode))) (fun b => b) := by
+          (y.2.1.hist.findSome? (forgeAt ce sg codec tc (blankCK tc y.2.1.ck) (logOf tc y.2.2)),
+            (stOf tc y.2.1.ck, (logOf tc y.2.2).map codec.encode))) (fun b => b) := by
     refine Dist.prob_bind_le fun y hy => ?_
     cases hw : lfWin (pairCS ce sg) codec tc y with
     | false => exact Frac.zero_le _
@@ -379,8 +384,8 @@ theorem lf_le_euf (P0 : Keystore (PKe × PKs) (SKe × SKs))
   have h3 := lfB_rel ce sg codec n tc P0 hprot A p j j' fuel
     (fin sg n fun out k Q => Dist.pure (eufWin sg k.1 out Q))
     (fun y => fin sg n (fun out k Q => Dist.pure (eufWin sg k.1 out Q))
-      (y.2.1.hist.findSome? (forgeAt ce sg codec tc (blankCK tc y.2.1.ck) y.2.2),
-        (stOf tc y.2.1.ck, y.2.2.map codec.encode)))
+      (y.2.1.hist.findSome? (forgeAt ce sg codec tc (blankCK tc y.2.1.ck) (logOf tc y.2.2)),
+        (stOf tc y.2.1.ck, (logOf tc y.2.2).map codec.encode)))
     (fun x y h => by rw [h]; exact Frac.equiv_refl _)
   have h4 := eufAdv_lazy sg n (lfB ce sg codec n tc P0 A p j j' fuel)
   unfold lfAdv
@@ -402,6 +407,114 @@ theorem lf_negligible (P0 : Keystore (PKe × PKs) (SKe × SKs))
   negligible_mono
     (fun n => lf_le_euf ce sg codec n tc P0 (A n) p (j n) (j' n) (fuel n) htc (hA n)) hneg
 
+/-! ## The full statement: integrity clauses `⊆ {p}` -/
+
+/-- A clause `⊆ {p}` is the category `{p}` or the empty category. -/
+theorem sub_single {cl : Clause} {p : Principal} (h : cl.all (· == p) = true) :
+    catEq cl [p] = true ∨ catEq cl [] = true := by
+  simp only [List.all_eq_true, beq_iff_eq] at h
+  cases cl with
+  | nil => exact .inr rfl
+  | cons q r =>
+      refine .inl (catEq_iff.mpr fun x => ⟨fun hx => by simp [h x hx], fun hx => ?_⟩)
+      rw [List.mem_singleton.mp hx, ← h q (List.mem_cons_self _ _)]; exact List.mem_cons_self _ _
+
+theorem logOf_congr {α : Type} {a b : Clause} (h : catEq a b = true) (L : List (Clause × α)) :
+    logOf a L = logOf b L := by
+  unfold logOf; congr 2; funext e; exact catEq_right _ h
+
+/-- A win of the full experiment is a win for the category `{p}` or for
+    the empty category. -/
+theorem lfWinP_or {PK SK : Type} (cs : Cryptosystem Msg Msg Sig PK SK) (codec : Codec Msg Sig)
+    (p : Principal) (y : (Cfg Msg PK SK × Log) × (Cfg Msg PK SK × Log))
+    (h : lfWinP cs codec p y = true) :
+    (lfWin cs codec [p] y || lfWin cs codec [] y) = true := by
+  simp only [lfWinP, List.any_eq_true] at h
+  obtain ⟨i, hi, h⟩ := h
+  cases i with
+  | skip => cases h
+  | putCK cl pk => cases h
+  | putBits c l vk =>
+      simp only [List.any_eq_true, Bool.and_eq_true] at h
+      obtain ⟨cl, hcl, hsub, ho⟩ := h
+      have key : ∀ tc, catEq cl tc = true → lfWin cs codec tc y = true := fun tc hc =>
+        List.any_eq_true.mpr ⟨_, hi, by
+          simp only [forgedEntry, Bool.and_eq_true, List.any_eq_true]
+          exact ⟨⟨cl, hcl, hc⟩, by rw [← logOf_congr hc]; exact ho⟩⟩
+      rcases sub_single hsub with hc | hc <;> simp [key _ hc]
+
+/-- Union bound. -/
+theorem prob_or_le {α : Type} (f g : α → Bool) : ∀ d : Dist α,
+    Dist.prob d (fun a => f a || g a) ≤ Frac.add (Dist.prob d f) (Dist.prob d g)
+  | [] => Frac.le_refl _
+  | (a, w) :: d => by
+      have ih := prob_or_le f g d
+      have hl : Dist.prob d g ≤ Frac.add w (Dist.prob d g) := by
+        rw [Frac.add_comm]; exact Frac.le_add_left
+      simp only [Dist.prob_cons]
+      cases f a <;> cases g a <;> simp only [Bool.or_self, Bool.or_true, Bool.or_false, if_true,
+        Bool.false_eq_true, if_false]
+      · exact ih
+      · rw [Frac.add_comm (Dist.prob d f), Frac.add_assoc, Frac.add_comm (Dist.prob d g)]
+        exact Frac.add_le_add (Frac.le_refl _) ih
+      · rw [Frac.add_assoc]; exact Frac.add_le_add (Frac.le_refl _) ih
+      · rw [Frac.add_assoc]
+        exact Frac.add_le_add (Frac.le_refl _)
+          (Frac.le_trans ih (Frac.add_le_add (Frac.le_refl _) hl))
+
+theorem prob_mono {α : Type} {d : Dist α} {f g : α → Bool}
+    (h : ∀ a ∈ d.map Prod.fst, f a = true → g a = true) : Dist.prob d f ≤ Dist.prob d g := by
+  rw [← Dist.prob_bind_pure, ← Dist.prob_bind_pure (q := g)]
+  refine Dist.prob_bind_le fun a ha => ?_
+  cases hf : f a with
+  | false => exact Frac.zero_le _
+  | true => rw [h a ha hf]; exact Frac.le_refl _
+
+/-- **Theorem 5.4, reduction form, full statement.**  For a principal
+    `p ∉ P0` and every adversary whose phase-2 terms contain no `comp`
+    node: the probability that the final history holds a valid entry
+    with an integrity clause `cl ⊆ {p}` (that is, `I(l) ⊑ p`) whose
+    payload was not signed under `cl`'s category key in phase 1 is at
+    most the sum of the EUF-CMA advantages of the two explicit forgers
+    `lfB` for the categories `{p}` and `{}`. -/
+theorem lfP_le_euf (P0 : Keystore (PKe × PKs) (SKe × SKs))
+    (A : LFAdversary Msg (PKe × PKs) (SKe × SKs)) (p : Principal) (j j' fuel : Nat)
+    (hp : p ∉ domPrins P0)
+    (hA : ∀ pubs a, a ∈ (A pubs).map Prod.fst → ∀ keys h a', a' ∈ (a.2.2 keys h).map Prod.fst →
+      compTriples a'.1 = []) :
+    lfAdvP (pairCS ce sg) codec n P0 A p j j' fuel ≤
+      Frac.add (eufAdv sg n (lfB ce sg codec n [p] P0 A p j j' fuel))
+        (eufAdv sg n (lfB ce sg codec n [] P0 A p j j' fuel)) :=
+  Frac.le_trans (prob_mono fun y _ => lfWinP_or _ codec p y)
+    (Frac.le_trans (prob_or_le _ _ _)
+      (Frac.add_le_add
+        (lf_le_euf ce sg codec n [p] P0 A p j j' fuel
+          (fun q hq => by rw [List.mem_singleton.mp hq]; exact hp) hA)
+        (lf_le_euf ce sg codec n [] P0 A p j j' fuel (fun _ hq => nomatch hq) hA)))
+
+/-- Negligible functions are closed under addition. -/
+theorem negligible_add {f g : Nat → Frac} (hf : Negligible f) (hg : Negligible g) :
+    Negligible fun n => Frac.add (f n) (g n) := by
+  intro c
+  obtain ⟨N1, h1⟩ := hf (c + 1)
+  obtain ⟨N2, h2⟩ := hg (c + 1)
+  refine ⟨N1 + N2 + 1, fun n hn => ?_⟩
+  have a1 : (f n).num * (n + 1) ^ (c + 1) < 1 * (f n).den := h1 n (by omega)
+  have a2 : (g n).num * (n + 1) ^ (c + 1) < 1 * (g n).den := h2 n (by omega)
+  show ((f n).num * (g n).den + (g n).num * (f n).den) * (n + 1) ^ c < 1 * ((f n).den * (g n).den)
+  have two : ∀ x : Nat, x * (n + 1) ^ c * 2 ≤ x * (n + 1) ^ (c + 1) := fun x => by
+    rw [Nat.pow_succ, ← Nat.mul_assoc]; exact Nat.mul_le_mul_left _ (by omega)
+  have b1 := Nat.mul_lt_mul_of_pos_right (Nat.lt_of_le_of_lt (two _) a1) (g n).den_pos
+  have b2 := Nat.mul_lt_mul_of_pos_right (Nat.lt_of_le_of_lt (two _) a2) (f n).den_pos
+  rw [Nat.add_mul, Nat.one_mul]
+  have e1 : (f n).num * (n + 1) ^ c * 2 * (g n).den = (f n).num * (g n).den * (n + 1) ^ c * 2 := by
+    ac_rfl
+  have e2 : (g n).num * (n + 1) ^ c * 2 * (f n).den = (g n).num * (f n).den * (n + 1) ^ c * 2 := by
+    ac_rfl
+  have e3 : 1 * (g n).den * (f n).den = (f n).den * (g n).den := by ac_rfl
+  rw [e1] at b1; rw [e2, e3] at b2; rw [Nat.one_mul] at b1
+  omega
+
 /-- EUF-CMA security of `sg` against a class `C` of (non-uniform)
     adversary families: every family in `C` has negligible advantage.
     (`C` stands for "polynomial time"; it is a parameter, so nothing
@@ -410,19 +523,23 @@ def EUFSecureFor (C : (Nat → SP PKs Msg Sig (Option (Msg × Sig))) → Prop) :
   ∀ B, C B → Negligible fun n => eufAdv sg n (B n)
 
 /-- **Theorem 5.4.**  For a principal `p ∉ P0`: if `sg` is EUF-CMA
-    secure against a class containing the reduction `lfB`, then a new
-    valid entry of `{p}`-integrity whose payload `p`'s key never signed
-    in phase 1 appears with negligible probability. -/
+    secure against a class containing the two reductions `lfB` (for the
+    categories `{p}` and `{}`), then a valid entry whose label `l` has
+    `I(l) ⊑ p` (an integrity clause `⊆ {p}`) and whose payload was never
+    signed under that clause's key in phase 1 appears with negligible
+    probability. -/
 theorem leveraged_forgery (C : (Nat → SP PKs Msg Sig (Option (Msg × Sig))) → Prop)
     (hsec : EUFSecureFor sg C) (P0 : Keystore (PKe × PKs) (SKe × SKs))
     (A : Nat → LFAdversary Msg (PKe × PKs) (SKe × SKs)) (p : Principal) (j j' fuel : Nat → Nat)
     (hp : p ∉ domPrins P0)
     (hA : ∀ n pubs a, a ∈ (A n pubs).map Prod.fst → ∀ keys h a',
       a' ∈ (a.2.2 keys h).map Prod.fst → compTriples a'.1 = [])
-    (hC : C fun n => lfB ce sg codec n [p] P0 (A n) p (j n) (j' n) (fuel n)) :
-    Negligible fun n => lfAdv (pairCS ce sg) codec n [p] P0 (A n) p (j n) (j' n) (fuel n) :=
-  lf_negligible ce sg codec [p] P0 A p j j' fuel
-    (fun q hq => by rw [List.mem_singleton.mp hq]; exact hp) hA (hsec _ hC)
+    (hC : C fun n => lfB ce sg codec n [p] P0 (A n) p (j n) (j' n) (fuel n))
+    (hC0 : C fun n => lfB ce sg codec n [] P0 (A n) p (j n) (j' n) (fuel n)) :
+    Negligible fun n => lfAdvP (pairCS ce sg) codec n P0 (A n) p (j n) (j' n) (fuel n) :=
+  negligible_mono
+    (fun n => lfP_le_euf ce sg codec n P0 (A n) p (j n) (j' n) (fuel n) hp (hA n))
+    (negligible_add (hsec _ hC) (hsec _ hC0))
 
 end Final
 
@@ -432,4 +549,5 @@ end Forgery
 #print axioms Forgery.lfRun_noSign
 #print axioms Forgery.lf_le_euf
 #print axioms Forgery.lf_negligible
+#print axioms Forgery.lfP_le_euf
 #print axioms Forgery.leveraged_forgery

@@ -39,24 +39,30 @@ bits; it must guess which input ran.
   an explicit adversary, where K bounds the protected categories and
   q the encryption and decryption queries (both polynomial in the
   run length). `Sim.cta_negligible` is the asymptotic form.
-- `TypingHigh.cta_le_cca_typedHigh`: the same bound with the
-  program condition given by a decidable type checker. Programs may
-  compute on secrets inside `toLabeled` blocks.
+- `Typing.cta_le_cca_typed`: the same bound with the program
+  condition given by a decidable type checker. Programs may compute
+  on secrets inside `toLabeled` blocks.
 - Hypotheses: weight-one generation, encryption and signing;
   decryption correctness; honest and adversary principals disjoint,
   adversary principals hold their keys; well-typed programs; a bound
-  on how many categories a label names. `Sim.Example.hyps_satisfiable`
-  instantiates them all.
+  on how many categories a label names; and equal lengths: the
+  scheme's ciphertext length depends only on the plaintext length
+  (`EncLenReg`), and the two runs store payloads of equal length
+  (`ChoiceLen`, or `PayLenReg` for the typed form).
+  `Sim.Example.hyps_satisfiable_len` instantiates them all with a
+  non-constant length function.
 
 **Theorem 5.4 (leveraged forgery).** A high-integrity first phase,
 then a low-integrity second phase that sees the first phase's trace.
 
-- `Forgery.lf_le_euf`: the probability that the second phase yields
-  a valid p-integrity entry whose signed payload was never signed in
-  the first phase is ≤ the EUF-CMA advantage of an explicit forger,
-  exactly, with no scheme assumptions. Hypotheses: p is not an
-  adversary principal; the second-phase program contains no run-time
-  `comp` node. `Forgery.leveraged_forgery` is the asymptotic form.
+- `Forgery.lfP_le_euf`: the probability that the second phase yields
+  a valid entry whose label has an integrity clause ⊆ {p} and whose
+  signed payload was never signed under that clause in the first
+  phase is ≤ the sum of the EUF-CMA advantages of two explicit
+  forgers, one for the category {p} and one for the empty category,
+  with no scheme assumptions. Hypotheses: p is not an adversary
+  principal; the second-phase program contains no run-time `comp`
+  node. `Forgery.leveraged_forgery` is the asymptotic form.
 
 ## Relation to the dissertation
 
@@ -102,20 +108,28 @@ The theorem numbers 5.3 and 5.4 are those of the CCS 2017 paper.
   to a distribution of interactions, rather than acting on whole
   distributions, and each high excursion is cut off after `fuel`
   steps.
+- **Lengths.** Definition 11 has no length condition; the proof of
+  Theorem 12 assumes that values of the same type serialize to the
+  same length. `PayLenReg` states that assumption on the codec. It
+  holds only for length functions that ignore the size of strings and
+  pairs, because low equivalence compares values only up to a coarse
+  type (`Example.not_payLenReg`); `ChoiceLen` has no such limit.
 - **Typing.** The program hypothesis is a decidable type checker
-  (`TypingHigh`). Inside a `toLabeled` block, code is first-order and
-  cannot store, fetch, relabel or nest blocks.
+  (`Typing`). Inside a `toLabeled` block, code may nest blocks,
+  create labeled values, fetch, and use higher-order functions whose
+  function-typed parameters are used at most once. It may not store,
+  lower the clearance or use `fix`.
 
 ## Layout
 
 | File | Content |
 |---|---|
 | `ClioBase.lean` | Frac, Dist, negligible, Cryptosystem, labels, keystores, LIO terms and steps |
-| `LR`, `MLR`, `CCA` | left-right hybrids: CPA single-key, CPA multi-key, multi-key with decryption oracle |
+| `CCA` | IND-CCA2 game and the multi-key left-right hybrid with a decryption oracle |
 | `Store` | corrected store model (C.1.7), kernel strategies, CTA experiment |
 | `NI` | lock-step noninterference |
 | `Prog`, `Sim`, `SimProof`, `SimStep`, `Headline` | simulator and the Theorem 5.3 reduction |
-| `Typing`, `TypingHigh` | type checker implying the program condition |
+| `Typing` | type checker implying the program condition |
 | `EUF`, `Forgery`, `ForgeryThm`, `ForgeryEx` | EUF-CMA game and Theorem 5.4 |
 | `Example` | satisfiability witnesses |
 

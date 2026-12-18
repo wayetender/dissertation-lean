@@ -454,17 +454,30 @@ theorem sEnc_inr {k' : SKey PKe SKe PKs SKs} {i : Nat} (he : k'.2.2 = .inr i)
       .lr i m0 m1 fun c => sEnc ce ks' c c (((i, c), (m0, m1)) :: T) := by
   simp only [sEnc, he]
 
+/-- Layered signing yields one signature per key. -/
+theorem signLayers_length {PK SK : Type} (cs : Cryptosystem Msg Msg Sig PK SK) :
+    ∀ (ks : List (PK × SK)) (m : Msg) (ss : List Sig),
+      ss ∈ (signLayers cs ks m).map Prod.fst → ss.length = ks.length
+  | [], _, ss, h => by rw [mem_pure h]; rfl
+  | (_, sk) :: rest, m, ss, h => by
+      rw [signLayers, mem_bind_fst] at h
+      obtain ⟨s, -, h⟩ := h
+      rw [mem_bind_fst] at h
+      obtain ⟨ss', hss, h⟩ := h
+      rw [mem_pure h, List.length_cons, List.length_cons, signLayers_length cs rest m ss' hss]
+
 /-- **Layered encryption.**  On side `b` the simulator's layered
     encryption is the real one; the table stays correct; and the two
     final ciphertexts coincide if the inputs do or some layer is
-    protected. -/
-theorem sEnc_rel (hE : ∀ pk m, Dist.totalWeight (ce.enc pk m) ≈ Frac.one)
+    protected.  The inputs have equal length, so (by `EncLenReg`) every
+    left-right query does. -/
+theorem sEnc_rel (hE : ∀ pk m, Dist.totalWeight (ce.enc pk m) ≈ Frac.one) (hlenE : EncLenReg ce)
     (hcorr : ∀ pk sk, (pk, sk) ∈ (ce.gen n).map Prod.fst → ∀ m c,
       c ∈ (ce.enc pk m).map Prod.fst → ce.dec sk c = m)
     {keys : Keys PKe SKe} (hK : KeysOK ce n keys) {cls : List Clause}
     {ks' : List (SKey PKe SKe PKs SKs)} {ks : List ((PKe × PKs) × (SKe × SKs))}
     (h : KeysRel adv keys cls ks' ks) :
-    ∀ (m0 m1 : Msg) (T : Tab Msg), TabOK ce b keys T →
+    ∀ (m0 m1 : Msg) (T : Tab Msg), ce.len m0 = ce.len m1 → TabOK ce b keys T →
       Rel (fun (x : (Msg × Msg × Tab Msg) × Keys PKe SKe × List (Nat × Msg)) (c : Msg) =>
           (if b then x.1.2.1 else x.1.1) = c ∧ x.2.1 = keys ∧ x.2.2 = x.1.2.2.map (·.1) ∧
           TabOK ce b keys x.1.2.2 ∧
@@ -473,14 +486,14 @@ theorem sEnc_rel (hE : ∀ pk m, Dist.totalWeight (ce.enc pk m) ≈ Frac.one)
         (encLayers (pairCS ce sg) ks (if b then m1 else m0)) := by
   induction h with
   | nil =>
-      intro m0 m1 T hT
+      intro m0 m1 T _ hT
       refine Rel.pure ⟨by cases b <;> rfl, rfl, rfl, hT, ?_⟩
       intro h
       rcases h with h | ⟨cl, hc, -⟩
       · exact h
       · cases hc
   | @cons cl cls k' ks' k ks hk _ ih =>
-      intro m0 m1 T hT
+      intro m0 m1 T hl hT
       obtain ⟨pk, sk⟩ := k
       obtain ⟨h1, h2, h3⟩ := hk
       show Rel _ _ (Dist.bind (ce.enc pk.1 (if b then m1 else m0)) (encLayers (pairCS ce sg) ks))
@@ -495,16 +508,16 @@ theorem sEnc_rel (hE : ∀ pk m, Dist.totalWeight (ce.enc pk m) ≈ Frac.one)
           have e : ∀ c : Msg, (if b then c else c) = c := fun c => by cases b <;> rfl
           simp only [runL, h1, e]
           refine Rel.same _ fun c _ => ?_
-          have ih' := ih c c T hT
+          have ih' := ih c c T rfl hT
           rw [e] at ih'
           refine ih'.mono ?_
           intro x y ⟨a1, a2, a3, a4, a5⟩
           exact ⟨a1, a2, a3, a4, fun _ => a5 (Or.inl rfl)⟩
         · rw [if_neg hm]
-          have hrest : ∀ c0 c1 : Msg,
+          have hrest : ∀ c0 c1 : Msg, ce.len c0 = ce.len c1 →
               Rel _ (runL ce n b (sEnc ce ks' c0 c1 T) keys (T.map (·.1)))
-                (encLayers (pairCS ce sg) ks (if b then c1 else c0)) := fun c0 c1 =>
-            (ih c0 c1 T hT).mono (R' := fun x c =>
+                (encLayers (pairCS ce sg) ks (if b then c1 else c0)) := fun c0 c1 hc =>
+            (ih c0 c1 T hc hT).mono (R' := fun x c =>
               (if b then x.1.2.1 else x.1.1) = c ∧ x.2.1 = keys ∧ x.2.2 = x.1.2.2.map (·.1) ∧
               TabOK ce b keys x.1.2.2 ∧
               ((m0 = m1 ∨ ∃ cl' ∈ cl :: cls, protectedCat adv cl' = true) → x.1.1 = x.1.2.1))
@@ -518,20 +531,22 @@ theorem sEnc_rel (hE : ∀ pk m, Dist.totalWeight (ce.enc pk m) ≈ Frac.one)
                   · exact ⟨cl', hc', hp'⟩)
           simp only [runL, h1]
           cases b
-          · exact Rel.same _ fun c0 _ => Rel.dropL (hE _ _) fun c1 _ => hrest c0 c1
-          · exact Rel.dropL (hE _ _) fun c0 _ => Rel.same _ fun c1 _ => hrest c0 c1
+          · exact Rel.same _ fun c0 h0 => Rel.dropL (hE _ _) fun c1 h1 =>
+              hrest c0 c1 (hlenE _ _ _ _ _ hl h0 h1)
+          · exact Rel.dropL (hE _ _) fun c0 h0 => Rel.same _ fun c1 h1 =>
+              hrest c0 c1 (hlenE _ _ _ _ _ hl h0 h1)
       | inr i =>
         rw [sEnc_inr ce he]
         rw [he] at h3
         simp only at h3
-        simp only [runL, encO_getElem ce keys i pk.1 (some sk.1) _ h3.1]
+        simp only [runL, if_pos hl, encO_getElem ce keys i pk.1 (some sk.1) _ h3.1]
         refine Rel.same _ fun c hc => ?_
         have hT' : TabOK ce b keys (((i, c), (m0, m1)) :: T) := by
           intro e he'
           rcases List.mem_cons.mp he' with rfl | he'
           · exact ⟨pk.1, sk.1, h3.1, hcorr _ _ (hK _ _ _ h3.1) _ _ hc⟩
           · exact hT e he'
-        have ih' := ih c c _ hT'
+        have ih' := ih c c _ rfl hT'
         rw [show (if b then c else c) = c from by cases b <;> rfl] at ih'
         refine ih'.mono ?_
         intro x y ⟨a1, a2, a3, a4, a5⟩
@@ -549,12 +564,14 @@ def SerR (x : (Msg × SCK PKe SKe PKs SKs × Hist Msg (PKe × PKs) × Tab Msg) �
     (∀ m l vk, Interaction.putBits m l vk ∉ y.2.2)
 
 theorem serialize_rel (hE : ∀ pk m, Dist.totalWeight (ce.enc pk m) ≈ Frac.one)
-    (hS : ∀ sk m, Dist.totalWeight (sg.sign sk m) ≈ Frac.one)
+    (hlenE : EncLenReg ce) (hS : ∀ sk m, Dist.totalWeight (sg.sign sk m) ≈ Frac.one)
     (hcorr : ∀ pk sk, (pk, sk) ∈ (ce.gen n).map Prod.fst → ∀ m c,
       c ∈ (ce.enc pk m).map Prod.fst → ce.dec sk c = m)
     (ck : CK (PKe × PKs) (SKe × SKs)) (T : Tab Msg) (l : Label) (x0 x1 : Val × Val × Nat)
     (hG : KeysGen ce n ck) (hT : TabOK ce b (chalKeys adv ck) T)
-    (hx : x0 = x1 ∨ ∃ cl ∈ l.C, protectedCat adv cl = true) :
+    (hx : x0 = x1 ∨ ∃ cl ∈ l.C, protectedCat adv cl = true)
+    (hlenB : x0 ≠ x1 → ∀ s0 s1 : List Sig, s0.length = s1.length →
+      ce.len (codec.bundle (codec.encode x0) s0) = ce.len (codec.bundle (codec.encode x1) s1)) :
     Rel (SerR ce n adv b)
       (runL ce n b (sSerialize ce sg codec n adv (simCK adv ck) T l x0 x1) (chalKeys adv ck)
         (T.map (·.1)))
@@ -571,6 +588,7 @@ theorem serialize_rel (hE : ∀ pk m, Dist.totalWeight (ce.enc pk m) ≈ Frac.on
     rw [chalKeys_append]; exact hT.mono _
   -- the common tail, for signatures `sigs0`, `sigs1` that agree when the payloads do
   have tail : ∀ sigs0 sigs1 : List Sig, (x0 = x1 → sigs0 = sigs1) →
+      (x0 ≠ x1 → sigs0.length = sigs1.length) →
       Rel (SerR ce n adv b)
         (runL ce n b ((sInitCKs ce sg n adv (simCK adv (ck ++ e1)) l.C).bind fun r2 =>
             match sFetchCKs r2.1 l.C with
@@ -584,7 +602,7 @@ theorem serialize_rel (hE : ∀ pk m, Dist.totalWeight (ce.enc pk m) ≈ Frac.on
           Dist.bind (encLayers (pairCS ce sg) r.1
               (codec.bundle (codec.encode (if b then x1 else x0)) (if b then sigs1 else sigs0)))
             fun c => Dist.pure (c, r.2.1, i1 ++ r.2.2)) := by
-    intro sigs0 sigs1 hs
+    intro sigs0 sigs1 hs hsl
     rw [runL_bind, initCKs_sim, Dist.bind_assoc]
     refine Rel.same _ fun r2 hr2 => ?_
     obtain ⟨cks, ck2, i2⟩ := r2
@@ -599,7 +617,12 @@ theorem serialize_rel (hE : ∀ pk m, Dist.totalWeight (ce.enc pk m) ≈ Frac.on
         (if b then codec.bundle (codec.encode x1) sigs1
           else codec.bundle (codec.encode x0) sigs0) := by cases b <;> rfl
     rw [hb]
-    refine Rel.bind (sEnc_rel ce sg n adv b hE hcorr (hG2.chal ce n adv) rc _ _ T hT2) ?_
+    have hl : ce.len (codec.bundle (codec.encode x0) sigs0) =
+        ce.len (codec.bundle (codec.encode x1) sigs1) := by
+      by_cases h : x0 = x1
+      · rw [h, hs h]
+      · exact hlenB h _ _ (hsl h)
+    refine Rel.bind (sEnc_rel ce sg n adv b hE hlenE hcorr (hG2.chal ce n adv) rc _ _ T hl hT2) ?_
     intro x c ⟨a1, a2, a3, a4, a5⟩
     refine Rel.pure ⟨?_, rfl, rfl, a2, a3, hG2, a4, fun m l' vk hm => by
       rcases List.mem_append.mp hm with hm | hm
@@ -622,7 +645,7 @@ theorem serialize_rel (hE : ∀ pk m, Dist.totalWeight (ce.enc pk m) ≈ Frac.on
     have e : (if b then x1 else x0) = x0 := by cases b <;> simp [hx01]
     simp only [runL, if_pos hxe, Prog.ret_bind, e]
     refine Rel.same _ fun sigs _ => ?_
-    have := tail sigs sigs (fun _ => rfl)
+    have := tail sigs sigs (fun _ => rfl) (fun _ => rfl)
     simp only [e, ite_self] at this
     exact this
   · have hx01 : x0 ≠ x1 := fun h => hxe (by rw [h])
@@ -631,10 +654,12 @@ theorem serialize_rel (hE : ∀ pk m, Dist.totalWeight (ce.enc pk m) ≈ Frac.on
     have hw : ∀ m, Dist.totalWeight (signLayers (pairCS ce sg) iks m) ≈ Frac.one := fun m => by
       rw [← sSign_eq ce sg adv ri]; exact weight_sSign sg hS m _
     cases b
-    · exact Rel.same _ fun sigs0 _ => Rel.dropL (hw _) fun sigs1 _ =>
-        tail sigs0 sigs1 (fun h => absurd h hx01)
-    · exact Rel.dropL (hw _) fun sigs0 _ => Rel.same _ fun sigs1 _ =>
-        tail sigs0 sigs1 (fun h => absurd h hx01)
+    · exact Rel.same _ fun sigs0 h0 => Rel.dropL (hw _) fun sigs1 h1 =>
+        tail sigs0 sigs1 (fun h => absurd h hx01) fun _ => by
+          rw [signLayers_length _ _ _ _ h0, signLayers_length _ _ _ _ h1]
+    · exact Rel.dropL (hw _) fun sigs0 h0 => Rel.same _ fun sigs1 h1 =>
+        tail sigs0 sigs1 (fun h => absurd h hx01) fun _ => by
+          rw [signLayers_length _ _ _ _ h0, signLayers_length _ _ _ _ h1]
 
 /-! ## Decryption, deserialization and the fetch oracle -/
 
