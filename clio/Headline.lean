@@ -109,6 +109,21 @@ def ChoiceOK {PK SK : Type} (ell : Label) (fuel B : Nat) (P : Keystore PK SK)
   (∀ keys h ext, ext ∈ (ch.2.2.2.1 keys h).map Prod.fst →
     ∀ m l vk, Interaction.putBits m l vk ∈ ext → l.C.length ≤ B)
 
+/-- The equal-length condition on a choice: `StoreLen` from its two
+    initial configurations.  The CTA analogue of `|m0| = |m1|` in the
+    IND-CCA2 game; implied by a length-regular payload encoding
+    (`choiceLen_of_payLenReg`). -/
+def ChoiceLen {PKe SKe PK SK : Type} (ce : Cryptosystem Msg Msg Sig PKe SKe) (codec : Codec Msg Sig)
+    (ell : Label) (fuel : Nat) (P : Keystore PK SK) (ch : Choice Msg PK SK) : Prop :=
+  StoreLen ce codec ell fuel
+    ⟨startLabel P, clearanceLabel P, .app ch.1 (.val (.labeled ch.2.1.1 ch.2.1.2))⟩
+    ⟨startLabel P, clearanceLabel P, .app ch.1 (.val (.labeled ch.2.2.1.1 ch.2.2.1.2))⟩
+
+theorem choiceLen_of_payLenReg {PKe SKe PK SK : Type} {ce : Cryptosystem Msg Msg Sig PKe SKe}
+    {codec : Codec Msg Sig} {ell : Label} {fuel B : Nat} {P : Keystore PK SK}
+    {ch : Choice Msg PK SK} (h : ChoiceOK ell fuel B P ch) (hp : PayLenReg ce codec) :
+    ChoiceLen ce codec ell fuel P ch := storeLen_of_payLenReg h.2.2.1 hp
+
 theorem Rel_refl {α : Type} (D : Dist α) : Rel (fun x y => x = y) D D := fun F G hFG =>
   Dist.prob_bind_congr fun x _ => hFG x x rfl
 
@@ -129,6 +144,10 @@ theorem sim_exp (P0 : Keystore (PKe × PKs) (SKe × SKs))
     (hA : ∀ P', P' ∈ (genKeystoreOf (pairCS ce sg) ps n).map Prod.fst →
       ∀ ch, ch ∈ (A ((P0 ++ P').map fun e => e.2.1)).map Prod.fst →
         ChoiceOK (authorityLabel P0) fuel B (P0 ++ P') ch)
+    (hlenE : EncLenReg ce)
+    (hlen : ∀ P', P' ∈ (genKeystoreOf (pairCS ce sg) ps n).map Prod.fst →
+      ∀ ch, ch ∈ (A ((P0 ++ P').map fun e => e.2.1)).map Prod.fst →
+        ChoiceLen ce codec (authorityLabel P0) fuel (P0 ++ P') ch)
     (b : Bool) :
     Dist.prob (Dist.bind (runL ce n b (simProg ce sg codec P0 A ps j fuel B n) [] [])
         fun r => Dist.pure r.1) (fun x => x) ≈
@@ -138,14 +157,15 @@ theorem sim_exp (P0 : Keystore (PKe × PKs) (SKe × SKs))
   simp only [runL, Dist.bind_assoc]
   refine Rel.same _ fun P' hP' => Rel.same _ fun ch hch => ?_
   obtain ⟨hv, hct, hgood, hSB⟩ := hA P' hP' ch hch
+  have hlenS := hlen P' hP' ch hch
   obtain ⟨t, v0, v1, S, G⟩ := ch
-  simp only at hv hct hgood hSB ⊢
+  simp only [ChoiceLen] at hv hct hgood hSB hlenS ⊢
   rw [runL_bind, Dist.bind_assoc]
   have hsp : ∀ v : Val × Label, NI.spineOK (authorityLabel P0)
       (Term.app t (.val (.labeled v.1 v.2))) := fun v =>
     NI.spineOK_of_noComp (by simp [compTriples, hct])
-  refine Rel.bind (sStepJ_rel ce sg codec n (authorityLabel P0) _ B b hE hS hcorr
-    (low_unprotected P0 ps hdisj) (high_protected P0 ps hpriv) _ _ fuel hgood S hSB j
+  refine Rel.bind (sStepJ_rel ce sg codec n (authorityLabel P0) _ B b hE hlenE hS hcorr
+    (low_unprotected P0 ps hdisj) (high_protected P0 ps hpriv) _ _ fuel hgood hlenS S hSB j
     (_, [], []) _ ?_) fun x rc hx => ?_
   · refine ⟨?_, rfl, rfl, rfl, rfl, rfl, ?_, ?_, NI.init_cfgEq hv, hsp v0, hsp v1, .init, ?_⟩
     · cases b <;> rfl
@@ -180,14 +200,18 @@ theorem cta_le_cca [Inhabited Msg] (P0 : Keystore (PKe × PKs) (SKe × SKs))
     (hdisj : ∀ p ∈ ps, p ∉ domPrins P0) (hpriv : ∀ e ∈ P0, e.2.2.isSome = true)
     (hA : ∀ P', P' ∈ (genKeystoreOf (pairCS ce sg) ps n).map Prod.fst →
       ∀ ch, ch ∈ (A ((P0 ++ P').map fun e => e.2.1)).map Prod.fst →
-        ChoiceOK (authorityLabel P0) fuel B (P0 ++ P') ch) :
+        ChoiceOK (authorityLabel P0) fuel B (P0 ++ P') ch)
+    (hlenE : EncLenReg ce)
+    (hlen : ∀ P', P' ∈ (genKeystoreOf (pairCS ce sg) ps n).map Prod.fst →
+      ∀ ch, ch ∈ (A ((P0 ++ P').map fun e => e.2.1)).map Prod.fst →
+        ChoiceLen ce codec (authorityLabel P0) fuel (P0 ++ P') ch) :
     ctaAdv (pairCS ce sg) codec P0 A ps j fuel n ≤
       Frac.mul ⟨(j * B + 1) * (j * qLow fuel B + 1), 1, Nat.one_pos⟩
         (ccaAdvantage ce (cStar ce (j * B + 1)
           (fun pks => toC (simProg ce sg codec P0 A ps j fuel B n) pks 0 (j * qLow fuel B + 1))
           (Nat.succ_pos _) (Nat.succ_pos _) n) n) := by
-  have h0 := sim_exp ce sg codec P0 A ps j fuel B n hE hS hcorr hdisj hpriv hA false
-  have h1 := sim_exp ce sg codec P0 A ps j fuel B n hE hS hcorr hdisj hpriv hA true
+  have h0 := sim_exp ce sg codec P0 A ps j fuel B n hE hS hcorr hdisj hpriv hA hlenE hlen false
+  have h1 := sim_exp ce sg codec P0 A ps j fuel B n hE hS hcorr hdisj hpriv hA hlenE hlen true
   refine Frac.le_trans (Frac.le_of_equiv (Frac.absDiff_congr (Frac.equiv_symm h0)
     (Frac.equiv_symm h1))) ?_
   exact Prog.adv_le ce n hG hE _ _ _
@@ -213,15 +237,19 @@ theorem cta_negligible [Inhabited Msg] (P0 : Keystore (PKe × PKs) (SKe × SKs))
     (hA : ∀ n P', P' ∈ (genKeystoreOf (pairCS ce sg) ps n).map Prod.fst →
       ∀ ch, ch ∈ (A n ((P0 ++ P').map fun e => e.2.1)).map Prod.fst →
         ChoiceOK (authorityLabel P0) (fuel n) (B n) (P0 ++ P') ch)
+    (hlenE : EncLenReg ce)
+    (hlen : ∀ n P', P' ∈ (genKeystoreOf (pairCS ce sg) ps n).map Prod.fst →
+      ∀ ch, ch ∈ (A n ((P0 ++ P').map fun e => e.2.1)).map Prod.fst →
+        ChoiceLen ce codec (authorityLabel P0) (fuel n) (P0 ++ P') ch)
     (hneg : Negligible fun n => ccaAdvantage ce (cStar ce (j n * B n + 1)
       (fun pks => toC (simProg ce sg codec P0 (A n) ps (j n) (fuel n) (B n) n) pks 0
         (j n * qLow (fuel n) (B n) + 1)) (Nat.succ_pos _) (Nat.succ_pos _) n) n) :
     Negligible fun n => ctaAdv (pairCS ce sg) codec P0 (A n) ps (j n) (fuel n) n :=
   negligible_mono (fun n => Frac.le_trans
       (cta_le_cca ce sg codec P0 (A n) ps (j n) (fuel n) (B n) n (hG n) hE hS (hcorr n) hdisj hpriv
-        (hA n))
+        (hA n) hlenE (hlen n))
       (Frac.mul_nat_le (by rw [Nat.pow_add]; exact Nat.mul_le_mul (hKpoly n) (hqpoly n)) _))
-    (LR.negligible_mul_poly (dK + dq) hneg)
+    (negligible_mul_poly (dK + dq) hneg)
 
 end Main
 

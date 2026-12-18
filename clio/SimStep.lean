@@ -60,6 +60,48 @@ structure Good (ell : Label) (fuel B : Nat) (a0 a1 : LIOCfg) : Prop where
       (∀ i, i ≤ fuel → FlatFetch (NI.iter ell F0 i c0)) ∧
       (∀ i, i ≤ fuel → FlatFetch (NI.iter ell F1 i c1))
 
+/-- **Equal lengths of secret payloads** (the `|m0| = |m1|` side
+    condition of the IND-CCA2 game, transported to the CTA game): at
+    every reachable, low-equivalent pair of configurations about to
+    store under the same key at a label `l` whose confidentiality does
+    not flow to `ℓ`, the two payloads serialise (encode and bundle with
+    equally many signatures) to messages of equal length. -/
+def StoreLen {PKe SKe : Type} (ce : Cryptosystem Msg Msg Sig PKe SKe) (codec : Codec Msg Sig)
+    (ell : Label) (fuel : Nat) (a0 a1 : LIOCfg) : Prop :=
+  ∀ c0 c1, Reach ell fuel a0 a1 c0 c1 → NI.CfgEq ell c0 c1 → ∀ E0 E1 k v0 v1 l,
+    findRedex c0.term = some (E0, .store (.val k) (.val (.labeled v0 l))) →
+    findRedex c1.term = some (E1, .store (.val k) (.val (.labeled v1 l))) →
+    (labelLeDec c0.lcur ell && labelLeDec c0.lcur l) = true → ¬ confLe l.C ell.C →
+    ∀ (ver : Nat) (s0 s1 : List Sig), s0.length = s1.length →
+      ce.len (codec.bundle (codec.encode (v0, k, ver)) s0) =
+        ce.len (codec.bundle (codec.encode (v1, k, ver)) s1)
+
+/-- **Length-regular payload encoding** (the dissertation's implicit
+    assumption, Thm. 12 proof: "values being stored have the same type
+    and are ground values, so serialized values have the same message
+    lengths"): flat values of the same `valType`, with the same key and
+    version and equally many signatures, serialise to equal lengths. -/
+def PayLenReg {PKe SKe : Type} (ce : Cryptosystem Msg Msg Sig PKe SKe) (codec : Codec Msg Sig) :
+    Prop :=
+  ∀ (v0 v1 k : Val) (ver : Nat) (s0 s1 : List Sig), valType v0 = valType v1 →
+    NI.flat v0 = true → NI.flat v1 = true → s0.length = s1.length →
+      ce.len (codec.bundle (codec.encode (v0, k, ver)) s0) =
+        ce.len (codec.bundle (codec.encode (v1, k, ver)) s1)
+
+/-- For `Good` programs, a length-regular payload encoding gives
+    `StoreLen`: corresponding payloads are flat and of the same type. -/
+theorem storeLen_of_payLenReg {PKe SKe : Type} {ce : Cryptosystem Msg Msg Sig PKe SKe}
+    {codec : Codec Msg Sig} {ell : Label} {fuel B : Nat} {a0 a1 : LIOCfg}
+    (hgood : Good ell fuel B a0 a1) (h : PayLenReg ce codec) : StoreLen ce codec ell fuel a0 a1 := by
+  intro c0 c1 hreach heq E0 E1 k v0 v1 l hf0 hf1 hg0 _ ver s0 s1 hs
+  obtain ⟨-, -, -, fs0, fs1, -, -⟩ := hgood.h c0 c1 hreach (fun _ vd _ => vd) (fun _ vd _ => vd)
+    (fun _ _ _ => rfl) (fun _ _ _ => rfl) (fun _ _ _ _ _ _ hv => hv)
+  obtain ⟨E1', k', v1', hf1', -, -, -, hty, -, -, hgg⟩ := NI.store_redex_agree heq hf0
+  rw [hf1] at hf1'
+  cases hf1'
+  exact h v0 v1 k ver s0 s1 hty (fs0 E0 k v0 l hf0 hg0).2.1
+    (fs1 E1 k v1 l hf1 (by rw [← hgg]; exact hg0)).2.1 hs
+
 /-! ## Redex shapes and deterministic steps -/
 
 theorem storeRedex?_iff {t : Term} {E : ECtx} {k v : Val} {l : Label} :
@@ -382,11 +424,12 @@ theorem close_step (a0 a1 : LIOCfg) (fuel : Nat) (hgood : Good ell fuel B a0 a1)
 /-- **The first step of a low step**: a store (coupled through
     `serialize_rel`), or one deterministic step of each side. -/
 theorem first_rel (hE : ∀ pk m, Dist.totalWeight (ce.enc pk m) ≈ Frac.one)
-    (hS : ∀ sk m, Dist.totalWeight (sg.sign sk m) ≈ Frac.one)
+    (hlenE : EncLenReg ce) (hS : ∀ sk m, Dist.totalWeight (sg.sign sk m) ≈ Frac.one)
     (hcorr : ∀ pk sk, (pk, sk) ∈ (ce.gen n).map Prod.fst → ∀ m c,
       c ∈ (ce.enc pk m).map Prod.fst → ce.dec sk c = m)
     (hhigh : ∀ l : Label, ¬ confLe l.C ell.C → ∃ cl ∈ l.C, protectedCat adv cl = true)
     (a0 a1 : LIOCfg) (fuel : Nat) (hgood : Good ell fuel B a0 a1)
+    (hlenS : StoreLen ce codec ell fuel a0 a1)
     (c0 c1 : LIOCfg) (hist : Hist Msg (PKe × PKs)) (vers : Val → Nat)
     (ck : CK (PKe × PKs) (SKe × SKs)) (T : Tab Msg)
     (heq : NI.CfgEq ell c0 c1) (hreach : Reach ell fuel a0 a1 c0 c1) (hgen : KeysGen ce n ck)
@@ -433,8 +476,13 @@ theorem first_rel (hE : ∀ pk m, Dist.totalWeight (ce.enc pk m) ≈ Frac.one)
       by_cases hC : confLe l.C ell.C
       · left; rw [hvv hC fv]
       · right; exact hhigh l hC
-    refine Rel.bind (serialize_rel ce sg codec n adv b hE hS hcorr ck T l _ _ hgen htab hx)
-      fun x y hxy => ?_
+    have hlenB : (v0, k, vers k + 1) ≠ (v1, k, vers k + 1) → ∀ s0 s1 : List Sig,
+        s0.length = s1.length → ce.len (codec.bundle (codec.encode (v0, k, vers k + 1)) s0) =
+          ce.len (codec.bundle (codec.encode (v1, k, vers k + 1)) s1) := fun hne s0 s1 hs =>
+      hlenS c0 c1 hreach heq E0 E1 k v0 v1 l hf0 hf1 hg0
+        (fun hC => hne (by rw [hvv hC fv])) _ s0 s1 hs
+    refine Rel.bind (serialize_rel ce sg codec n adv b hE hlenE hS hcorr ck T l _ _ hgen htab hx
+      hlenB) fun x y hxy => ?_
     obtain ⟨a1, a2, a3, a4, a5, a6, a7, a8⟩ := hxy
     show Rel _ (Dist.pure _) (Dist.pure _)
     refine Rel.pure ⟨?_, rfl, a2, a4, a5, a6, a7, ?_, ?_, ?_, ?_⟩
@@ -489,12 +537,13 @@ theorem first_rel (hE : ∀ pk m, Dist.totalWeight (ce.enc pk m) ≈ Frac.one)
 /-- **One low step.**  The simulator's low step is coupled with
     `Store.lowStep` and preserves the invariant. -/
 theorem sLow_rel (hE : ∀ pk m, Dist.totalWeight (ce.enc pk m) ≈ Frac.one)
-    (hS : ∀ sk m, Dist.totalWeight (sg.sign sk m) ≈ Frac.one)
+    (hlenE : EncLenReg ce) (hS : ∀ sk m, Dist.totalWeight (sg.sign sk m) ≈ Frac.one)
     (hcorr : ∀ pk sk, (pk, sk) ∈ (ce.gen n).map Prod.fst → ∀ m c,
       c ∈ (ce.enc pk m).map Prod.fst → ce.dec sk c = m)
     (hlow : ∀ l : Label, confLe l.C ell.C → ∀ cl ∈ l.C, protectedCat adv cl = false)
     (hhigh : ∀ l : Label, ¬ confLe l.C ell.C → ∃ cl ∈ l.C, protectedCat adv cl = true)
     (a0 a1 : LIOCfg) (fuel : Nat) (hgood : Good ell fuel B a0 a1)
+    (hlenS : StoreLen ce codec ell fuel a0 a1)
     (S : List (Clause × (SKe × SKs)) → Strategy Msg (PKe × PKs))
     (hSB : ∀ keys h ext, ext ∈ (S keys h).map Prod.fst →
       ∀ m l vk, Interaction.putBits m l vk ∈ ext → l.C.length ≤ B)
@@ -522,19 +571,20 @@ theorem sLow_rel (hE : ∀ pk m, Dist.totalWeight (ce.enc pk m) ≈ Frac.one)
       Dist.pure { mid with cfg := NI.run ell (fetchVal (pairCS ce sg) codec mid) fuel mid.cfg } :=
     funext (runUntilLow_eq (pairCS ce sg) codec n ell fuel)
   rw [hrun]
-  refine Rel.bind (first_rel ce sg codec n ell adv B b hE hS hcorr hhigh a0 a1 fuel hgood c0 c1
+  refine Rel.bind (first_rel ce sg codec n ell adv B b hE hlenE hS hcorr hhigh a0 a1 fuel hgood hlenS c0 c1
     (rhist ++ ext) rvers ck T heq hreach hgen htab hB') fun x mid hm => ?_
   rw [DProg.runL_lift]
   exact Rel.pure (close_step ce sg codec n ell adv B b a0 a1 fuel hgood hlow heq sp0 sp1 hreach x mid hm)
 
 /-- **`j` low steps.** -/
 theorem sStepJ_rel (hE : ∀ pk m, Dist.totalWeight (ce.enc pk m) ≈ Frac.one)
-    (hS : ∀ sk m, Dist.totalWeight (sg.sign sk m) ≈ Frac.one)
+    (hlenE : EncLenReg ce) (hS : ∀ sk m, Dist.totalWeight (sg.sign sk m) ≈ Frac.one)
     (hcorr : ∀ pk sk, (pk, sk) ∈ (ce.gen n).map Prod.fst → ∀ m c,
       c ∈ (ce.enc pk m).map Prod.fst → ce.dec sk c = m)
     (hlow : ∀ l : Label, confLe l.C ell.C → ∀ cl ∈ l.C, protectedCat adv cl = false)
     (hhigh : ∀ l : Label, ¬ confLe l.C ell.C → ∃ cl ∈ l.C, protectedCat adv cl = true)
     (a0 a1 : LIOCfg) (fuel : Nat) (hgood : Good ell fuel B a0 a1)
+    (hlenS : StoreLen ce codec ell fuel a0 a1)
     (S : List (Clause × (SKe × SKs)) → Strategy Msg (PKe × PKs))
     (hSB : ∀ keys h ext, ext ∈ (S keys h).map Prod.fst →
       ∀ m l vk, Interaction.putBits m l vk ∈ ext → l.C.length ≤ B) :
@@ -546,9 +596,9 @@ theorem sStepJ_rel (hE : ∀ pk m, Dist.totalWeight (ce.enc pk m) ≈ Frac.one)
   | 0, x, rc, hx => Rel.pure hx
   | j + 1, x, rc, hx => by
       simp only [sStepJ, stepJ, runL_bind]
-      exact Rel.bind (sLow_rel ce sg codec n ell adv B b hE hS hcorr hlow hhigh a0 a1 fuel hgood S
-        hSB x rc hx) fun x' rc' hx' =>
-          sStepJ_rel hE hS hcorr hlow hhigh a0 a1 fuel hgood S hSB j x' rc' hx'
+      exact Rel.bind (sLow_rel ce sg codec n ell adv B b hE hlenE hS hcorr hlow hhigh a0 a1 fuel
+        hgood hlenS S hSB x rc hx) fun x' rc' hx' =>
+          sStepJ_rel hE hlenE hS hcorr hlow hhigh a0 a1 fuel hgood hlenS S hSB j x' rc' hx'
 
 end Low
 

@@ -1,18 +1,101 @@
-import MLR
+import ClioBase
 
 /-! # IND-CCA2 and the multi-key left-right CCA hybrid (Layer 2')
 
 * `OProg`, `ccaExperiment`, `ccaAdvantage`: the standard two-phase
   IND-CCA2 game with a decryption oracle (query-bounded interaction
-  trees; a phase-2 query on the challenge ciphertext is refused).
+  trees; a phase-2 query on the challenge ciphertext is refused).  The
+  challenge messages must have equal length (`cs.len`, dissertation
+  Def. 10): otherwise the experiment outputs `false` for both bits.
 * `CProg`, `cexp`, `cadv`: multi-key left-right programs with
   decryption queries; a decryption of a ciphertext previously returned
-  by a left-right query to the same key is refused.
+  by a left-right query to the same key is refused, and a left-right
+  query with messages of unequal length aborts the run (for both bits).
 * `cadv_le_mul_cStar`: the multi-key LR-CCA advantage is at most
   `K * q` times the CCA advantage of one explicit adversary `cStar`. -/
 
 namespace CCA
-open LR MLR
+
+/-! ## Generic hybrid-argument helpers -/
+
+/-- Uniform distribution on `{0, …, q-1}`. -/
+def uniformIdx (q : Nat) (hq : 0 < q) : Dist Nat :=
+  (List.range q).map fun i => (i, ⟨1, q, hq⟩)
+
+/-- Telescoping: `Σ_{i<q} P i + P q = P 0 + Σ_{i<q} P (i+1)`. -/
+theorem sum_telescope (P : Nat → Frac) : ∀ q : Nat,
+    Frac.add (Frac.sum ((List.range q).map P)) (P q) =
+      Frac.add (P 0) (Frac.sum ((List.range q).map fun i => P (i + 1)))
+  | 0 => by
+      show Frac.add Frac.zero (P 0) = Frac.add (P 0) Frac.zero
+      rw [Frac.zero_add, Frac.add_zero]
+  | q + 1 => by
+      have h : ∀ f : Nat → Frac, Frac.sum ((List.range (q + 1)).map f) =
+          Frac.add (Frac.sum ((List.range q).map f)) (f q) := fun f => by
+        rw [list_range_succ, List.map_append, Frac.sum_append]
+        show Frac.add _ (Frac.add (f q) Frac.zero) = _
+        rw [Frac.add_zero]
+      rw [h P, h fun i => P (i + 1), sum_telescope P q, Frac.add_assoc]
+
+/-- Telescoping up to `≈` over an outer index. -/
+theorem sum_tele_equiv (P a c : Nat → Frac) : ∀ K : Nat,
+    (∀ t, t < K → Frac.add (a t) (P (t + 1)) ≈ Frac.add (P t) (c t)) →
+    Frac.add (Frac.sum ((List.range K).map a)) (P K) ≈
+      Frac.add (P 0) (Frac.sum ((List.range K).map c))
+  | 0, _ => by
+      show Frac.add Frac.zero (P 0) ≈ Frac.add (P 0) Frac.zero
+      rw [Frac.zero_add, Frac.add_zero]; exact Frac.equiv_refl _
+  | K + 1, h => by
+      have hs : ∀ f : Nat → Frac, Frac.sum ((List.range (K + 1)).map f) =
+          Frac.add (Frac.sum ((List.range K).map f)) (f K) := fun f => by
+        rw [list_range_succ, List.map_append, Frac.sum_append]
+        show Frac.add _ (Frac.add (f K) Frac.zero) = _
+        rw [Frac.add_zero]
+      rw [hs a, hs c, Frac.add_assoc, ← Frac.add_assoc (P 0)]
+      exact Frac.equiv_trans (Frac.add_congr (Frac.equiv_refl _) (h K (Nat.lt_succ_self K)))
+        (Frac.equiv_trans (Frac.equiv_of_eq (Frac.add_assoc _ _ _).symm)
+          (Frac.add_congr (sum_tele_equiv P a c K fun t ht => h t (Nat.lt_succ_of_lt ht))
+            (Frac.equiv_refl _)))
+
+/-- If `a + d ≈ c + b` and `a`, `b` are within `D` of each other, so are `c`, `d`. -/
+theorem absDiff_le_of_tele' {a b c d D : Frac} (h : Frac.add a d ≈ Frac.add c b)
+    (h1 : a ≤ Frac.add b D) (h2 : b ≤ Frac.add a D) : Frac.absDiff c d ≤ D := by
+  refine Frac.absDiff_le_iff.mpr ⟨?_, ?_⟩
+  · apply Frac.add_le_add_cancel_right (p := b)
+    have h3 := Frac.le_trans (Frac.le_of_equiv (Frac.equiv_symm h))
+      (Frac.add_le_add h1 (Frac.le_refl d))
+    rw [Frac.add_assoc, Frac.add_comm b, Frac.add_comm D] at h3
+    exact h3
+  · apply Frac.add_le_add_cancel_right (p := a)
+    have h3 := Frac.le_trans (Frac.le_of_equiv h) (Frac.add_le_add (Frac.le_refl c) h2)
+    rw [Frac.add_comm a D, ← Frac.add_assoc, Frac.add_comm a d] at h3
+    exact h3
+
+/-- Undo a scaling by `w` (with inverse `Q`) inside an `absDiff` bound. -/
+theorem le_add_scaled_absDiff {Q w : Frac} (hQ : ∀ x, Frac.mul Q (Frac.mul w x) ≈ x)
+    {r r' s s' : Frac} (hr : r ≈ Frac.mul w s) (hr' : r' ≈ Frac.mul w s') :
+    s ≤ Frac.add s' (Frac.mul Q (Frac.absDiff r r')) :=
+  Frac.le_trans
+    (Frac.le_of_equiv (Frac.equiv_symm
+      (Frac.equiv_trans (Frac.mul_congr (Frac.equiv_refl Q) hr) (hQ s))))
+    (Frac.le_trans (Frac.mul_le_mul_left (Frac.le_add_absDiff r r'))
+      (Frac.le_of_equiv (Frac.equiv_trans (Frac.mul_add_equiv _ _ _)
+        (Frac.add_congr (Frac.equiv_trans (Frac.mul_congr (Frac.equiv_refl Q) hr') (hQ s'))
+          (Frac.equiv_refl _)))))
+
+/-- A negligible function times a polynomial is negligible. -/
+theorem negligible_mul_poly {f : Nat → Frac} (d : Nat) (hf : Negligible f) :
+    Negligible fun n => Frac.mul ⟨(n + 1) ^ d, 1, Nat.one_pos⟩ (f n) := by
+  intro c
+  obtain ⟨N, hN⟩ := hf (c + d)
+  refine ⟨N, fun n hn => ?_⟩
+  have h : (f n).num * (n + 1) ^ (c + d) < 1 * (f n).den := hN n hn
+  show (n + 1) ^ d * (f n).num * (n + 1) ^ c < 1 * (1 * (f n).den)
+  rw [Nat.pow_add] at h
+  calc (n + 1) ^ d * (f n).num * (n + 1) ^ c
+      = (f n).num * ((n + 1) ^ c * (n + 1) ^ d) := by ac_rfl
+    _ < 1 * (f n).den := h
+    _ = 1 * (1 * (f n).den) := by simp only [Nat.one_mul]
 
 /-! ## Oracle programs and the IND-CCA2 game -/
 
@@ -60,13 +143,18 @@ abbrev CCAAdversary (Msg Cipher PubKey : Type) (q1 q2 : Nat) :=
 
 /-- The IND-CCA2 experiment with challenge bit `b`.  Phase-1 queries
     are answered `some (dec sk c)`; phase-2 queries likewise, except
-    that a query on the challenge ciphertext is refused (`none`). -/
+    that a query on the challenge ciphertext is refused (`none`).  The
+    challenge messages must satisfy `|m0| = |m1|` (Def. 10); if they do
+    not, the adversary loses: the experiment outputs `false` whatever
+    `b` is. -/
 def ccaExperiment [DecidableEq Cipher] (cs : Cryptosystem Msg Cipher Signature PubKey PrivKey)
     {q1 q2 : Nat} (A : CCAAdversary Msg Cipher PubKey q1 q2) (n : Nat) (b : Bool) : Dist Bool :=
   Dist.bind (cs.gen n) fun k => Dist.bind (A k.1) fun P =>
     Dist.bind (orun (fun c => some (cs.dec k.2 c)) q1 P) fun x =>
-      Dist.bind (cs.enc k.1 (if b then x.2.1 else x.1)) fun c =>
-        Dist.bind (x.2.2 c) (orun (fun c' => if c' = c then none else some (cs.dec k.2 c')) q2)
+      if cs.len x.1 = cs.len x.2.1 then
+        Dist.bind (cs.enc k.1 (if b then x.2.1 else x.1)) fun c =>
+          Dist.bind (x.2.2 c) (orun (fun c' => if c' = c then none else some (cs.dec k.2 c')) q2)
+      else Dist.pure false
 
 /-- The IND-CCA2 advantage of `A` at security parameter `n`. -/
 def ccaAdvantage [DecidableEq Cipher] (cs : Cryptosystem Msg Cipher Signature PubKey PrivKey)
@@ -88,39 +176,50 @@ def CProg (Msg Cipher α : Type) : Nat → Type
     left-right queries went to key `T` so far.  `L` records the
     `(key, ciphertext)` pairs returned by left-right queries; a
     decryption query on a recorded pair is refused (`none`), any other
-    is answered by `D`. -/
-def crun [DecidableEq Cipher] (E : Nat → Msg → Dist Cipher) (D : Nat → Cipher → Option Msg)
+    is answered by `D`.  A left-right query whose messages differ in
+    length (`len`) aborts the run (empty distribution) in every hybrid. -/
+def crun [DecidableEq Cipher] (len : Msg → Nat) (E : Nat → Msg → Dist Cipher) (D : Nat → Cipher → Option Msg)
     (T : Nat) : (q : Nat) → Nat → List (Nat × Cipher) → CProg Msg Cipher α q → Dist α
   | 0, _, _, a => Dist.pure a
   | _ + 1, _, _, Sum.inl a => Dist.pure a
   | q + 1, i, L, Sum.inr (Sum.inl (j, m0, m1, k)) =>
-      Dist.bind (E j (if j < T ∨ (j = T ∧ 0 < i) then m1 else m0)) fun c =>
-        Dist.bind (k c) (crun E D T q (if j = T then i - 1 else i) ((j, c) :: L))
+      if len m0 = len m1 then
+        Dist.bind (E j (if j < T ∨ (j = T ∧ 0 < i) then m1 else m0)) fun c =>
+          Dist.bind (k c) (crun len E D T q (if j = T then i - 1 else i) ((j, c) :: L))
+      else []
   | q + 1, i, L, Sum.inr (Sum.inr (j, c, k)) =>
-      Dist.bind (k (if (j, c) ∈ L then none else D j c)) (crun E D T q i L)
+      Dist.bind (k (if (j, c) ∈ L then none else D j c)) (crun len E D T q i L)
 
 section
-variable [DecidableEq Cipher] (E : Nat → Msg → Dist Cipher) (D : Nat → Cipher → Option Msg)
+variable [DecidableEq Cipher] (len : Msg → Nat) (E : Nat → Msg → Dist Cipher)
+  (D : Nat → Cipher → Option Msg)
 
 theorem crun_lr (T q i : Nat) (L : List (Nat × Cipher)) (j : Nat) (m0 m1 : Msg)
-    (k : Cipher → Dist (CProg Msg Cipher α q)) :
-    crun E D T (q + 1) i L (Sum.inr (Sum.inl (j, m0, m1, k))) =
+    (k : Cipher → Dist (CProg Msg Cipher α q)) (hl : len m0 = len m1) :
+    crun len E D T (q + 1) i L (Sum.inr (Sum.inl (j, m0, m1, k))) =
       Dist.bind (E j (if j < T ∨ (j = T ∧ 0 < i) then m1 else m0)) fun c =>
-        Dist.bind (k c) (crun E D T q (if j = T then i - 1 else i) ((j, c) :: L)) := rfl
+        Dist.bind (k c) (crun len E D T q (if j = T then i - 1 else i) ((j, c) :: L)) :=
+  if_pos hl
+
+theorem crun_lr_ne (T q i : Nat) (L : List (Nat × Cipher)) (j : Nat) (m0 m1 : Msg)
+    (k : Cipher → Dist (CProg Msg Cipher α q)) (hl : len m0 ≠ len m1) :
+    crun len E D T (q + 1) i L (Sum.inr (Sum.inl (j, m0, m1, k))) = [] := if_neg hl
 
 theorem crun_dec (T q i : Nat) (L : List (Nat × Cipher)) (j : Nat) (c : Cipher)
     (k : Option Msg → Dist (CProg Msg Cipher α q)) :
-    crun E D T (q + 1) i L (Sum.inr (Sum.inr (j, c, k))) =
-      Dist.bind (k (if (j, c) ∈ L then none else D j c)) (crun E D T q i L) := rfl
+    crun len E D T (q + 1) i L (Sum.inr (Sum.inr (j, c, k))) =
+      Dist.bind (k (if (j, c) ∈ L then none else D j c)) (crun len E D T q i L) := rfl
 
 /-- Once the right-budget of key `T` covers all remaining queries, the
     hybrid is the next key's hybrid with budget `0`. -/
 theorem crun_full (T : Nat) : ∀ (q i : Nat) (L : List (Nat × Cipher))
-    (p : CProg Msg Cipher α q), q ≤ i → crun E D T q i L p = crun E D (T + 1) q 0 L p
+    (p : CProg Msg Cipher α q), q ≤ i → crun len E D T q i L p = crun len E D (T + 1) q 0 L p
   | 0, _, _, _, _ => rfl
   | _ + 1, _, _, Sum.inl _, _ => rfl
   | q + 1, i, L, Sum.inr (Sum.inl (j, m0, m1, k)), h => by
-      rw [crun_lr, crun_lr]
+      by_cases hl : len m0 = len m1
+      case neg => rw [crun_lr_ne _ _ _ _ _ _ _ _ _ _ _ hl, crun_lr_ne _ _ _ _ _ _ _ _ _ _ _ hl]
+      rw [crun_lr _ _ _ _ _ _ _ _ _ _ _ hl, crun_lr _ _ _ _ _ _ _ _ _ _ _ hl]
       have e1 : (if j < T ∨ (j = T ∧ 0 < i) then m1 else m0) =
           (if j < T + 1 ∨ (j = T + 1 ∧ 0 < 0) then m1 else m0) := by
         by_cases hj : j ≤ T
@@ -144,15 +243,18 @@ variable (D' : Nat → Cipher → Option Msg) (t : Nat)
 
 /-- Phase 2 of the reduction (after the challenge, which is recorded in
     `L`): left-right queries are answered right for keys `< t`, left
-    otherwise; decryptions of recorded pairs are refused, others go to
-    the CCA oracle (key `t`) or are computed with `D'`. -/
+    otherwise (unequal lengths abort); decryptions of recorded pairs are
+    refused, others go to the CCA oracle (key `t`) or are computed with
+    `D'`. -/
 def conv2 [Inhabited α] : (q F : Nat) → List (Nat × Cipher) → CProg Msg Cipher α q →
     Dist (OProg Cipher (Option Msg) α F)
   | 0, F, _, a => Dist.pure (OProg.ret a F)
   | _ + 1, F, _, Sum.inl a => Dist.pure (OProg.ret a F)
   | q + 1, F, L, Sum.inr (Sum.inl (j, m0, m1, k)) =>
-      Dist.bind (E j (if j < t then m1 else m0)) fun c =>
-        Dist.bind (k c) (conv2 q F ((j, c) :: L))
+      if len m0 = len m1 then
+        Dist.bind (E j (if j < t then m1 else m0)) fun c =>
+          Dist.bind (k c) (conv2 q F ((j, c) :: L))
+      else []
   | q + 1, F, L, Sum.inr (Sum.inr (j, c, k)) =>
       if (j, c) ∈ L then Dist.bind (k none) (conv2 q F L)
       else if j = t then
@@ -163,7 +265,8 @@ def conv2 [Inhabited α] : (q F : Nat) → List (Nat × Cipher) → CProg Msg Ci
     left-right queries to key `t` are encrypted right by the reduction
     itself, the next one is submitted as the challenge (its continuation
     is `conv2`).  If the program ends first, a dummy challenge is
-    submitted. -/
+    submitted.  A left-right query with messages of unequal length
+    aborts, so every submitted challenge has `|m0| = |m1|`. -/
 def conv1 [Inhabited Msg] [Inhabited α] (F2 : Nat) :
     (q F i : Nat) → List (Nat × Cipher) → CProg Msg Cipher α q →
       Dist (OProg Cipher (Option Msg)
@@ -172,13 +275,15 @@ def conv1 [Inhabited Msg] [Inhabited α] (F2 : Nat) :
   | _ + 1, F, _, _, Sum.inl a =>
       Dist.pure (OProg.ret (default, default, fun _ => Dist.pure (OProg.ret a F2)) F)
   | q + 1, F, i, L, Sum.inr (Sum.inl (j, m0, m1, k)) =>
-      if j = t then
-        match i with
-        | 0 => Dist.pure (OProg.ret
-            (m0, m1, fun c => Dist.bind (k c) (conv2 E D' t q F2 ((t, c) :: L))) F)
-        | i + 1 => Dist.bind (E t m1) fun c => Dist.bind (k c) (conv1 F2 q F i ((t, c) :: L))
-      else Dist.bind (E j (if j < t then m1 else m0)) fun c =>
-        Dist.bind (k c) (conv1 F2 q F i ((j, c) :: L))
+      if len m0 = len m1 then
+        if j = t then
+          match i with
+          | 0 => Dist.pure (OProg.ret
+              (m0, m1, fun c => Dist.bind (k c) (conv2 len E D' t q F2 ((t, c) :: L))) F)
+          | i + 1 => Dist.bind (E t m1) fun c => Dist.bind (k c) (conv1 F2 q F i ((t, c) :: L))
+        else Dist.bind (E j (if j < t then m1 else m0)) fun c =>
+          Dist.bind (k c) (conv1 F2 q F i ((j, c) :: L))
+      else []
   | q + 1, F, i, L, Sum.inr (Sum.inr (j, c, k)) =>
       if (j, c) ∈ L then Dist.bind (k none) (conv1 F2 q F i L)
       else if j = t then
@@ -189,38 +294,42 @@ def conv1 [Inhabited Msg] [Inhabited α] (F2 : Nat) :
 
 theorem conv2_lr [Inhabited α] (q F : Nat) (L : List (Nat × Cipher)) (j : Nat) (m0 m1 : Msg)
     (k : Cipher → Dist (CProg Msg Cipher α q)) :
-    conv2 E D' t (q + 1) F L (Sum.inr (Sum.inl (j, m0, m1, k))) =
-      Dist.bind (E j (if j < t then m1 else m0)) fun c =>
-        Dist.bind (k c) (conv2 E D' t q F ((j, c) :: L)) := rfl
+    conv2 len E D' t (q + 1) F L (Sum.inr (Sum.inl (j, m0, m1, k))) =
+      if len m0 = len m1 then
+        Dist.bind (E j (if j < t then m1 else m0)) fun c =>
+          Dist.bind (k c) (conv2 len E D' t q F ((j, c) :: L))
+      else [] := rfl
 
 theorem conv2_dec [Inhabited α] (q F : Nat) (L : List (Nat × Cipher)) (j : Nat) (c : Cipher)
     (k : Option Msg → Dist (CProg Msg Cipher α q)) :
-    conv2 E D' t (q + 1) F L (Sum.inr (Sum.inr (j, c, k))) =
-      if (j, c) ∈ L then Dist.bind (k none) (conv2 E D' t q F L)
+    conv2 len E D' t (q + 1) F L (Sum.inr (Sum.inr (j, c, k))) =
+      if (j, c) ∈ L then Dist.bind (k none) (conv2 len E D' t q F L)
       else if j = t then
-        Dist.pure (OProg.ask default c F fun r => Dist.bind (k r) (conv2 E D' t q (F - 1) L))
-      else Dist.bind (k (D' j c)) (conv2 E D' t q F L) := rfl
+        Dist.pure (OProg.ask default c F fun r => Dist.bind (k r) (conv2 len E D' t q (F - 1) L))
+      else Dist.bind (k (D' j c)) (conv2 len E D' t q F L) := rfl
 
 theorem conv1_lr [Inhabited Msg] [Inhabited α] (F2 q F i : Nat) (L : List (Nat × Cipher))
     (j : Nat) (m0 m1 : Msg) (k : Cipher → Dist (CProg Msg Cipher α q)) :
-    conv1 E D' t F2 (q + 1) F i L (Sum.inr (Sum.inl (j, m0, m1, k))) =
-      if j = t then
-        match i with
-        | 0 => Dist.pure (OProg.ret
-            (m0, m1, fun c => Dist.bind (k c) (conv2 E D' t q F2 ((t, c) :: L))) F)
-        | i + 1 => Dist.bind (E t m1) fun c =>
-            Dist.bind (k c) (conv1 E D' t F2 q F i ((t, c) :: L))
-      else Dist.bind (E j (if j < t then m1 else m0)) fun c =>
-        Dist.bind (k c) (conv1 E D' t F2 q F i ((j, c) :: L)) := rfl
+    conv1 len E D' t F2 (q + 1) F i L (Sum.inr (Sum.inl (j, m0, m1, k))) =
+      if len m0 = len m1 then
+        if j = t then
+          match i with
+          | 0 => Dist.pure (OProg.ret
+              (m0, m1, fun c => Dist.bind (k c) (conv2 len E D' t q F2 ((t, c) :: L))) F)
+          | i + 1 => Dist.bind (E t m1) fun c =>
+              Dist.bind (k c) (conv1 len E D' t F2 q F i ((t, c) :: L))
+        else Dist.bind (E j (if j < t then m1 else m0)) fun c =>
+          Dist.bind (k c) (conv1 len E D' t F2 q F i ((j, c) :: L))
+      else [] := rfl
 
 theorem conv1_dec [Inhabited Msg] [Inhabited α] (F2 q F i : Nat) (L : List (Nat × Cipher))
     (j : Nat) (c : Cipher) (k : Option Msg → Dist (CProg Msg Cipher α q)) :
-    conv1 E D' t F2 (q + 1) F i L (Sum.inr (Sum.inr (j, c, k))) =
-      if (j, c) ∈ L then Dist.bind (k none) (conv1 E D' t F2 q F i L)
+    conv1 len E D' t F2 (q + 1) F i L (Sum.inr (Sum.inr (j, c, k))) =
+      if (j, c) ∈ L then Dist.bind (k none) (conv1 len E D' t F2 q F i L)
       else if j = t then
         Dist.pure (OProg.ask (default, default, fun _ => []) c F fun r =>
-          Dist.bind (k r) (conv1 E D' t F2 q (F - 1) i L))
-      else Dist.bind (k (D' j c)) (conv1 E D' t F2 q F i L) := rfl
+          Dist.bind (k r) (conv1 len E D' t F2 q (F - 1) i L))
+      else Dist.bind (k (D' j c)) (conv1 len E D' t F2 q F i L) := rfl
 
 /-- Phase 2 of the reduction, run against the CCA oracle that refuses
     the challenge `cs`, is exactly the hybrid `(t, 0)` from the same
@@ -228,8 +337,8 @@ theorem conv1_dec [Inhabited Msg] [Inhabited α] (F2 q F i : Nat) (L : List (Nat
 theorem conv2_run [Inhabited α] (d : Cipher → Msg)
     (hD' : ∀ j c, j ≠ t → D' j c = D j c) (hDt : ∀ c, D t c = some (d c)) (cs : Cipher) :
     ∀ (q F : Nat) (L : List (Nat × Cipher)) (p : CProg Msg Cipher α q), q ≤ F → (t, cs) ∈ L →
-      Dist.bind (conv2 E D' t q F L p)
-          (orun (fun c => if c = cs then none else some (d c)) F) = crun E D t q 0 L p
+      Dist.bind (conv2 len E D' t q F L p)
+          (orun (fun c => if c = cs then none else some (d c)) F) = crun len E D t q 0 L p
   | 0, F, _, a, _, _ => by
       show Dist.bind (Dist.pure (OProg.ret a F)) _ = Dist.pure a
       rw [Dist.bind_pure_left_dist, orun_ret]
@@ -237,7 +346,10 @@ theorem conv2_run [Inhabited α] (d : Cipher → Msg)
       show Dist.bind (Dist.pure (OProg.ret a F)) _ = Dist.pure a
       rw [Dist.bind_pure_left_dist, orun_ret]
   | q + 1, F, L, Sum.inr (Sum.inl (j, m0, m1, k)), hF, hL => by
-      rw [conv2_lr, crun_lr]
+      rw [conv2_lr]
+      by_cases hl : len m0 = len m1
+      case neg => rw [if_neg hl, crun_lr_ne _ _ _ _ _ _ _ _ _ _ _ hl]; rfl
+      rw [if_pos hl, crun_lr _ _ _ _ _ _ _ _ _ _ _ hl]
       have e1 : (if j < t ∨ (j = t ∧ 0 < 0) then m1 else m0) = (if j < t then m1 else m0) := by
         by_cases hj : j < t
         · rw [if_pos (Or.inl hj), if_pos hj]
@@ -270,24 +382,30 @@ theorem conv2_run [Inhabited α] (d : Cipher → Msg)
     probabilities as the hybrid `(t, i + b)`. -/
 theorem conv1_run [Inhabited Msg] [Inhabited α] (d : Cipher → Msg)
     (hD' : ∀ j c, j ≠ t → D' j c = D j c) (hDt : ∀ c, D t c = some (d c))
-    (hE : ∀ m, Dist.totalWeight (E t m) ≈ Frac.one) (g : α → Bool) (F2 : Nat) (b : Bool) :
+    (hE : ∀ m, Dist.totalWeight (E t m) ≈ Frac.one) (g : α → Bool) (F2 : Nat) (b : Bool)
+    (Z : Dist α) :
     ∀ (q F i h : Nat) (L : List (Nat × Cipher)) (p : CProg Msg Cipher α q),
       q ≤ F → q ≤ F2 → h = i + (if b then 1 else 0) →
-      Dist.prob (Dist.bind (conv1 E D' t F2 q F i L p) fun P =>
+      Dist.prob (Dist.bind (conv1 len E D' t F2 q F i L p) fun P =>
         Dist.bind (orun (fun c => some (d c)) F P) fun x =>
-          Dist.bind (E t (if b then x.2.1 else x.1)) fun c =>
-            Dist.bind (x.2.2 c) (orun (fun c' => if c' = c then none else some (d c')) F2)) g ≈
-        Dist.prob (crun E D t q h L p) g
+          if len x.1 = len x.2.1 then
+            Dist.bind (E t (if b then x.2.1 else x.1)) fun c =>
+              Dist.bind (x.2.2 c) (orun (fun c' => if c' = c then none else some (d c')) F2)
+          else Z) g ≈
+        Dist.prob (crun len E D t q h L p) g
   | 0, F, _, _, _, a, _, _, _ => by
       show Dist.prob (Dist.bind (Dist.pure (OProg.ret _ F)) _) g ≈ Dist.prob (Dist.pure a) g
-      simp only [Dist.bind_pure_left_dist, orun_ret]
+      simp only [Dist.bind_pure_left_dist, orun_ret, ↓reduceIte]
       exact Dist.prob_bind_const (hE _)
   | _ + 1, F, _, _, _, Sum.inl a, _, _, _ => by
       show Dist.prob (Dist.bind (Dist.pure (OProg.ret _ F)) _) g ≈ Dist.prob (Dist.pure a) g
-      simp only [Dist.bind_pure_left_dist, orun_ret]
+      simp only [Dist.bind_pure_left_dist, orun_ret, ↓reduceIte]
       exact Dist.prob_bind_const (hE _)
   | q + 1, F, i, h, L, Sum.inr (Sum.inl (j, m0, m1, k)), hF, hF2, hh => by
-      rw [conv1_lr, crun_lr]
+      rw [conv1_lr]
+      by_cases hl : len m0 = len m1
+      case neg => rw [if_neg hl, crun_lr_ne _ _ _ _ _ _ _ _ _ _ _ hl]; exact Frac.equiv_refl _
+      rw [if_pos hl, crun_lr _ _ _ _ _ _ _ _ _ _ _ hl]
       by_cases hj : j = t
       · subst j
         rw [if_pos rfl]
@@ -300,17 +418,17 @@ theorem conv1_run [Inhabited Msg] [Inhabited α] (d : Cipher → Msg)
           have e2 : (if t = t then h - 1 else h) = 0 := by
             rw [if_pos rfl]; cases b <;> simp at hh <;> omega
           rw [e1, e2]
-          simp only [Dist.bind_pure_left_dist, orun_ret, Dist.bind_assoc]
+          simp only [Dist.bind_pure_left_dist, orun_ret, Dist.bind_assoc, if_pos hl]
           refine Frac.equiv_of_eq (congrArg (fun x => Dist.prob x g) ?_)
           congr 1; funext c; congr 1; funext p'
-          exact conv2_run E D D' t d hD' hDt c q F2 _ p' (by omega) (List.mem_cons_self _ _)
+          exact conv2_run len E D D' t d hD' hDt c q F2 _ p' (by omega) (List.mem_cons_self _ _)
         | succ i =>
           have e1 : (if t < t ∨ (t = t ∧ 0 < h) then m1 else m0) = m1 := by
             rw [if_pos (by cases b <;> simp at hh <;> omega)]
           rw [e1, if_pos rfl]
           simp only [Dist.bind_assoc]
           exact Dist.prob_bind_congr fun c _ => Dist.prob_bind_congr fun p' _ =>
-            conv1_run d hD' hDt hE g F2 b q F i (h - 1) _ p' (by omega) (by omega)
+            conv1_run d hD' hDt hE g F2 b Z q F i (h - 1) _ p' (by omega) (by omega)
               (by cases b <;> simp at hh ⊢ <;> omega)
       · have e1 : (if j < t ∨ (j = t ∧ 0 < h) then m1 else m0) = (if j < t then m1 else m0) := by
           by_cases hj' : j < t
@@ -319,23 +437,23 @@ theorem conv1_run [Inhabited Msg] [Inhabited α] (d : Cipher → Msg)
         rw [if_neg hj, e1, if_neg hj]
         simp only [Dist.bind_assoc]
         exact Dist.prob_bind_congr fun c _ => Dist.prob_bind_congr fun p' _ =>
-          conv1_run d hD' hDt hE g F2 b q F i h _ p' (by omega) (by omega) hh
+          conv1_run d hD' hDt hE g F2 b Z q F i h _ p' (by omega) (by omega) hh
   | q + 1, F, i, h, L, Sum.inr (Sum.inr (j, c, k)), hF, hF2, hh => by
       rw [conv1_dec, crun_dec]
       by_cases hm : (j, c) ∈ L
       · rw [if_pos hm, if_pos hm, Dist.bind_assoc]
         exact Dist.prob_bind_congr fun p' _ =>
-          conv1_run d hD' hDt hE g F2 b q F i h L p' (by omega) (by omega) hh
+          conv1_run d hD' hDt hE g F2 b Z q F i h L p' (by omega) (by omega) hh
       · rw [if_neg hm, if_neg hm]
         by_cases hj : j = t
         · subst j
           rw [if_pos rfl, Dist.bind_pure_left_dist, orun_ask _ _ _ _ _ (by omega), hDt]
           simp only [Dist.bind_assoc]
           exact Dist.prob_bind_congr fun p' _ =>
-            conv1_run d hD' hDt hE g F2 b q (F - 1) i h L p' (by omega) (by omega) hh
+            conv1_run d hD' hDt hE g F2 b Z q (F - 1) i h L p' (by omega) (by omega) hh
         · rw [if_neg hj, hD' j c hj, Dist.bind_assoc]
           exact Dist.prob_bind_congr fun p' _ =>
-            conv1_run d hD' hDt hE g F2 b q F i h L p' (by omega) (by omega) hh
+            conv1_run d hD' hDt hE g F2 b Z q F i h L p' (by omega) (by omega) hh
 
 end
 
@@ -366,11 +484,12 @@ def decO (cs : Cryptosystem Msg Cipher Signature PubKey PrivKey) :
   | _ :: l, j + 1, c => decO cs l j c
 
 /-- The multi-key LR-CCA experiment in hybrid `(T, i)` (see `crun`):
-    `(0, 0)` is all-left, `(K, 0)` is all-right. -/
+    `(0, 0)` is all-left, `(K, 0)` is all-right.  Left-right queries
+    must offer messages of equal `cs.len`. -/
 def cexp [DecidableEq Cipher] (cs : Cryptosystem Msg Cipher Signature PubKey PrivKey) (K : Nat)
     {q : Nat} (A : List PubKey → Dist (CProg Msg Cipher Bool q)) (n T i : Nat) : Dist Bool :=
   Dist.bind (genKeys cs n K) fun keys =>
-    Dist.bind (A (keys.map Prod.fst)) (crun (encO cs keys) (decO cs keys) T q i [])
+    Dist.bind (A (keys.map Prod.fst)) (crun cs.len (encO cs keys) (decO cs keys) T q i [])
 
 /-- Multi-key LR-CCA advantage: all-left versus all-right. -/
 def cadv [DecidableEq Cipher] (cs : Cryptosystem Msg Cipher Signature PubKey PrivKey) (K : Nat)
@@ -457,7 +576,7 @@ def redTI [Inhabited Msg] [DecidableEq Cipher]
   fun pk => Dist.bind (genKeys cs n t) fun pre =>
     Dist.bind (genKeys cs n (K - 1 - t)) fun post =>
       Dist.bind (A ((pre ++ (pk, none) :: post).map Prod.fst))
-        (conv1 (encO cs (pre ++ (pk, none) :: post)) (decO cs (pre ++ (pk, none) :: post))
+        (conv1 cs.len (encO cs (pre ++ (pk, none) :: post)) (decO cs (pre ++ (pk, none) :: post))
           t q q q i [])
 
 /-- The single CCA adversary: pick a key slot `t` and a hybrid index
@@ -489,11 +608,11 @@ theorem prob_cca_redTI [Inhabited Msg] [DecidableEq Cipher]
   refine Dist.prob_bind_congr fun p _ => ?_
   have ho : encO cs (pre ++ (k.1, none) :: post) t = cs.enc k.1 := by
     rw [← hpre]; exact encO_at _ _ _ _ _
-  have h := conv1_run (encO cs (pre ++ (k.1, none) :: post))
+  have h := conv1_run cs.len (encO cs (pre ++ (k.1, none) :: post))
     (decO cs (pre ++ (k.1, some k.2) :: post)) (decO cs (pre ++ (k.1, none) :: post)) t
     (cs.dec k.2) (fun j c hj => decO_ne cs k.1 none (some k.2) post pre j c (hpre ▸ hj))
     (fun c => by rw [← hpre]; exact decO_at cs k.1 post k.2 c pre)
-    (by rw [ho]; exact hE _) (fun b => b) q b q q i _ [] p (Nat.le_refl _) (Nat.le_refl _) rfl
+    (by rw [ho]; exact hE _) (fun b => b) q b (Dist.pure false) q q i _ [] p (Nat.le_refl _) (Nat.le_refl _) rfl
   rw [ho] at h; exact h
 
 /-- The CCA experiment of a uniform mixture of adversaries is the
@@ -555,7 +674,7 @@ theorem cadv_le_mul_cStar [Inhabited Msg] [DecidableEq Cipher]
         show Dist.prob (cexp cs K A n t q) _ = Dist.prob (cexp cs K A n (t + 1) 0) _
         unfold cexp
         congr 2; funext keys; congr 1; funext p
-        exact crun_full _ _ t q q [] p (Nat.le_refl q)
+        exact crun_full _ _ _ t q q [] p (Nat.le_refl q)
       rw [← hq']
       exact Frac.equiv_of_eq (sum_telescope (H t) q)
   have h0 := hr false

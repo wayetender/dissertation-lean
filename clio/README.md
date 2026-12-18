@@ -39,38 +39,53 @@ bits; it must guess which input ran.
   an explicit adversary, where K bounds the protected categories and
   q the encryption and decryption queries (both polynomial in the
   run length). `Sim.cta_negligible` is the asymptotic form.
-- `TypingHigh.cta_le_cca_typedHigh`: the same bound with the
-  program condition given by a decidable type checker. Programs may
-  compute on secrets inside `toLabeled` blocks.
+- `Typing.cta_le_cca_typed`: the same bound with the program
+  condition given by a decidable type checker. Programs may compute
+  on secrets inside `toLabeled` blocks.
 - Hypotheses: weight-one generation, encryption and signing;
   decryption correctness; honest and adversary principals disjoint,
   adversary principals hold their keys; well-typed programs; a bound
-  on how many categories a label names. `Sim.Example.hyps_satisfiable`
-  instantiates them all.
+  on how many categories a label names; and equal lengths: the
+  scheme's ciphertext length depends only on the plaintext length
+  (`EncLenReg`), and the two runs store payloads of equal length
+  (`ChoiceLen`, or `PayLenReg` for the typed form).
+  `Sim.Example.hyps_satisfiable_len` instantiates them all with a
+  non-constant length function.
 
 **Theorem 5.4 (leveraged forgery).** A high-integrity first phase,
 then a low-integrity second phase that sees the first phase's trace.
 
-- `Forgery.lf_le_euf`: the probability that the second phase yields
-  a valid p-integrity entry whose signed payload was never signed in
-  the first phase is ≤ the EUF-CMA advantage of an explicit forger,
-  exactly, with no scheme assumptions. Hypotheses: p is not an
-  adversary principal; the second-phase program contains no run-time
-  `comp` node. `Forgery.leveraged_forgery` is the asymptotic form.
+- `Forgery.lfP_le_euf`: the probability that the second phase yields
+  a valid entry whose label has an integrity clause ⊆ {p} and whose
+  signed payload was never signed under that clause in the first
+  phase is ≤ the sum of the EUF-CMA advantages of two explicit
+  forgers, one for the category {p} and one for the empty category,
+  with no scheme assumptions. Hypotheses: p is not an adversary
+  principal; the second-phase program contains no run-time `comp`
+  node. `Forgery.leveraged_forgery` is the asymptotic form.
 
 ## Relation to the dissertation
+
+| Here | Dissertation |
+|---|---|
+| CCA game (`CCA.ccaExperiment`) | Definition 10 (printed with CPA), p. 79 |
+| CTA game (`Store.ctaExp`) | Definition 11, p. 80 |
+| Theorem 5.3 | Theorem 12 (CTA Security), p. 81 |
+| Theorem 5.4 | Theorem 13 (Leveraged Forgery), p. 84 |
+| `Store.lean` | App. C.1.7–C.1.8 |
+
+The theorem numbers 5.3 and 5.4 are those of the CCS 2017 paper.
 
 - **Store semantics.** `Store.lean` follows App. C.1.7: one key pair
   per category, labels stored in cleartext next to the ciphertext,
   signatures over (value, key, version), and fetch checking the
-  stored label against the requested one. `Leak.lean` shows why the
-  label must be bound to the entry: a store that does not bind it leaks the secret
-  with advantage 1.
+  stored label against the requested one.
 - **Arbitrary adversary writes.** The interaction grammar lets the
   adversary write arbitrary bits to the store, so the honest program
   may decrypt adversary-chosen ciphertexts. The security assumption
-  is therefore IND-CCA2, matching the dissertation's assumption of a
-  CCA-secure scheme.
+  is IND-CCA2. The dissertation prints Definition 10 and Theorem 12
+  with CPA security; that is a small mistake in the dissertation, and
+  IND-CCA2 is the intended assumption.
 - **Separate keys for signing and encryption.** IND-CCA2 says nothing
   about signatures made with the same key pair, so the store scheme
   is a pair of an encryption scheme and a signature scheme
@@ -81,29 +96,42 @@ then a low-integrity second phase that sees the first phase's trace.
   re-encrypting an existing p-integrity entry under another
   confidentiality label gives a new valid bitstring. Freshness is
   therefore stated over the signed payload.
+- **Category keys.** In C.1.7 a category's private key is encrypted
+  to each member's principal key and the entry is signed. Here the
+  category keystore lives in the configuration, the adversary is
+  handed the keys of categories it belongs to, and category-key
+  entries written by the adversary are ignored.
+- **Keystores.** Theorem 5.3 requires every adversary principal to
+  hold its private key; the dissertation also allows principals
+  known only by public key.
+- **Strategies and fuel.** The adversary's strategy maps each history
+  to a distribution of interactions, rather than acting on whole
+  distributions, and each high excursion is cut off after `fuel`
+  steps.
+- **Lengths.** Definition 11 has no length condition; the proof of
+  Theorem 12 assumes that values of the same type serialize to the
+  same length. `PayLenReg` states that assumption on the codec. It
+  holds only for length functions that ignore the size of strings and
+  pairs, because low equivalence compares values only up to a coarse
+  type (`Example.not_payLenReg`); `ChoiceLen` has no such limit.
 - **Typing.** The program hypothesis is a decidable type checker
-  (`TypingHigh`). Inside a `toLabeled` block, code is first-order and
-  cannot store, fetch, relabel or nest blocks.
-
-The deterministic core is proved outright in
-[`Clio.lean`](Clio.lean): the label lattice, keystores, the floor
-invariant, the deterministic core of Theorem 5.4, and the crypto
-round trip.
+  (`Typing`). Inside a `toLabeled` block, code may nest blocks,
+  create labeled values, fetch, and use higher-order functions whose
+  function-typed parameters are used at most once. It may not store,
+  lower the clearance or use `fix`.
 
 ## Layout
 
 | File | Content |
 |---|---|
 | `ClioBase.lean` | Frac, Dist, negligible, Cryptosystem, labels, keystores, LIO terms and steps |
-| `LR`, `MLR`, `CCA` | left-right hybrids: CPA single-key, CPA multi-key, multi-key with decryption oracle |
+| `CCA` | IND-CCA2 game and the multi-key left-right hybrid with a decryption oracle |
 | `Store` | corrected store model (C.1.7), kernel strategies, CTA experiment |
 | `NI` | lock-step noninterference |
 | `Prog`, `Sim`, `SimProof`, `SimStep`, `Headline` | simulator and the Theorem 5.3 reduction |
-| `Typing`, `TypingHigh` | type checker implying the program condition |
+| `Typing` | type checker implying the program condition |
 | `EUF`, `Forgery`, `ForgeryThm`, `ForgeryEx` | EUF-CMA game and Theorem 5.4 |
 | `Example` | satisfiability witnesses |
-| `Leak` | a store that does not bind labels to entries leaks (advantage 1) |
-| `Clio.lean` | deterministic core (standalone) |
 
 ## Checking it
 

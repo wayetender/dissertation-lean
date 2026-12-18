@@ -11,7 +11,8 @@ A convenient front end to `CCA.CProg`:
   monadic code without query-budget bookkeeping.
 * `runL`: the *lazy* semantics with challenge bit `b`: a key request
   samples `gen` on the spot; a left-right query encrypts the left or
-  right plaintext according to `b`; a decryption of a ciphertext
+  right plaintext according to `b`, and aborts (for both `b`) if the
+  two plaintexts differ in length; a decryption of a ciphertext
   returned by a left-right query (for that key) is refused.
 * `toC`: compilation to a `CCA.CProg` over a pool of `K` pregenerated
   public keys and a query budget `q`.
@@ -151,8 +152,10 @@ def runL : Prog PKe Msg α → Keys PKe SKe → List (Nat × Msg) →
   | .samp d k, keys, L => Dist.bind d fun x => runL (k x) keys L
   | .key k, keys, L => Dist.bind (ce.gen n) fun kp =>
       runL (k keys.length kp.1) (keys ++ [(kp.1, some kp.2)]) L
-  | .lr j m0 m1 k, keys, L => Dist.bind (encO ce keys j (if b then m1 else m0)) fun c =>
-      runL (k c) keys ((j, c) :: L)
+  | .lr j m0 m1 k, keys, L =>
+      if ce.len m0 = ce.len m1 then
+        Dist.bind (encO ce keys j (if b then m1 else m0)) fun c => runL (k c) keys ((j, c) :: L)
+      else []
   | .dec j c k, keys, L => runL (k (decQ ce keys L j c)) keys L
 
 theorem runL_bind (p : Prog PKe Msg α) (f : α → Prog PKe Msg β) :
@@ -168,8 +171,10 @@ theorem runL_bind (p : Prog PKe Msg α) (f : α → Prog PKe Msg β) :
       intro keys L; simp only [Prog.bind, runL, Dist.bind_assoc]
       congr 1; funext x; exact ih _ _ _ L
   | lr j m0 m1 k ih =>
-      intro keys L; simp only [Prog.bind, runL, Dist.bind_assoc]
-      congr 1; funext x; exact ih x keys _
+      intro keys L; simp only [Prog.bind, runL]
+      split
+      · rw [Dist.bind_assoc]; congr 1; funext x; exact ih x keys _
+      · rfl
   | dec j c k ih => intro keys L; simp only [Prog.bind, runL]; exact ih _ keys L
 
 /-- The `CProg` that returns `a`. -/
@@ -211,14 +216,14 @@ def runP (keys : Keys PKe SKe) : Prog PKe Msg α → Nat → List (Nat × Msg) �
       | some kp => runP keys (k idx kp.1) (idx + 1) L
       | none => []
   | .lr j m0 m1 k, idx, L =>
-      if j < idx then
+      if j < idx ∧ ce.len m0 = ce.len m1 then
         Dist.bind (encO ce keys j (if b then m1 else m0)) fun c => runP keys (k c) idx ((j, c) :: L)
       else []
   | .dec j c k, idx, L =>
       if j < idx then runP keys (k (decQ ce keys L j c)) idx L else runP keys (k none) idx L
 
-theorem crun_ret (E : Nat → Msg → Dist Msg) (D : Nat → Msg → Option Msg) (T : Nat) (a : α) :
-    ∀ (q i : Nat) (L : List (Nat × Msg)), crun E D T q i L (cret a q) = Dist.pure a
+theorem crun_ret (len : Msg → Nat) (E : Nat → Msg → Dist Msg) (D : Nat → Msg → Option Msg) (T : Nat) (a : α) :
+    ∀ (q i : Nat) (L : List (Nat × Msg)), crun len E D T q i L (cret a q) = Dist.pure a
   | 0, _, _ => rfl
   | _ + 1, _, _ => rfl
 
@@ -229,7 +234,7 @@ theorem toC_run (keys : Keys PKe SKe) (T : Nat)
     (hT : ∀ j, j < keys.length → ((j < T ∨ (j = T ∧ 0 < 0)) ↔ b = true)) :
     ∀ (p : Prog PKe Msg α) (idx q : Nat) (L : List (Nat × Msg)), idx ≤ keys.length →
       Prog.QB p q →
-      Dist.bind (toC p (keys.map Prod.fst) idx q) (crun (encO ce keys) (decO ce keys) T q 0 L) =
+      Dist.bind (toC p (keys.map Prod.fst) idx q) (crun ce.len (encO ce keys) (decO ce keys) T q 0 L) =
         runP ce b keys p idx L := by
   intro p
   induction p with
@@ -262,7 +267,10 @@ theorem toC_run (keys : Keys PKe SKe) (T : Nat)
         rename_i q0
         simp only [toC, runP]
         by_cases hj : j < idx
-        · rw [if_pos hj, if_pos hj, Dist.bind_pure_left_dist, crun_lr]
+        · rw [if_pos hj, Dist.bind_pure_left_dist]
+          by_cases hl : ce.len m0 = ce.len m1
+          case neg => rw [crun_lr_ne _ _ _ _ _ _ _ _ _ _ _ hl, if_neg (fun h => hl h.2)]
+          rw [if_pos ⟨hj, hl⟩, crun_lr _ _ _ _ _ _ _ _ _ _ _ hl]
           have e1 : (if j < T ∨ (j = T ∧ 0 < 0) then m1 else m0) = (if b then m1 else m0) := by
             have := hT j (by omega)
             cases b
@@ -271,7 +279,7 @@ theorem toC_run (keys : Keys PKe SKe) (T : Nat)
           have e2 : (if j = T then 0 - 1 else 0) = 0 := by split <;> rfl
           rw [e1, e2]
           congr 1; funext c; exact ih c idx q0 _ hi (h c)
-        · rw [if_neg hj, if_neg hj]; rfl
+        · rw [if_neg hj, if_neg (fun h => hj h.1)]; rfl
   | dec j c k ih =>
       intro idx q L hi hq
       cases hq with
@@ -361,11 +369,17 @@ theorem runP_runL (hG : Dist.totalWeight (ce.gen n) ≈ Frac.one) (F : α → Di
       cases hk with
       | lr h =>
         simp only [runP, runL]
+        by_cases hl : ce.len m0 = ce.len m1
+        case neg =>
+          simp only [if_neg hl, if_neg (fun h : j < pre.length ∧ _ => hl h.2), prob_nil_bind]
+          exact Dist.prob_bind_const (weight_genKeys ce n hG m)
         by_cases hj : j < pre.length
-        · simp only [if_pos hj, encO_append_lt ce _ pre j _ hj, Dist.bind_assoc]
+        · simp only [if_pos hl, if_pos (And.intro hj hl), encO_append_lt ce _ pre j _ hj,
+            Dist.bind_assoc]
           refine Frac.equiv_trans (prob_bind_comm2216 _ _ _) ?_
           exact Dist.prob_bind_congr fun c _ => ih c m (h c) pre _
-        · simp only [if_neg hj, encO_ge ce pre j _ (by omega), prob_nil_bind]
+        · simp only [if_pos hl, if_neg (fun h : j < pre.length ∧ _ => hj h.1),
+            encO_ge ce pre j _ (by omega), prob_nil_bind]
           exact Dist.prob_bind_const (weight_genKeys ce n hG m)
   | dec j c k ih =>
       intro m hk pre L

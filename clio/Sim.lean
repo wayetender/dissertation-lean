@@ -44,6 +44,15 @@ def pairCS (ce : Cryptosystem Msg Msg Sig PKe SKe) (sg : Cryptosystem Msg Msg Si
   verify := fun pk m s => sg.verify pk.2 m s
   len := ce.len
 
+/-- **Length-regular encryption**: under one public key, plaintexts of
+    equal length have ciphertexts of equal length.  Needed because a
+    payload may be encrypted under unprotected (adversary-readable)
+    categories before the first protected one, so the simulator's
+    left-right query is on two such ciphertexts. -/
+def EncLenReg (ce : Cryptosystem Msg Msg Sig PKe SKe) : Prop :=
+  ∀ pk m0 m1 c0 c1, ce.len m0 = ce.len m1 → c0 ∈ (ce.enc pk m0).map Prod.fst →
+    c1 ∈ (ce.enc pk m1).map Prod.fst → ce.len c0 = ce.len c1
+
 /-- A simulator category key: the public key, the signing key, and
     either the decryption key or the index of a challenge key. -/
 abbrev SKey (PKe SKe PKs SKs : Type) := (PKe × PKs) × (SKs × (SKe ⊕ Nat))

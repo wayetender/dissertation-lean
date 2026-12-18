@@ -7,7 +7,13 @@ The program `λx. store "k" x` — store the (secret) input — satisfies
 chooses it, with any guesser and any strategy writing labels of at most
 `B` categories, satisfies `Sim.ChoiceOK`.  `secretStore_le_cca`
 instantiates the headline theorem for the secret bit at label `{p}`
-against the adversary principal `a` (the labels of `Store.Regress`). -/
+against the adversary principal `a` (the labels of `Store.Regress`).
+
+The equal-length hypotheses (`EncLenReg`, `ChoiceLen`) are witnessed
+twice: `hyps_satisfiable` for any codec with the constant length, and
+`hyps_satisfiable_len` for a codec with a faithful length function
+(string lengths count), for which the two secret bits serialise to equal
+lengths although `PayLenReg` fails (`not_payLenReg`). -/
 
 namespace Sim.Example
 open OP Store CCA Sim
@@ -82,6 +88,13 @@ theorem Sh_nofetch {c : LIOCfg} (h : Sh lc lr v l c) : FlatFetch c := by
   rcases h with rfl | rfl | rfl | rfl <;>
     simp [findRedex, isRedex, findRedexInner, isValue, prog] at hf
 
+theorem Sh_reach {ell : Label} {fuel : Nat} {lc lr : Label} {v0 v1 : Val} {l : Label}
+    {c0 c1 : LIOCfg} (h : Reach ell fuel ⟨lc, lr, .app prog (.val (.labeled v0 l))⟩
+      ⟨lc, lr, .app prog (.val (.labeled v1 l))⟩ c0 c1) : Sh lc lr v0 l c0 ∧ Sh lc lr v1 l c1 := by
+  induction h with
+  | init => exact ⟨.inl rfl, .inl rfl⟩
+  | step _ F0 F1 _ _ _ ih => exact ⟨Sh_run F0 fuel (Sh_step F0 ih.1), Sh_run F1 fuel (Sh_step F1 ih.2)⟩
+
 /-- **`prog` is `Good`** from any low starting label, for flat inputs
     and a label of at most `B` categories. -/
 theorem storeProg_good (ell : Label) (fuel B : Nat) (lc lr : Label)
@@ -89,14 +102,8 @@ theorem storeProg_good (ell : Label) (fuel B : Nat) (lc lr : Label)
     (hf1 : NI.flat v1 = true) (hsz : l.I.length + l.C.length ≤ B) :
     Good ell fuel B ⟨lc, lr, .app prog (.val (.labeled v0 l))⟩
       ⟨lc, lr, .app prog (.val (.labeled v1 l))⟩ := by
-  have reach : ∀ c0 c1, Reach ell fuel ⟨lc, lr, .app prog (.val (.labeled v0 l))⟩
-      ⟨lc, lr, .app prog (.val (.labeled v1 l))⟩ c0 c1 → Sh lc lr v0 l c0 ∧ Sh lc lr v1 l c1 := by
-    intro c0 c1 h
-    induction h with
-    | init => exact ⟨.inl rfl, .inl rfl⟩
-    | step _ F0 F1 _ _ _ ih => exact ⟨Sh_run F0 fuel (Sh_step F0 ih.1), Sh_run F1 fuel (Sh_step F1 ih.2)⟩
   refine ⟨fun c0 c1 hr F0 F1 _ _ _ => ?_⟩
-  obtain ⟨h0, h1⟩ := reach c0 c1 hr
+  obtain ⟨h0, h1⟩ := Sh_reach hr
   refine ⟨?_, ?_, ?_, ?_, ?_, fun i _ => Sh_nofetch (Sh_iter F0 i h0),
     fun i _ => Sh_nofetch (Sh_iter F1 i h1)⟩
   · intro i j E E' l1 l3 l2 w0 w1 _ _ _ ht _
@@ -125,7 +132,8 @@ def secretStore {Msg PK SK : Type} (S : List (Clause × SK) → Strategy Msg PK)
     scheme `ce` (weight-one `gen`/`enc`, correct decryption), signature
     scheme `sg` (weight-one `sign`), adversary key pair for `a`, honest
     principal `p`, strategy writing labels of at most three
-    confidentiality categories, and guesser. -/
+    confidentiality categories, and guesser — provided encryption is
+    length-regular and the two bits serialise to equal lengths. -/
 theorem secretStore_le_cca {Msg Sig PKe SKe PKs SKs : Type} [DecidableEq Msg] [Inhabited Msg]
     (ce : Cryptosystem Msg Msg Sig PKe SKe) (sg : Cryptosystem Msg Msg Sig PKs SKs)
     (codec : Codec Msg Sig) (pka : PKe × PKs) (ska : SKe × SKs)
@@ -137,7 +145,11 @@ theorem secretStore_le_cca {Msg Sig PKe SKe PKs SKs : Type} [DecidableEq Msg] [I
     (hcorr : ∀ pk sk, (pk, sk) ∈ (ce.gen n).map Prod.fst → ∀ m c,
       c ∈ (ce.enc pk m).map Prod.fst → ce.dec sk c = m)
     (hSB : ∀ keys h ext, ext ∈ (S keys h).map Prod.fst →
-      ∀ m l vk, Interaction.putBits m l vk ∈ ext → l.C.length ≤ 3) :
+      ∀ m l vk, Interaction.putBits m l vk ∈ ext → l.C.length ≤ 3)
+    (hlenE : EncLenReg ce)
+    (hlenB : ∀ (k : Val) (ver : Nat) (s0 s1 : List Sig), s0.length = s1.length →
+      ce.len (codec.bundle (codec.encode (.bool false, k, ver)) s0) =
+        ce.len (codec.bundle (codec.encode (.bool true, k, ver)) s1)) :
     ctaAdv (pairCS ce sg) codec [("a", (pka, some ska))] (secretStore S G) ["p"] j fuel n ≤
       Frac.mul ⟨(j * 3 + 1) * (j * qLow fuel 3 + 1), 1, Nat.one_pos⟩
         (ccaAdvantage ce (cStar ce (j * 3 + 1)
@@ -145,6 +157,14 @@ theorem secretStore_le_cca {Msg Sig PKe SKe PKs SKs : Type} [DecidableEq Msg] [I
             j fuel 3 n) pks 0 (j * qLow fuel 3 + 1))
           (Nat.succ_pos _) (Nat.succ_pos _) n) n) := by
   refine cta_le_cca ce sg codec _ _ _ j fuel 3 n hG hE hS hcorr (by simp [domPrins]) (by simp) ?_
+    hlenE ?_
+  case refine_2 =>
+    intro P' _ ch hch c0 c1 hr _ E0 E1 k v0 v1 l hf0 hf1 _ _ ver s0 s1 hs
+    have := mem_pure hch; subst this
+    obtain ⟨h0, h1⟩ := Sh_reach hr
+    obtain ⟨rfl, rfl, -⟩ := Sh_store h0 hf0
+    obtain ⟨-, rfl, -⟩ := Sh_store h1 hf1
+    exact hlenB _ _ _ _ hs
   intro P' hP' ch hch
   have := mem_pure hch; subst this
   -- the generated keystore is `[("p", (pk, some sk))]`
@@ -166,14 +186,15 @@ theorem secretStore_le_cca {Msg Sig PKe SKe PKs SKs : Type} [DecidableEq Msg] [I
       decide
     exact storeProg_good _ fuel 3 _ _ hlow _ _ lh rfl rfl (by decide)
 
-/-- A trivial (insecure, but weight-one and correct) scheme. -/
-def idCS (Msg : Type) : Cryptosystem Msg Msg Unit Unit Unit where
+/-- A trivial (insecure, but weight-one and correct) scheme, with an
+    arbitrary length function. -/
+def idCS (Msg : Type) (len : Msg → Nat := fun _ => 0) : Cryptosystem Msg Msg Unit Unit Unit where
   gen := fun _ => Dist.pure ((), ())
   enc := fun _ m => Dist.pure m
   dec := fun _ c => c
   sign := fun _ _ => Dist.pure ()
   verify := fun _ _ _ => true
-  len := fun _ => 0
+  len := len
 
 /-- **All hypotheses of the headline theorem hold together**: with the
     trivial scheme and the silent strategy, `secretStore_le_cca` has no
@@ -192,9 +213,71 @@ theorem hyps_satisfiable {Msg : Type} [DecidableEq Msg] [Inhabited Msg] (codec :
     (fun _ _ => Frac.equiv_refl _) (fun _ _ => Frac.equiv_refl _)
     (fun _ _ _ m c hc => mem_pure hc)
     (fun _ _ ext hext m l vk hm => by have := mem_pure hext; subst this; cases hm)
+    (fun _ _ _ _ _ _ _ _ => rfl) (fun _ _ _ _ _ => rfl)
+
+/-! ## A witness with a faithful length function -/
+
+/-- Messages of a transparent codec: payloads and signed bundles. -/
+inductive LM where
+  | pay : Val × Val × Nat → LM
+  | bun : LM → List Unit → LM
+  deriving DecidableEq
+
+instance : Inhabited LM := ⟨.pay (.unit, .unit, 0)⟩
+
+/-- Size of a value: strings count their characters. -/
+def vsize : Val → Nat
+  | .unit => 1
+  | .bool _ => 1
+  | .str s => s.length
+  | .pair a b => vsize a + vsize b
+  | .labeled v _ => vsize v
+
+/-- Length: value and key sizes, a fixed-width version, one unit per signature. -/
+def LM.len : LM → Nat
+  | .pay x => vsize x.1 + vsize x.2.1 + 8
+  | .bun m ss => m.len + ss.length
+
+def lenCodec : Codec LM Unit where
+  encode := .pay
+  decode := fun m => match m with | .pay x => some x | _ => none
+  decode_encode := fun _ => rfl
+  bundle := .bun
+  unbundle := fun m => match m with | .bun m ss => some (m, ss) | _ => none
+  unbundle_bundle := fun _ _ => rfl
+
+theorem idCS_encLenReg {Msg : Type} (len : Msg → Nat) : EncLenReg (idCS Msg len) :=
+  fun _ _ _ _ _ h h0 h1 => by rw [mem_pure h0, mem_pure h1]; exact h
+
+/-- **All hypotheses hold together for a length function that is not
+    constant**: the two secret bits have equal size, so `ChoiceLen`
+    holds for `secretStore`. -/
+theorem hyps_satisfiable_len
+    (G : List (Clause × (Unit × Unit)) → Hist LM (Unit × Unit) → Dist Bool) (j fuel n : Nat) :
+    ctaAdv (pairCS (idCS LM LM.len) (idCS LM)) lenCodec [("a", (((), ()), some ((), ())))]
+        (secretStore (fun _ _ => Dist.pure []) G) ["p"] j fuel n ≤
+      Frac.mul ⟨(j * 3 + 1) * (j * qLow fuel 3 + 1), 1, Nat.one_pos⟩
+        (ccaAdvantage (idCS LM LM.len) (cStar (idCS LM LM.len) (j * 3 + 1)
+          (fun pks => toC (simProg (idCS LM LM.len) (idCS LM) lenCodec
+            [("a", (((), ()), some ((), ())))] (secretStore (fun _ _ => Dist.pure []) G) ["p"]
+            j fuel 3 n) pks 0 (j * qLow fuel 3 + 1))
+          (Nat.succ_pos _) (Nat.succ_pos _) n) n) :=
+  secretStore_le_cca (idCS LM LM.len) (idCS LM) lenCodec _ _ _ G j fuel n (Frac.equiv_refl _)
+    (fun _ _ => Frac.equiv_refl _) (fun _ _ => Frac.equiv_refl _)
+    (fun _ _ _ m c hc => mem_pure hc)
+    (fun _ _ ext hext m l vk hm => by have := mem_pure hext; subst this; cases hm)
+    (idCS_encLenReg _) (fun k ver s0 s1 hs => congrArg (vsize (.bool false) + vsize k + 8 + ·) hs)
+
+/-- With a faithful length, the type-level regularity `PayLenReg` fails
+    (strings of different lengths have the same `valType`): it forces a
+    length function that ignores the size of strings and pairs. -/
+theorem not_payLenReg : ¬ PayLenReg (idCS LM LM.len) lenCodec := fun h =>
+  absurd (h (.str "") (.str "a") .unit 0 [] [] rfl rfl rfl rfl) (by decide)
 
 end Sim.Example
 
 #print axioms Sim.Example.storeProg_good
 #print axioms Sim.Example.secretStore_le_cca
 #print axioms Sim.Example.hyps_satisfiable
+#print axioms Sim.Example.hyps_satisfiable_len
+#print axioms Sim.Example.not_payLenReg
