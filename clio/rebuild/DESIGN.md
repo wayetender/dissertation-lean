@@ -131,3 +131,11 @@ programs). Model findings to fix in Layer 4b: stored payloads and keys
 must be flat (no nested labeled values), as Clio's ground-value typing
 requires; otherwise a nested secret is encrypted only for the outer
 label.
+
+## Layer 2′ status (CCA.lean)
+Multi-key left-right hybrid with a decryption oracle, proved: `cadv_le_mul_cStar` bounds the
+multi-key LR-CCA advantage by `K * q` times the IND-CCA2 advantage of one explicit adversary
+`cStar` (random key slot, random hybrid index; own-key decryptions answered with generated
+secret keys, challenge key via the CCA oracle; ciphertexts returned by LR queries are refused
+per key). Hypotheses: encryption has weight 1, `Inhabited Msg`, `DecidableEq Cipher`.
+`q` counts LR and decryption queries together.
