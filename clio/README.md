@@ -145,3 +145,60 @@ Mathlib, no Lake. Then:
 It builds every file in dependency order and finishes with
 `Theorems.lean`. `ClioBase.lean` takes about a minute and
 `Store.lean` needs about 9 GB of memory; the rest take seconds.
+
+## Two small examples
+
+### Why Theorem 5.3 needs IND-CCA2
+
+[`CpaVsCca.lean`](CpaVsCca.lean) runs this program in the store model:
+
+```
+λ s. store k s;                 -- s : ⟨bool : {p}⟩, the secret
+     x ← fetch k2 ⟨"" : lf⟩;     -- lf: confidentiality p, trivial integrity
+     store k3 x                  -- copy the record to k3
+```
+
+It passes the type checker and never unlabels anything; it copies a
+`p`-confidential record from one key to another. The scheme is IND-CPA
+but not IND-CCA2: decrypting a special `probe` ciphertext returns the
+private key, and encrypting a payload that holds the encryption key's
+own private key outputs it in the clear.
+
+1. The adversary writes `probe` at `k2` with label `lf`. The label is
+   stored in the clear, and `lf` has no integrity categories, so no
+   signature is needed.
+2. The fetch decrypts the probe with `p`'s category key and gets `p`'s
+   private key, packaged as a valid record for `k2`.
+3. `store k3 x` re-encrypts it under `p`'s key, which puts the key in
+   the clear at `k3`.
+4. The adversary reads the key and decrypts the secret at `k`.
+
+The CTA advantage is 1 (`attack_wins`). If decryption of the probe
+returns junk instead, and nothing else changes, the advantage is 0
+(`attack_fails`). The same probe sent to the decryption oracle of the
+IND-CCA2 game wins that game with probability 1 (`leaky_not_cca`), so
+the attack is exactly the gap between CPA and CCA2. The CPA game has
+no decryption oracle and cannot see this.
+
+### Why freshness in Theorem 5.4 is over the signed payload
+
+The dissertation's leveraged-forgery statement calls any labeled
+bitstring absent from the first phase a forgery. In
+[`ForgeryEx.lean`](ForgeryEx.lean):
+
+```
+phase 1 (authority p):  store k ⟨true : l1⟩   -- l1: readable by a, integrity p
+phase 2 (adversary):    decrypt that entry with a's key and put the
+                        inner bundle back at k with l2 = ⟨public, integrity p⟩
+```
+
+The store now holds a valid `p`-integrity entry that phase 1 never
+wrote, so the literal statement counts a forgery with probability 1
+(`literal_win`). But nothing was forged: the signature covers
+`(v, vk, n)` and not the label, so the adversary reused `p`'s signature
+on the same payload under a different confidentiality label. Phase 2
+signs nothing (`literal_no_signing`), and with freshness defined over
+the signed payload the adversary's advantage is 0
+(`literal_no_forgery`). Against a signature scheme that accepts
+everything, the corrected experiment can still be won
+(`forger_wins`), so the corrected statement is not vacuous.
