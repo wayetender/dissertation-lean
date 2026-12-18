@@ -48,16 +48,17 @@ CryptHOL concrete-security proofs.
 
 ## Statement choices that change the theorem (to decide)
 
-- **What the adversary may write to the store.** If it may write
-  arbitrary ciphertexts, the honest program decrypts them, and a CPA
-  reduction cannot simulate that decryption (it would need a decryption
-  oracle). Options:
-  (a) IND-CPA plus a *provenance* adversary. Each store write is either
-  an honest serialization of a value the adversary chooses, a copy of
-  an existing entry, or a deletion. This matches the paper's "valid
-  interactions".
-  (b) IND-CCA2 and an unrestricted adversary. This is a stronger
-  assumption but an unrestricted adversary class.
+- **What the adversary may write to the store.** Chosen plan
+  (Lucas, 2026-12-18): arbitrary bits, as a random store client.
+  Assumptions are IND-CPA plus EUF-CMA. Clio signs per integrity
+  category and then encrypts, so a mauled or forged ciphertext under a
+  label with *protected integrity* fails verification except with
+  negligible probability. The reduction can then answer "reject"
+  without decrypting. The theorem restricts secrets to labels in which
+  every protected confidentiality category comes with matching
+  protected integrity. Without that restriction the program decrypts
+  adversary-chosen ciphertexts, and only an IND-CCA2-style assumption
+  would let the reduction simulate it (possible later extension).
 - **Termination of high excursions.** Clio is termination-insensitive.
   A high excursion whose running time depends on a secret changes how
   many low steps happen, which the adversary sees. The paper assumes
