@@ -173,3 +173,12 @@ relabeled-by-storage but not `unlabel`led above ℓ, so the current label stays 
 `Demo.prog_WT` checks the store/fetch/unlabel/relabel/store program by `decide`;
 `Demo.leaky_not_WT` rejects the leaky variant. Open: secret-dependent `toLabeled` blocks
 (high excursions), which need a termination measure and a typed-result argument.
+
+## Typing layer, part 2 (TypingHigh.lean)
+`TypingHigh.cta_le_cca_typedHigh` allows secret-dependent `toLabeled l body` blocks: inside,
+`unlabel` is allowed at labels ⊑ l, with first-order code (if, bind, ret of atoms, labelOf,
+join/meet) and no store/fetch/label/lowerClearance/nested blocks/fix. Each block label has a
+fixed ground result type, which gives `RetTyped`; a size measure `blk t ≤ fuel` gives the
+return to low. `Demo.progH` (negate a secret bit in a block, then store it) passes by
+`decide`, and `Demo.progH_runs` checks it really goes high and returns. Build order adds
+Typing, TypingHigh after Example.
