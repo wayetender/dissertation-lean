@@ -75,12 +75,30 @@ then a low-integrity second phase that sees the first phase's trace.
   - 2(K+1) × the IND-CCA2 advantage of an explicit adversary against
     p's encryption key, to which the category key is wrapped.
 
-  `Forgery.lfP_le_euf_cca` adds the probability of more than K keys.
+  `Forgery.lfP_le_euf` removes the restriction on K: if the
+  adversary's programs store labels of at most B categories
+  (`Forgery.StoreB`), every run creates at most (j + j')·B category
+  keys. `Forgery.lfP_le_euf_star` replaces the K forgers by one that
+  picks the key index at random, and `Forgery.lf_negligible` is the
+  asymptotic form.
 - An entry with an empty integrity clause never opens
   (`Forgery.empty_clause_invalid`), so that case needs no term.
 - Hypotheses: p is not an adversary principal; the second-phase
   program contains no run-time `comp` node; and the scheme
-  hypotheses above. `Forgery.Ex.hyps_satisfiable` instantiates them.
+  hypotheses above. `Forgery.Ex.star_satisfiable` instantiates them.
+
+**Security of the schemes as a hypothesis.** `CostThm.lean` restates
+both theorems from a security assumption relative to a class of
+adversary families (`CCASecureFor`, `EUFSecureFor`): for any classes
+that contain the explicit reduction families, the Clio advantage is
+negligible, for polynomially many steps, principals and category
+keys (`ctaBound_negligible_for`, `lfBound_negligible_for`). The class
+itself is a parameter. Adversaries here are mathematical objects, not
+programs, so the only resource that can be counted is oracle queries,
+and security against all query-bounded adversaries is statistical: it
+fails for every correct scheme with two messages of equal length
+(`Cost.len_inj_of_ccaSecure`, `Cost.not_eufSecureQ`). Running time of
+the reductions is read off their definitions and is not formalised.
 
 ## Relation to the dissertation
 
@@ -103,10 +121,14 @@ The theorem numbers 5.3 and 5.4 are those of the CCS 2017 paper.
 - **Two changes to `fetch_ck` / `create_ck`.** The runtime unwraps
   with the first member key in keystore order, adversary principals
   first, and the entry's signature also covers the category name.
-  With the printed definitions, a malicious member `a` of `{p ∨ a}`
-  could register the key of the protected category `{p}` as the key
-  of `{p ∨ a}` and have a secret declassified. This attack is argued
-  informally and is not formalised.
+  Both are needed, and `KeyRegAttack.lean` checks each by evaluation.
+  If the runtime prefers an honest member's wrap, a malicious member
+  `a` of `{p ∨ a}` registers the key of the protected category `{p}`
+  as the key of `{p ∨ a}` and learns the secret
+  (`unwrap_attack_wins`). If the signature covers only the key and
+  the wraps, an entry of `{p ∨ q}` is replayed as the entry of `{p}`
+  and the leveraged-forgery experiment is won (`replay_attack_wins`).
+  Against the runtime of `Store.lean` both attacks fail.
 - **Arbitrary adversary writes.** The interaction grammar lets the
   adversary write arbitrary bits to the store, so the honest program
   may decrypt adversary-chosen ciphertexts. The security assumption
@@ -151,8 +173,9 @@ The theorem numbers 5.3 and 5.4 are those of the CCS 2017 paper.
 | `Ideal`, `Hop`, `Games`, `Forge`, `Wrap` | ideal key module; forged-entry and wrapped-key reductions |
 | `SimLayers`, `Sim`, `SimProof`, `SimStep`, `Headline` | simulator and the Theorem 5.3 headline |
 | `Typing` | type checker implying the program condition |
-| `Forgery`, `ForgeryP`, `ForgeryWrap`, `ForgeryInv`, `ForgeryCat`, `ForgeryThm` | Theorem 5.4 |
-| `Example`, `ForgeryEx`, `CpaVsCca` | satisfiability witnesses and the two examples below |
+| `Forgery`, `ForgeryP`, `ForgeryWrap`, `ForgeryInv`, `ForgeryCat`, `ForgeryThm`, `ForgeryKeys`, `ForgeryAsym` | Theorem 5.4 |
+| `Cost`, `CostThm` | security against a class of adversary families, and its limits |
+| `Example`, `ForgeryEx`, `CpaVsCca`, `KeyRegAttack` | satisfiability witnesses and small attacks |
 | `Theorems` | entry point |
 
 [`DESIGN.md`](DESIGN.md) describes the proof structure.
@@ -167,7 +190,7 @@ Mathlib, no Lake. Then:
 ```
 
 It builds every file in dependency order and finishes with
-`Theorems.lean`, in about 7 minutes. `StoreTests.lean` needs about
+`Theorems.lean`, in about 8 minutes. `StoreTests.lean` needs about
 6 GB of memory.
 
 ## Two small examples
