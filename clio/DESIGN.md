@@ -13,9 +13,16 @@ together. [`README.md`](README.md) says what is proved;
 - Security is never assumed as a quantified hypothesis. Every theorem
   is a concrete inequality whose right-hand side names explicit
   adversaries built from the given one. The asymptotic corollaries
-  take negligibility of those advantages as hypotheses, so no cost
-  model is needed: the efficiency of a reduction is read off its
-  definition.
+  take negligibility of those advantages as hypotheses, and
+  `CostThm.lean` derives the same conclusions from security against
+  any class of adversary families that contains them. A cost model
+  that would define the class of efficient adversaries is not
+  available: adversaries are interaction trees whose continuations
+  are arbitrary functions, so a measure can count queries but not
+  computation, and `Cost.distAdv_wins` and `Cost.searchF_wins` show
+  that query-bounded security fails for every correct scheme. The
+  efficiency of each reduction is read off its definition; its query
+  counts are proved (`simK_QB`, `Cost.poly_simQ`).
 - `CCA.lean` defines IND-CCA2 with an equal-length condition on the
   challenge, and a multi-key left-right game with a decryption oracle.
   `cadv_le_mul_cStar` bounds the multi-key advantage by `K·q` times
@@ -108,11 +115,18 @@ in the first phase's log for that clause.
    i-th generated category signing key, and the union over `i < K`
    gives the bound.
 
+4. **Key count** (`ForgeryKeys`, `ForgeryAsym`). Only key generation
+   extends the key table, and a low step creates at most B keys when
+   stored labels have at most B categories (`StoreB`), so a run
+   creates at most (j + j')·B. `catStar` picks the index uniformly
+   and averages the forgers `catF i K`, which gives `lf_negligible`.
+
 ## Checks by evaluation
 
 `StoreTests.lean`, `CpaVsCca.lean` and `ForgeryEx.lean` evaluate small
 experiments in the kernel against a symbolic scheme (`Sym.lean`): an
 honest round trip, a relabelling attack that fails, the CPA-versus-CCA
 attack, the literal forgery statement, and non-vacuity of the
-corrected one. `Example.lean` and `ForgeryEx.lean` instantiate every
+corrected one. `KeyRegAttack.lean` runs two attacks against variants
+of the runtime that follow the printed `fetch_ck` and `create_ck`. `Example.lean` and `ForgeryEx.lean` instantiate every
 hypothesis of the headline theorems.
