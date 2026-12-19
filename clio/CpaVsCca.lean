@@ -1,4 +1,5 @@
 import Typing
+import Sym
 
 /-! # Why Theorem 5.3 needs IND-CCA2, not IND-CPA: a small attack
 
@@ -21,7 +22,7 @@ ciphertext; IND-CCA2 says it reveals nothing.
 
 ## The scheme
 
-`scheme leaky` is the symbolic scheme of `Store.Regress`, with keys
+`scheme leaky` is the symbolic scheme of `Sym.lean`, with keys
 `(pk, sk) = (i, i + 10)`, plus two quirks:
 
 * (D) decrypting the special ciphertext `probe vk` returns the private
@@ -62,12 +63,13 @@ allows.
 
 1. Before the fetch, the adversary writes `probe k2` at `k2` with label
    `lf`.
-2. The fetch decrypts it with `p`'s category key.  With (D) the result
-   is `p`'s private key, as a payload for `k2` of the expected type;
+2. The fetch decrypts it with the private key of the category `{p}`
+   (unwrapped from the category's store entry).  With (D) the result
+   is that private key, as a payload for `k2` of the expected type;
    `lf` has no integrity categories, so no signature is checked, and
    the stored label equals `lf`, so FetchValid's `l ⊑ ld` holds.
-3. `store k3 x` re-encrypts the key under `p`'s key; by (E) the store
-   now holds `p`'s private key in the clear at `k3`.
+3. `store k3 x` encrypts the key under the public key of `{p}`; by (E)
+   the store now holds the private key of `{p}` in the clear at `k3`.
 4. The guesser reads it and decrypts the secret stored at `k`.
 
 ## What is checked
@@ -81,20 +83,26 @@ allows.
   IND-CCA2 game's decryption oracle (`CCA.ccaExperiment`), wins it
   with probability 1 against `scheme true` and never against
   `scheme false`.  So `scheme true` is not IND-CCA2, and
-  `Sim.cta_le_cca` (CTA advantage ≤ K·q × an IND-CCA2 advantage) does
-  not cover it; the attack is exactly the gap between CPA and CCA2. -/
+  `Store.cta_le_cca` (which bounds the CTA advantage by IND-CCA2 and
+  EUF-CMA advantages) says nothing about it; the attack is exactly the gap between CPA and CCA2. -/
 
 namespace CpaVsCca
 open Store
 
 /-- Symbolic messages: payloads, bundles, ciphertexts under a public
-    key, the adversary's probe for key `vk`, cleartext output of (E). -/
+    key, the adversary's probe for key `vk`, cleartext output of (E);
+    encoded private keys and encoded category-key entries (`wnil` /
+    `wcons` list the wrapped keys of an entry). -/
 inductive M where
   | pay : Val × Val × Nat → M
   | bun : M → List Nat → M
   | ct : Nat → M → M
   | probe : Val → M
   | clear : M → M
+  | key : Nat → M
+  | wnil : M
+  | wcons : Principal → M → M → M
+  | ck : Clause → Nat → M → M
   | junk : M
   deriving DecidableEq
 
@@ -133,9 +141,35 @@ def codec : Codec M Nat where
   unbundle := fun m => match m with | .bun m ss => some (m, ss) | _ => none
   unbundle_bundle := fun _ _ => rfl
 
+/-- The wrapped keys of a category-key entry as one message. -/
+def encWs : List (Principal × M) → M
+  | [] => .wnil
+  | (p, w) :: rest => .wcons p w (encWs rest)
+
+theorem encWs_inj : ∀ a b : List (Principal × M), encWs a = encWs b → a = b
+  | [], [], _ => rfl
+  | [], (_, _) :: _, h => by cases h
+  | (_, _) :: _, [], h => by cases h
+  | (p, w) :: a, (q, x) :: b, h => by
+      simp only [encWs, M.wcons.injEq] at h
+      obtain ⟨rfl, rfl, h⟩ := h
+      rw [encWs_inj a b h]
+
+/-- Private keys and category-key entries as messages. -/
+def kc : KCodec M Nat Nat where
+  encSK := .key
+  decSK := fun m => match m with | .key k => some k | _ => none
+  decSK_encSK := fun _ => rfl
+  encCK := fun x => .ck x.1 x.2.1 (encWs x.2.2)
+  encCK_inj := fun a b h => by
+    obtain ⟨a1, a2, a3⟩ := a; obtain ⟨b1, b2, b3⟩ := b
+    simp only [M.ck.injEq] at h
+    obtain ⟨rfl, rfl, h⟩ := h
+    rw [encWs_inj a3 b3 h]
+
 /-- The adversary principal `a` and its key pair. -/
 def P0 : Keystore Nat Nat := [("a", (7, some 17))]
-/-- The secret's label: confidentiality `p` (as in `Store.Regress.lh`). -/
+/-- The secret's label: confidentiality `p` (as `Store.Regress.lh`). -/
 def lh : Label := ⟨[["p"]], [["a"], ["p"]], [["a"], ["p"]]⟩
 /-- The fetch label: confidentiality `p`, trivial integrity. -/
 def lf : Label := ⟨[["p"]], [], [["a"]]⟩
@@ -154,11 +188,11 @@ theorem prog_WT : Typing.WT Typing.Demo.AB Typing.Demo.la 3 0 (.labeled .bool lh
   decide
 
 /-- Step 1: at the first step, write the probe at `k2` with label `lf`. -/
-def plant (_ : List (Clause × Nat)) (h : Hist M Nat) : Dist (Hist M Nat) :=
+def plant (_ : List (Principal × Nat)) (h : Hist M Nat Nat) : Dist (Hist M Nat Nat) :=
   Dist.pure (if h.isEmpty then [.putBits (.probe k2) lf k2] else [])
 
 /-- The private key found in the clear at `k3`, if any. -/
-def leakedKey (h : Hist M Nat) : Option Nat :=
+def leakedKey (h : Hist M Nat Nat) : Option Nat :=
   match storeOf h k3 with
   | some (.clear (.bun (.pay (.str s, _, _)) _), _) =>
       [10, 11].find? fun sk => s == "sk" ++ toString sk
@@ -166,7 +200,7 @@ def leakedKey (h : Hist M Nat) : Option Nat :=
 
 /-- Step 4: decrypt the entry at `k` with the leaked key and output the
     secret bit (`false` if anything fails). -/
-def guess (_ : List (Clause × Nat)) (h : Hist M Nat) : Dist Bool :=
+def guess (_ : List (Principal × Nat)) (h : Hist M Nat Nat) : Dist Bool :=
   Dist.pure <| match leakedKey h, storeOf h k with
     | some sk, some (c, _) =>
         match (scheme true).dec sk c with
@@ -176,20 +210,13 @@ def guess (_ : List (Clause × Nat)) (h : Hist M Nat) : Dist Bool :=
 
 /-- The CTA adversary: the program, secrets `false`/`true` at `lh`,
     the probe strategy and the guesser. -/
-def attacker (G : List (Clause × Nat) → Hist M Nat → Dist Bool) : Adversary M Nat Nat :=
+def attacker (G : List (Principal × Nat) → Hist M Nat Nat → Dist Bool) :
+    Adversary M Nat Nat Nat :=
   fun _ => Dist.pure (prog, (.bool false, lh), (.bool true, lh), plant, G)
 
 /-- Did the run perform the final store at `k3`? -/
-def reached (_ : List (Clause × Nat)) (h : Hist M Nat) : Dist Bool :=
+def reached (_ : List (Principal × Nat)) (h : Hist M Nat Nat) : Dist Bool :=
   Dist.pure (storeOf h k3).isSome
-
-/-- Close `a = b` by `Eq.refl`, leaving the check to the kernel
-    (as `Store.Regress.kernel_rfl`). -/
-elab "kernel_rfl" : tactic => do
-  let g ← Lean.Elab.Tactic.getMainGoal
-  match (← Lean.instantiateMVars (← g.getType)).eq? with
-  | some (_, a, _) => g.assign (← Lean.Meta.mkEqRefl a)
-  | none => Lean.throwError "kernel_rfl: not an equality"
 
 /-- Low steps and fuel for the runs below. -/
 abbrev J := 12
@@ -200,18 +227,18 @@ abbrev F := 4
 set_option maxHeartbeats 0 in
 /-- Secret `false`: the guess is never `true`. -/
 theorem leaky_b0 :
-    Dist.prob (ctaExp (scheme true) codec P0 (attacker guess) ["p"] J F 0 false) id
+    Dist.prob (ctaExp (scheme true) kc codec P0 (attacker guess) ["p"] J F 0 false) id
       = Frac.zero := by kernel_rfl
 
 set_option maxHeartbeats 0 in
 /-- Secret `true`: the guess is never `false`. -/
 theorem leaky_b1 :
-    Dist.prob (ctaExp (scheme true) codec P0 (attacker guess) ["p"] J F 0 true) (!·)
+    Dist.prob (ctaExp (scheme true) kc codec P0 (attacker guess) ["p"] J F 0 true) (!·)
       = Frac.zero := by kernel_rfl
 
 /-- **The attack wins**: CTA advantage 1 against the IND-CPA scheme. -/
 theorem attack_wins :
-    ctaAdv (scheme true) codec P0 (attacker guess) ["p"] J F 0 ≈ Frac.one := by
+    ctaAdv (scheme true) kc codec P0 (attacker guess) ["p"] J F 0 ≈ Frac.one := by
   unfold ctaAdv; rw [leaky_b0]
   show Frac.num _ * Frac.den _ = Frac.num _ * Frac.den _
   kernel_rfl
@@ -220,24 +247,24 @@ theorem attack_wins :
 
 set_option maxHeartbeats 0 in
 theorem fixed_b0 :
-    Dist.prob (ctaExp (scheme false) codec P0 (attacker guess) ["p"] J F 0 false) id
+    Dist.prob (ctaExp (scheme false) kc codec P0 (attacker guess) ["p"] J F 0 false) id
       = Frac.zero := by kernel_rfl
 
 set_option maxHeartbeats 0 in
 theorem fixed_b1 :
-    Dist.prob (ctaExp (scheme false) codec P0 (attacker guess) ["p"] J F 0 true) id
+    Dist.prob (ctaExp (scheme false) kc codec P0 (attacker guess) ["p"] J F 0 true) id
       = Frac.zero := by kernel_rfl
 
 /-- **The attack fails** once decryption of the probe returns junk. -/
 theorem attack_fails :
-    ctaAdv (scheme false) codec P0 (attacker guess) ["p"] J F 0 = Frac.zero := by
+    ctaAdv (scheme false) kc codec P0 (attacker guess) ["p"] J F 0 = Frac.zero := by
   unfold ctaAdv; rw [fixed_b0, fixed_b1]; rfl
 
 set_option maxHeartbeats 0 in
 /-- Not vacuous: with the fixed scheme the run still reaches the final
     store at `k3` with probability 1 (the fetch returns the default). -/
 theorem attack_fails_reaches (b : Bool) :
-    Dist.prob (ctaExp (scheme false) codec P0 (attacker reached) ["p"] J F 0 b) (!·)
+    Dist.prob (ctaExp (scheme false) kc codec P0 (attacker reached) ["p"] J F 0 b) (!·)
       = Frac.zero := by
   cases b <;> kernel_rfl
 

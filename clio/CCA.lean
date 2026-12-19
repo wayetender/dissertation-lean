@@ -1,6 +1,6 @@
 import ClioBase
 
-/-! # IND-CCA2 and the multi-key left-right CCA hybrid (Layer 2')
+/-! # IND-CCA2 and the multi-key left-right CCA hybrid
 
 * `OProg`, `ccaExperiment`, `ccaAdvantage`: the standard two-phase
   IND-CCA2 game with a decryption oracle (query-bounded interaction
@@ -82,6 +82,29 @@ theorem le_add_scaled_absDiff {Q w : Frac} (hQ : ∀ x, Frac.mul Q (Frac.mul w x
       (Frac.le_of_equiv (Frac.equiv_trans (Frac.mul_add_equiv _ _ _)
         (Frac.add_congr (Frac.equiv_trans (Frac.mul_congr (Frac.equiv_refl Q) hr') (hQ s'))
           (Frac.equiv_refl _)))))
+
+/-- Negligible functions are closed under addition. -/
+theorem negligible_add {f g : Nat → Frac} (hf : Negligible f) (hg : Negligible g) :
+    Negligible fun n => Frac.add (f n) (g n) := by
+  intro c
+  obtain ⟨N1, h1⟩ := hf (c + 1)
+  obtain ⟨N2, h2⟩ := hg (c + 1)
+  refine ⟨N1 + N2 + 1, fun n hn => ?_⟩
+  have a1 : (f n).num * (n + 1) ^ (c + 1) < 1 * (f n).den := h1 n (by omega)
+  have a2 : (g n).num * (n + 1) ^ (c + 1) < 1 * (g n).den := h2 n (by omega)
+  show ((f n).num * (g n).den + (g n).num * (f n).den) * (n + 1) ^ c < 1 * ((f n).den * (g n).den)
+  have two : ∀ x : Nat, x * (n + 1) ^ c * 2 ≤ x * (n + 1) ^ (c + 1) := fun x => by
+    rw [Nat.pow_succ, ← Nat.mul_assoc]; exact Nat.mul_le_mul_left _ (by omega)
+  have b1 := Nat.mul_lt_mul_of_pos_right (Nat.lt_of_le_of_lt (two _) a1) (g n).den_pos
+  have b2 := Nat.mul_lt_mul_of_pos_right (Nat.lt_of_le_of_lt (two _) a2) (f n).den_pos
+  rw [Nat.add_mul, Nat.one_mul]
+  have e1 : (f n).num * (n + 1) ^ c * 2 * (g n).den = (f n).num * (g n).den * (n + 1) ^ c * 2 := by
+    ac_rfl
+  have e2 : (g n).num * (n + 1) ^ c * 2 * (f n).den = (g n).num * (f n).den * (n + 1) ^ c * 2 := by
+    ac_rfl
+  have e3 : 1 * (g n).den * (f n).den = (f n).den * (g n).den := by ac_rfl
+  rw [e1] at b1; rw [e2, e3] at b2; rw [Nat.one_mul] at b1
+  omega
 
 /-- A negligible function times a polynomial is negligible. -/
 theorem negligible_mul_poly {f : Nat → Frac} (d : Nat) (hf : Negligible f) :

@@ -20,14 +20,16 @@ store:
 - **Theorem 5.3 (CTA Security; dissertation Theorem 12).** An adversary choosing a
   term and two low-equivalent values, and writing arbitrary bits
   to the store, cannot tell from the trace which value ran.
-  Proved as: CTA advantage ≤ K·q × the IND-CCA2 advantage of an
-  explicit adversary built from it.
+  Proved as: CTA advantage ≤ a polynomial factor × the IND-CCA2
+  advantages of explicit adversaries built from it, plus the
+  EUF-CMA advantages of explicit forgers.
 - **Theorem 5.4 (Leveraged Forgery; dissertation Theorem 13).** A low-integrity second
   phase that sees a high-integrity first phase's trace produces
   a fresh high-integrity value only with negligible probability.
   Freshness is over the signed payload, and the theorem is
-  proved as: forgery probability ≤ the EUF-CMA advantage of an
-  explicit forger.
+  proved as: forgery probability ≤ the EUF-CMA advantages of
+  explicit forgers, plus the IND-CCA2 advantage of an explicit
+  adversary against the wrapped category key.
 
 Both rest only on standard scheme properties, typing (checked by
 a decidable type checker), and freshness of the honest
@@ -64,8 +66,8 @@ lean Whip.lean                 # in whip/
 lean RestrictedPrivileges.lean # in restricted-privileges/
 ```
 
-For Clio, from `clio/` run `./build.sh` (about 5 minutes; peak
-memory about 9 GB while building `Store.lean`).
+For Clio, from `clio/` run `./build.sh` (about 7 minutes; peak
+memory about 6 GB while building `StoreTests.lean`).
 
 The dissertation and papers are at https://lucaswaye.com/.
 
