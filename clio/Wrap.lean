@@ -1,8 +1,8 @@
-import KForge
+import Forge
 
 /-! # The wrap hybrid: wrapped category keys reduce to IND-CCA2
 
-In the ideal experiment of `KGames.lean` over `pairCS ce sg`, no
+In the ideal experiment of `Games.lean` over `pairCS ce sg`, no
 private decryption key of an honest principal is used.  `wrapAdv` runs that
 experiment against the LR-CCA oracles of `Prog`: the encryption keys of
 the honest principals are challenge keys, and the first `q` wrappings
@@ -18,7 +18,7 @@ The length condition of the left-right oracle is the hypothesis
 `∀ sk, ce.len (kc.encSK sk) = ce.len m0`: encoded category private
 keys have a fixed length. -/
 
-namespace KStore
+namespace Store
 open OP GP CCA
 
 variable {Msg Sig PKe SKe PKs SKs : Type}
@@ -82,17 +82,17 @@ variable [Inhabited SKe] {PW P' : Keystore (PKe × PKs) (SKe × SKs)} {ks : Keys
 
 theorem WK.pubView (h : WK PW P' ks) (P0 : Keystore (PKe × PKs) (SKe × SKs)) :
     pubView (P0 ++ PW) = pubView (P0 ++ P') := by
-  have : KStore.pubView PW = KStore.pubView P' := by
+  have : Store.pubView PW = Store.pubView P' := by
     induction h with
     | nil => rfl
-    | cons _ _ _ _ _ ih => simp only [KStore.pubView, List.map_cons] at ih ⊢; rw [ih]; rfl
-  simp only [KStore.pubView, List.map_append] at this ⊢
+    | cons _ _ _ _ _ ih => simp only [Store.pubView, List.map_cons] at ih ⊢; rw [ih]; rfl
+  simp only [Store.pubView, List.map_append] at this ⊢
   rw [this]
 
 theorem WK.pubs (h : WK PW P' ks) (P0 : Keystore (PKe × PKs) (SKe × SKs)) :
     ((P0 ++ PW).map fun e => e.2.1) = (P0 ++ P').map fun e => e.2.1 := by
   have := congrArg (List.map fun e : Principal × ((PKe × PKs) × Bool) => e.2.1) (h.pubView P0)
-  simpa [KStore.pubView, List.map_map] using this
+  simpa [Store.pubView, List.map_map] using this
 
 theorem WK.dom (h : WK PW P' ks) : PW.map Prod.fst = P'.map Prod.fst := by
   induction h with
@@ -115,7 +115,7 @@ theorem WK.initCfg (h : WK PW P' ks) (P0 : Keystore (PKe × PKs) (SKe × SKs)) (
     have := h.priv
     simp only [privPrins, List.filter_append, List.map_append] at this ⊢
     rw [this]
-  simp only [KStore.initCfg, startLabel, clearanceLabel, minFormula, maxFormula, h1, h2]
+  simp only [Store.initCfg, startLabel, clearanceLabel, minFormula, maxFormula, h1, h2]
 
 /-- Lookups in the two keystores: the same visible part, and the
     challenge key of an honest principal is at its position. -/
@@ -535,7 +535,7 @@ theorem cta_le_fake (q : Nat)
 
 end Both
 
-end KStore
+end Store
 
-#print axioms KStore.wrap_le_cca
-#print axioms KStore.cta_le_fake
+#print axioms Store.wrap_le_cca
+#print axioms Store.cta_le_fake

@@ -20,49 +20,67 @@ the store.
 
 **Start with [`Theorems.lean`](Theorems.lean).** It lists the
 headline statements, the examples showing their hypotheses hold, and
-their axioms. [`DESIGN.md`](DESIGN.md) records the layers, the model
-decisions and every finding.
+their axioms.
 
 ## What is proved
 
 Both theorems are proved in *reduction form*: the adversary's
-advantage is bounded by the advantage of an explicit adversary,
-built from it, against a standard security game. No sorry, no axiom
-declarations; the theorems use only `propext`, `Classical.choice`
-and `Quot.sound`.
+advantage is bounded by the advantages of explicit adversaries, built
+from it, against standard security games. The store scheme is a pair
+of an encryption scheme (IND-CCA2, `CCA.lean`) and a signature scheme
+(EUF-CMA, `EUF.lean`). No sorry, no axiom declarations; the theorems
+use only `propext`, `Classical.choice` and `Quot.sound`.
 
 **Theorem 5.3 (CTA security).** The adversary picks a program, two
 low-equivalent inputs and a store strategy that may write arbitrary
-bits; it must guess which input ran.
+bits, category-key entries included; it must guess which input ran.
 
-- `Sim.cta_le_cca`: CTA advantage ≤ K·q × the IND-CCA2 advantage of
-  an explicit adversary, where K bounds the protected categories and
-  q the encryption and decryption queries (both polynomial in the
-  run length). `Sim.cta_negligible` is the asymptotic form.
-- `Typing.cta_le_cca_typed`: the same bound with the program
-  condition given by a decidable type checker. Programs may compute
-  on secrets inside `toLabeled` blocks.
-- Hypotheses: weight-one generation, encryption and signing;
-  decryption correctness; honest and adversary principals disjoint,
-  adversary principals hold their keys; well-typed programs; a bound
-  on how many categories a label names; and equal lengths: the
-  scheme's ciphertext length depends only on the plaintext length
-  (`EncLenReg`), and the two runs store payloads of equal length
-  (`ChoiceLen`, or `PayLenReg` for the typed form).
-  `Sim.Example.hyps_satisfiable_len` instantiates them all with a
-  non-constant length function.
+- `Store.cta_le_cca`: the CTA advantage is at most the sum of three
+  kinds of terms (`Store.ctaBound`):
+  - K·q × the IND-CCA2 advantage of an explicit simulator, for the
+    stored data, where K bounds the protected categories and q the
+    oracle queries;
+  - the EUF-CMA advantages of explicit forgers against the honest
+    principals' signing keys, for category-key entries written by the
+    adversary;
+  - a polynomial factor × the IND-CCA2 advantages of explicit
+    adversaries against the honest principals' encryption keys, for
+    the wrapped category keys.
+
+  `Store.cta_negligible` is the asymptotic form.
+- `Store.cta_le_cca_typed`: the same bound with the program condition
+  given by a decidable type checker (`Typing.lean`). Programs may
+  compute on secrets inside `toLabeled` blocks.
+- Hypotheses: key generation and encryption of total weight one,
+  signing of weight one, and sub-probability strategies; decryption
+  correctness; honest principals fresh and distinct; every adversary
+  principal holds its private key; well-typed programs; a bound on
+  how many categories a label names; and equal lengths: ciphertext
+  length depends only on plaintext length (`EncLenReg`), encoded
+  category keys have a fixed length, and the two runs store payloads
+  of equal length (`ChoiceLen`, or `PayLenReg` in the typed form).
+  `Store.Example.typed_satisfiable` instantiates them all.
 
 **Theorem 5.4 (leveraged forgery).** A high-integrity first phase,
 then a low-integrity second phase that sees the first phase's trace.
 
-- `Forgery.lfP_le_euf`: the probability that the second phase yields
-  a valid entry whose label has an integrity clause ⊆ {p} and whose
-  signed payload was never signed under that clause in the first
-  phase is ≤ the sum of the EUF-CMA advantages of two explicit
-  forgers, one for the category {p} and one for the empty category,
-  with no scheme assumptions. Hypotheses: p is not an adversary
-  principal; the second-phase program contains no run-time `comp`
-  node. `Forgery.leveraged_forgery` is the asymptotic form.
+- `Forgery.lfK_le_euf_cca`: the probability that the second phase
+  yields a valid entry whose label has an integrity clause ⊆ {p} and
+  whose signed payload was never signed under that clause in the
+  first phase, while at most K category keys are created, is at most
+  - the sum of the EUF-CMA advantages of K explicit forgers against
+    the category signing keys, plus
+  - the EUF-CMA advantage of an explicit forger against p's own
+    signing key, for a forged category-key entry, plus
+  - 2(K+1) × the IND-CCA2 advantage of an explicit adversary against
+    p's encryption key, to which the category key is wrapped.
+
+  `Forgery.lfP_le_euf_cca` adds the probability of more than K keys.
+- An entry with an empty integrity clause never opens
+  (`Forgery.empty_clause_invalid`), so that case needs no term.
+- Hypotheses: p is not an adversary principal; the second-phase
+  program contains no run-time `comp` node; and the scheme
+  hypotheses above. `Forgery.Ex.hyps_satisfiable` instantiates them.
 
 ## Relation to the dissertation
 
@@ -76,62 +94,68 @@ then a low-integrity second phase that sees the first phase's trace.
 
 The theorem numbers 5.3 and 5.4 are those of the CCS 2017 paper.
 
-- **Store semantics.** `Store.lean` follows App. C.1.7: one key pair
-  per category, labels stored in cleartext next to the ciphertext,
-  signatures over (value, key, version), and fetch checking the
-  stored label against the requested one.
+- **Store semantics.** `Store.lean` follows App. C.1.7. Labels are
+  stored in cleartext next to the ciphertext, signatures cover
+  (value, key, version), and fetch checks the stored label against
+  the requested one. A category key is an entry of the untrusted
+  store: its private key is wrapped to each member's principal key
+  and the entry is signed by a member.
+- **Two changes to `fetch_ck` / `create_ck`.** The runtime unwraps
+  with the first member key in keystore order, adversary principals
+  first, and the entry's signature also covers the category name.
+  With the printed definitions, a malicious member `a` of `{p ∨ a}`
+  could register the key of the protected category `{p}` as the key
+  of `{p ∨ a}` and have a secret declassified. This attack is argued
+  informally and is not formalised.
 - **Arbitrary adversary writes.** The interaction grammar lets the
   adversary write arbitrary bits to the store, so the honest program
   may decrypt adversary-chosen ciphertexts. The security assumption
   is IND-CCA2. The dissertation prints Definition 10 and Theorem 12
   with CPA security; that is a small mistake in the dissertation, and
-  IND-CCA2 is the intended assumption.
+  IND-CCA2 is the intended assumption. See the first example below.
 - **Separate keys for signing and encryption.** IND-CCA2 says nothing
-  about signatures made with the same key pair, so the store scheme
-  is a pair of an encryption scheme and a signature scheme
-  (`Sim.pairCS`).
+  about signatures made with the same key pair, so each key is a
+  pair of an encryption key and a signing key (`Store.pairCS`).
 - **Freshness in Theorem 5.4.** The dissertation counts any labeled
   bitstring absent from the first phase as fresh. That admits a
-  counterexample without forgery (`Forgery.Ex.literal_win`):
-  re-encrypting an existing p-integrity entry under another
-  confidentiality label gives a new valid bitstring. Freshness is
-  therefore stated over the signed payload.
-- **Category keys.** In C.1.7 a category's private key is encrypted
-  to each member's principal key and the entry is signed. Here the
-  category keystore lives in the configuration, the adversary is
-  handed the keys of categories it belongs to, and category-key
-  entries written by the adversary are ignored.
-- **Keystores.** Theorem 5.3 requires every adversary principal to
-  hold its private key; the dissertation also allows principals
-  known only by public key.
+  counterexample without forgery (`Forgery.Ex.literal_win`), so
+  freshness is stated over the signed payload. See the second
+  example below.
+- **Adversary keystore.** The adversary's power is the label
+  authority(P0): the principals whose private keys it holds. The
+  theorems require every principal of P0 to carry its private key.
 - **Strategies and fuel.** The adversary's strategy maps each history
   to a distribution of interactions, rather than acting on whole
   distributions, and each high excursion is cut off after `fuel`
   steps.
 - **Lengths.** Definition 11 has no length condition; the proof of
   Theorem 12 assumes that values of the same type serialize to the
-  same length. `PayLenReg` states that assumption on the codec. It
-  holds only for length functions that ignore the size of strings and
-  pairs, because low equivalence compares values only up to a coarse
-  type (`Example.not_payLenReg`); `ChoiceLen` has no such limit.
+  same length. `PayLenReg` states that assumption on the codec, and
+  `ChoiceLen` is the weaker condition that the two runs store
+  payloads of equal length.
 - **Typing.** The program hypothesis is a decidable type checker
   (`Typing`). Inside a `toLabeled` block, code may nest blocks,
   create labeled values, fetch, and use higher-order functions whose
   function-typed parameters are used at most once. It may not store,
-  lower the clearance or use `fix`.
+  lower the clearance or use `fix`. Fetch defaults are of base type.
 
 ## Layout
 
 | File | Content |
 |---|---|
-| `ClioBase.lean` | Frac, Dist, negligible, Cryptosystem, labels, keystores, LIO terms and steps |
-| `CCA` | IND-CCA2 game and the multi-key left-right hybrid with a decryption oracle |
-| `Store` | corrected store model (C.1.7), kernel strategies, CTA experiment |
-| `NI` | lock-step noninterference |
-| `Prog`, `Sim`, `SimProof`, `SimStep`, `Headline` | simulator and the Theorem 5.3 reduction |
+| `ClioBase` | Frac, Dist, negligible, Cryptosystem, labels, keystores, LIO terms and steps |
+| `NI`, `Good` | lock-step noninterference; the semantic program condition |
+| `CCA`, `EUF` | the IND-CCA2 and EUF-CMA games; multi-key left-right hybrid |
+| `Prog`, `GP` | oracle programs and interaction trees over a key module |
+| `Store`, `Sym`, `StoreTests` | the store model, a symbolic scheme, kernel-checked regressions |
+| `Ideal`, `Hop`, `Games`, `Forge`, `Wrap` | ideal key module; forged-entry and wrapped-key reductions |
+| `SimLayers`, `Sim`, `SimProof`, `SimStep`, `Headline` | simulator and the Theorem 5.3 headline |
 | `Typing` | type checker implying the program condition |
-| `EUF`, `Forgery`, `ForgeryThm`, `ForgeryEx` | EUF-CMA game and Theorem 5.4 |
-| `Example` | satisfiability witnesses |
+| `Forgery`, `ForgeryP`, `ForgeryWrap`, `ForgeryInv`, `ForgeryCat`, `ForgeryThm` | Theorem 5.4 |
+| `Example`, `ForgeryEx`, `CpaVsCca` | satisfiability witnesses and the two examples below |
+| `Theorems` | entry point |
+
+[`DESIGN.md`](DESIGN.md) describes the proof structure.
 
 ## Checking it
 
@@ -143,8 +167,8 @@ Mathlib, no Lake. Then:
 ```
 
 It builds every file in dependency order and finishes with
-`Theorems.lean`. `ClioBase.lean` takes about a minute and
-`Store.lean` needs about 9 GB of memory; the rest take seconds.
+`Theorems.lean`, in about 7 minutes. `StoreTests.lean` needs about
+6 GB of memory.
 
 ## Two small examples
 
@@ -167,10 +191,10 @@ own private key outputs it in the clear.
 1. The adversary writes `probe` at `k2` with label `lf`. The label is
    stored in the clear, and `lf` has no integrity categories, so no
    signature is needed.
-2. The fetch decrypts the probe with `p`'s category key and gets `p`'s
-   private key, packaged as a valid record for `k2`.
-3. `store k3 x` re-encrypts it under `p`'s key, which puts the key in
-   the clear at `k3`.
+2. The fetch decrypts the probe with the private key of the category
+   `{p}` and gets that key back, packaged as a valid record for `k2`.
+3. `store k3 x` re-encrypts it under the category's public key, which
+   puts the private key in the clear at `k3`.
 4. The adversary reads the key and decrypts the secret at `k`.
 
 The CTA advantage is 1 (`attack_wins`). If decryption of the probe
@@ -196,9 +220,8 @@ The store now holds a valid `p`-integrity entry that phase 1 never
 wrote, so the literal statement counts a forgery with probability 1
 (`literal_win`). But nothing was forged: the signature covers
 `(v, vk, n)` and not the label, so the adversary reused `p`'s signature
-on the same payload under a different confidentiality label. Phase 2
-signs nothing (`literal_no_signing`), and with freshness defined over
-the signed payload the adversary's advantage is 0
-(`literal_no_forgery`). Against a signature scheme that accepts
+on the same payload under a different confidentiality label. With
+freshness defined over the signed payload the adversary's advantage
+is 0 (`literal_no_forgery`). Against a signature scheme that accepts
 everything, the corrected experiment can still be won
 (`forger_wins`), so the corrected statement is not vacuous.

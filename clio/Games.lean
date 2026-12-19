@@ -1,8 +1,8 @@
-import KHop
+import Hop
 
 /-! # The CTA experiment against the ideal key module
 
-`ctaIdeal` is the CTA experiment of `KStore.lean` run against the ideal
+`ctaIdeal` is the CTA experiment of `Store.lean` run against the ideal
 key module under the ideal policy (`cnt` fake wrappings), and
 `ctaForged` the event that this run ends with a forged category-key
 entry in the store.
@@ -11,9 +11,9 @@ entry in the store.
 ideal experiment without fake wrappings plus the two forgery
 probabilities.  This is the first game hop of Theorem 5.3; the
 forgery events are bounded by EUF-CMA advantages against the signing
-keys of the honest principals in `KForge.lean`. -/
+keys of the honest principals in `Forge.lean`. -/
 
-namespace KStore
+namespace Store
 open OP GP
 
 variable {Msg Sig PK SK : Type}
@@ -188,6 +188,6 @@ theorem cta_le_ideal (hok : ∀ P', P' ∈ (genKeystoreOf cs ps n).map Prod.fst 
 
 end Exp
 
-end KStore
+end Store
 
-#print axioms KStore.cta_le_ideal
+#print axioms Store.cta_le_ideal

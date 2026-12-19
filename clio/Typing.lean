@@ -1,8 +1,10 @@
-import Headline
+import Good
+import Store
 
-/-! # A type system implying `Sim.Good` (Layer 5)
+/-! # A type system implying `Sim.Good`
 
-`Sim.Good`, the program hypothesis of `Sim.cta_le_cca`, is semantic.
+`Sim.Good` (`Good.lean`), the program hypothesis of Theorem 5.3
+(`Store.cta_le_cca`), is semantic.
 This file gives one syntactic judgment and a decidable checker for it.
 
 * `LTy`: simple types whose `labeled` and `lbl` (singleton label) types
@@ -35,14 +37,15 @@ This file gives one syntactic judgment and a decidable checker for it.
 * `infer`/`WT`: the checker, sound for `HT` (`infer_sound`).  It takes
   annotations `Ann`: result type and label bound of each block label,
   parameter types of free-standing lambdas.
-* `good_of_typed`, `cta_le_cca_typed`: `Sim.Good` and the headline for
-  checked programs, for every `fuel ≥ N`.  A program whose blocks all
-  check in low mode (the secret-oblivious fragment) checks with
+* `good_of_typed`: `Sim.Good` for checked programs, for every
+  `fuel ≥ N` (the headline for checked programs is
+  `Store.cta_le_cca_typed` in `Headline.lean`).  A program whose blocks
+  all check in low mode (the secret-oblivious fragment) checks with
   `N = 0`, hence for every fuel.
 * `Demo`: a checked program per construct, and rejected variants. -/
 
 namespace Typing
-open OP Sim Store CCA
+open Sim
 
 /-! ## Types, the measure -/
 
@@ -1329,7 +1332,7 @@ end
     suffices for the size checks; `N = 0` if no block needs high mode).
     If `t` checks against the types of both inputs and the starting
     label is below `ℓ`, the two initial configurations of the CTA game
-    satisfy the semantic hypothesis of `Sim.cta_le_cca`: block results
+    satisfy the semantic hypothesis of `Store.cta_le_cca`: block results
     are typed (`NI.RetTyped`), every low step returns to low within
     `fuel`, and store/fetch redexes are flat. -/
 theorem good_of_typed (A : Ann) (ell : Label) (fuel B N : Nat) (lc lr : Label)
@@ -1341,82 +1344,6 @@ theorem good_of_typed (A : Ann) (ell : Label) (fuel B N : Nat) (lc lr : Label)
   obtain ⟨σ0, t0⟩ := (WT_sound h0).1
   obtain ⟨σ1, t1⟩ := (WT_sound h1).1
   exact good_of_st hN (.inl ⟨hlc, σ0, .app t0 (.val rfl)⟩) (.inl ⟨hlc, σ1, .app t1 (.val rfl)⟩)
-
-/-! ## The headline with a syntactic program hypothesis -/
-
-/-- `Start(P0 ++ P')` is below the adversary's authority `ℓ = authorityOf(P0)`
-    as soon as the adversary holds some private key. -/
-theorem start_low {PK SK : Type} (P0 P' : Keystore PK SK) (hne : privPrins P0 ≠ []) :
-    labelLeDec (startLabel (P0 ++ P')) (authorityLabel P0) = true := by
-  rw [labelLeDec_iff]
-  have hmax : imp (maxFormula (P0 ++ P')) (maxFormula P0) := fun v hv =>
-    (evalCNF_max P0 v).mpr fun p hp => (evalCNF_max (P0 ++ P') v).mp hv p (by
-      simp only [privPrins, List.filter_append, List.map_append]
-      exact List.mem_append_left _ hp)
-  refine ⟨fun v hv => ?_, hmax, hmax⟩
-  obtain ⟨p, hp⟩ := List.exists_mem_of_ne_nil _ hne
-  have hd : p ∈ domPrins (P0 ++ P') := by
-    simp only [domPrins, List.map_append]
-    exact List.mem_append_left _ (privPrins_sub_dom P0 hp)
-  show evalCNF v [domPrins (P0 ++ P')] = true
-  simp only [evalCNF, List.all_cons, List.all_nil, Bool.and_true, evalClause, List.any_eq_true]
-  exact ⟨p, hd, (evalCNF_max P0 v).mp hv p hp⟩
-
-variable {Msg Sig PKe SKe PKs SKs : Type}
-
-/-- **The syntactic hypothesis on a choice** `(t, v0, v1, S, G)`: the
-    inputs are low-equivalent; for some annotations and some bound
-    `N ≤ fuel` on the high block bodies, `t` passes the checker `WT` at
-    the type of either input; and the strategy writes labels of at most
-    `B` confidentiality categories.  Unlike `Sim.ChoiceOK` it does not
-    mention the semantics or the keystore. -/
-def ChoiceTyped {PK SK : Type} (ell : Label) (B fuel : Nat) (ch : Choice Msg PK SK) : Prop :=
-  lowEquivC ell ch.2.1 ch.2.2.1 ∧
-  (∃ (A : Ann) (N : Nat), N ≤ fuel ∧
-    WT A ell B N (.labeled (vty ch.2.1.1) ch.2.1.2) ch.1 = true ∧
-    WT A ell B N (.labeled (vty ch.2.2.1.1) ch.2.2.1.2) ch.1 = true) ∧
-  (∀ keys h ext, ext ∈ (ch.2.2.2.1 keys h).map Prod.fst →
-    ∀ m l vk, Interaction.putBits m l vk ∈ ext → l.C.length ≤ B)
-
-/-- A typed choice is admissible (`Sim.ChoiceOK`) for every keystore
-    whose start label is below `ℓ`. -/
-theorem choiceOK_of_typed {PK SK : Type} {ell : Label} {B fuel : Nat}
-    (P : Keystore PK SK) {ch : Choice Msg PK SK} (h : ChoiceTyped ell B fuel ch)
-    (hP : labelLeDec (startLabel P) ell = true) : ChoiceOK ell fuel B P ch := by
-  obtain ⟨h1, ⟨A, N, hf, w0, w1⟩, h4⟩ := h
-  exact ⟨h1, (WT_sound w0).2, good_of_typed A ell fuel B N _ _ _ _ _ _ _ hP hf w0 w1, h4⟩
-
-/-- **Theorem 5.3, reduction form, for typed programs.**  As
-    `Sim.cta_le_cca`, with the semantic `ChoiceOK`/`Good` replaced by the
-    syntactic `ChoiceTyped`; the adversary controls at least one
-    principal (`P0 ≠ []`). -/
-theorem cta_le_cca_typed [DecidableEq Msg] [Inhabited Msg]
-    (ce : Cryptosystem Msg Msg Sig PKe SKe) (sg : Cryptosystem Msg Msg Sig PKs SKs)
-    (codec : Codec Msg Sig) (P0 : Keystore (PKe × PKs) (SKe × SKs))
-    (A : Adversary Msg (PKe × PKs) (SKe × SKs)) (ps : List Principal) (j fuel B n : Nat)
-    (hG : Dist.totalWeight (ce.gen n) ≈ Frac.one)
-    (hE : ∀ pk m, Dist.totalWeight (ce.enc pk m) ≈ Frac.one)
-    (hS : ∀ sk m, Dist.totalWeight (sg.sign sk m) ≈ Frac.one)
-    (hcorr : ∀ pk sk, (pk, sk) ∈ (ce.gen n).map Prod.fst → ∀ m c,
-      c ∈ (ce.enc pk m).map Prod.fst → ce.dec sk c = m)
-    (hdisj : ∀ p ∈ ps, p ∉ domPrins P0) (hpriv : ∀ e ∈ P0, e.2.2.isSome = true)
-    (hP0 : P0 ≠ [])
-    (hA : ∀ P', P' ∈ (genKeystoreOf (pairCS ce sg) ps n).map Prod.fst →
-      ∀ ch, ch ∈ (A ((P0 ++ P').map fun e => e.2.1)).map Prod.fst →
-        ChoiceTyped (authorityLabel P0) B fuel ch)
-    (hlenE : EncLenReg ce) (hlenP : PayLenReg ce codec) :
-    ctaAdv (pairCS ce sg) codec P0 A ps j fuel n ≤
-      Frac.mul ⟨(j * B + 1) * (j * qLow fuel B + 1), 1, Nat.one_pos⟩
-        (ccaAdvantage ce (cStar ce (j * B + 1)
-          (fun pks => toC (simProg ce sg codec P0 A ps j fuel B n) pks 0 (j * qLow fuel B + 1))
-          (Nat.succ_pos _) (Nat.succ_pos _) n) n) := by
-  have hne : privPrins P0 ≠ [] := by
-    cases P0 with
-    | nil => exact absurd rfl hP0
-    | cons e P => simp [privPrins, List.filter_cons, hpriv e (List.mem_cons_self _ _)]
-  have hok := fun P' hP' ch hch => choiceOK_of_typed _ (hA P' hP' ch hch) (start_low P0 P' hne)
-  exact cta_le_cca ce sg codec P0 A ps j fuel B n hG hE hS hcorr hdisj hpriv hok hlenE
-    fun P' hP' ch hch => choiceLen_of_payLenReg (hok P' hP' ch hch) hlenP
 
 /-! ## Instances: one checked program per construct -/
 
@@ -1571,69 +1498,10 @@ theorem progNest_runs :
     (run progNest 26).term = .done (.val .unit) := by
   decide
 
-/-- The adversary choosing `t` on the secret bits `false`/`true` at
-    `{p}`, with an arbitrary strategy and guesser. -/
-def bitAdv {Msg PK SK : Type} (t : Term) (S : List (Clause × SK) → Strategy Msg PK)
-    (G : List (Clause × SK) → Hist Msg PK → Dist Bool) : Adversary Msg PK SK :=
-  fun _ => Dist.pure (t, (.bool false, lh), (.bool true, lh), S, G)
-
-section
-variable [DecidableEq Msg] [Inhabited Msg]
-  (ce : Cryptosystem Msg Msg Sig PKe SKe) (sg : Cryptosystem Msg Msg Sig PKs SKs)
-  (codec : Codec Msg Sig) (pka : PKe × PKs) (ska : SKe × SKs)
-  (S : List (Clause × (SKe × SKs)) → Strategy Msg (PKe × PKs))
-  (G : List (Clause × (SKe × SKs)) → Hist Msg (PKe × PKs) → Dist Bool) (j fuel n : Nat)
-  (hG : Dist.totalWeight (ce.gen n) ≈ Frac.one)
-  (hE : ∀ pk m, Dist.totalWeight (ce.enc pk m) ≈ Frac.one)
-  (hS : ∀ sk m, Dist.totalWeight (sg.sign sk m) ≈ Frac.one)
-  (hcorr : ∀ pk sk, (pk, sk) ∈ (ce.gen n).map Prod.fst → ∀ m c,
-    c ∈ (ce.enc pk m).map Prod.fst → ce.dec sk c = m)
-  (hSB : ∀ keys h ext, ext ∈ (S keys h).map Prod.fst →
-    ∀ m l vk, Interaction.putBits m l vk ∈ ext → l.C.length ≤ 3)
-  (hlenE : EncLenReg ce) (hlenP : PayLenReg ce codec)
-
-/-- **The headline bound for any program that checks at the type of a
-    secret bit**, from the type checker alone, for every `fuel ≥ N`
-    (with `prog_WT`: the store/fetch/unlabel/relabel/store program, for
-    every fuel). -/
-theorem bit_le_cca (t : Term) (A : Ann) (N : Nat) (hN : N ≤ fuel)
-    (hW : WT A la 3 N (.labeled .bool lh) t = true) :
-    ctaAdv (pairCS ce sg) codec [("a", (pka, some ska))] (bitAdv t S G) ["p"] j fuel n ≤
-      Frac.mul ⟨(j * 3 + 1) * (j * qLow fuel 3 + 1), 1, Nat.one_pos⟩
-        (ccaAdvantage ce (cStar ce (j * 3 + 1)
-          (fun pks => toC (simProg ce sg codec [("a", (pka, some ska))] (bitAdv t S G) ["p"]
-            j fuel 3 n) pks 0 (j * qLow fuel 3 + 1))
-          (Nat.succ_pos _) (Nat.succ_pos _) n) n) := by
-  refine cta_le_cca_typed ce sg codec _ _ _ j fuel 3 n hG hE hS hcorr (by simp [domPrins])
-    (by simp) (by simp) ?_ hlenE hlenP
-  intro P' _ ch hch
-  have := mem_pure hch; subst this
-  refine ⟨⟨rfl, rfl, fun hc => ?_⟩, ⟨A, N, hN, hW, hW⟩, hSB⟩
-  exfalso
-  have := hc (fun p => p == "a")
-    (by simp [authorityLabel, maxFormula, privPrins, evalCNF, evalClause])
-  simp [lh, evalCNF, evalClause] at this
-
-/-- The bound for `progH`, which computes on the secret inside a
-    `toLabeled` block, for every `fuel ≥ 18 = blk progH`. -/
-theorem high_le_cca (hfuel : 18 ≤ fuel) :
-    ctaAdv (pairCS ce sg) codec [("a", (pka, some ska))] (bitAdv progH S G) ["p"] j fuel n ≤
-      Frac.mul ⟨(j * 3 + 1) * (j * qLow fuel 3 + 1), 1, Nat.one_pos⟩
-        (ccaAdvantage ce (cStar ce (j * 3 + 1)
-          (fun pks => toC (simProg ce sg codec [("a", (pka, some ska))] (bitAdv progH S G)
-            ["p"] j fuel 3 n) pks 0 (j * qLow fuel 3 + 1))
-          (Nat.succ_pos _) (Nat.succ_pos _) n) n) :=
-  bit_le_cca ce sg codec pka ska S G j fuel n hG hE hS hcorr hSB hlenE hlenP _ AB _
-    (by rw [progH_blk]; exact hfuel) progH_WT
-
-end
-
 end Demo
 
 end Typing
 
 #print axioms Typing.high_progress
 #print axioms Typing.good_of_typed
-#print axioms Typing.cta_le_cca_typed
 #print axioms Typing.Demo.progNest_WT
-#print axioms Typing.Demo.high_le_cca

@@ -1,18 +1,20 @@
 import ClioBase
 
-/-! # Deterministic noninterference core (DESIGN.md, Layer 4 foundation)
+/-! # Deterministic noninterference core
 
 The deterministic part of the dissertation's Lemma 8 (preservation of
-low equivalence) for the LIO fragment of the rebuilt store model.
+low equivalence) for the LIO fragment of the store model.
 
-* **Low equivalence.**  Values and terms reuse `valLowEquivC` /
-  `termLowEquivC` of `CTAGame` (structural; `⟨v : l⟩ ≈ℓ ⟨v' : l⟩` needs
+* **Low equivalence.**  Values and terms use `valLowEquivC` /
+  `termLowEquivC` of `ClioBase` (structural; `⟨v : l⟩ ≈ℓ ⟨v' : l⟩` needs
   `v ≈ℓ v'` when `C(l) ⊑ C(ℓ)` and only `valType v = valType v'`
   otherwise).  Configurations: `CfgEq` (equal label and clearance, terms
   `≈ℓ` or `Pending`).
-* **Steps.**  `step ℓ F` is the `LIOCfg` projection of `Store.realStep`
-  for a fetch oracle `F` (`realStep_cfg`), `run` that of
-  `Store.runUntilLow` (`runUntilLow_cfg`).
+* **Steps.**  `step ℓ F` is one step of an `LIOCfg` in which a fetch
+  returns the value given by the fetch oracle `F` and a store returns
+  `()`; `run` iterates it until the label is low again.  This is the
+  `LIOCfg` projection of a step of the store (`Store.realStep`,
+  `Store.runUntilLow`), whose fetch oracle is `Store.fetchVal`.
 * **Lock-step** (`redexStep_lockstep`, `sync_step`): low-equivalent
   configurations are both stuck, or step to low-equivalent ones, or
   both `unlabel` a confidentiality-high value.
@@ -21,18 +23,18 @@ low equivalence) for the LIO fragment of the rebuilt store model.
   run stays confidentiality-high until the innermost `comp` frame
   saving a confidentiality-low label returns; when both runs are back,
   they are low-equivalent again.
-* **Store/fetch redexes** (`store_redex_agree`, `fetch_redex_agree`,
-  `realStep_store`): same label, low-equivalent key and payload.
+* **Store/fetch redexes** (`store_redex_agree`, `fetch_redex_agree`):
+  same label, low-equivalent key and payload.
 
 Simplifications and explicit assumptions:
 * "High" inside an excursion is *confidentiality*-high (`CHigh`); a
   configuration that is not `⊑ ℓ` only by integrity/availability keeps
   stepping in lock-step.  No hypothesis `lcur ⊑ ℓ` is needed for
   lock-step.
-* Store and fetch are given events: a store returns `()` (its put is
-  described by `realStep_store`), a fetch returns the oracle's value;
-  the two oracles are assumed to agree up to `≈ℓ` (`OracleEq`, to be
-  proved from the store relation in the next layer).
+* Store and fetch are given events: a store returns `()`, a fetch
+  returns the oracle's value; the two oracles are assumed to agree up
+  to `≈ℓ` (`OracleEq`; proved for the simulator's fetch oracles in
+  `SimProof.lean`).
 * Termination is not proved: the theorems assume both runs reach a low
   configuration within their fuel.
 * `RetTyped` (typing, not proved): returns from `comp` frames in

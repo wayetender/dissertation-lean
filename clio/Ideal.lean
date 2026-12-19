@@ -1,4 +1,4 @@
-import KStore
+import Store
 
 /-! # The ideal category-key policy and key module
 
@@ -8,8 +8,8 @@ import KStore
 * the key of a *protected* category (no member in `adv = dom P0`) is
   looked up in the log of created keys, by the signed content of the
   latest store entry, and used through its handle: no private
-  decryption key of an honest principal is used any more (their
-  signing keys still sign the entries);
+  decryption key of an honest principal is used (their signing keys
+  do sign the entries);
 * the key module records the messages signed with principal keys, and
   its `chk` rejects a history containing a *forged* entry: one for a
   protected category whose signature verifies under a member's public
@@ -18,12 +18,12 @@ import KStore
   principals encrypt the fixed message `m0` instead of the key.
 
 `fetch_rel` (here): under the invariant `Inv`, the real and the ideal
-`fetch_ck` agree.  `real_le_ideal` / `ideal_le_real` (`KHop.lean`): for
+`fetch_ck` agree.  `real_le_ideal` / `ideal_le_real` (`Hop.lean`): for
 `cnt = 0`, a real run and an ideal run from the same state have the
 same acceptance probabilities up to the probability that the ideal run
 ends with a forged entry in the store. -/
 
-namespace KStore
+namespace Store
 open OP
 
 variable {Msg Sig PK SK : Type}
@@ -348,4 +348,4 @@ theorem fetch_rel (hok : HonestOK cs P0 P') {log : Log Msg} {h : Hist Msg Sig PK
                           · simp
 end Hop
 
-end KStore
+end Store

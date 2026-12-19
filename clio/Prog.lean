@@ -1,6 +1,6 @@
 import CCA
 
-/-! # Oracle programs for the multi-key LR-CCA game (Layer 2'')
+/-! # Oracle programs for the multi-key LR-CCA game
 
 A convenient front end to `CCA.CProg`:
 
@@ -570,5 +570,13 @@ theorem prob_eq {D D' : Dist Bool} (h : Rel (fun x y => x = y) D D') :
   rwa [Dist.bind_pure_right, Dist.bind_pure_right] at this
 
 end Rel
+
+/-- A distribution is coupled with itself by equality. -/
+theorem Rel_refl {α : Type} (D : Dist α) : Rel (fun x y => x = y) D D := fun F G hFG =>
+  Dist.prob_bind_congr fun x _ => hFG x x rfl
+
+/-- The only outcome of a point distribution. -/
+theorem mem_pure {α : Type} {x a : α} (h : x ∈ (Dist.pure a).map Prod.fst) : x = a := by
+  simpa [Dist.pure] using h
 
 end OP

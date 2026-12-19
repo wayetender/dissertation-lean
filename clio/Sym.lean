@@ -1,11 +1,12 @@
-import KStore
+import Store
+import Lean.Elab.Tactic
 
 /-! # A symbolic cryptosystem and codecs
 
-Instances used by the regression checks (`KStoreTests.lean`) and by the
-satisfiability example (`KExample.lean`). -/
+Instances used by the regression checks (`StoreTests.lean`) and by the
+satisfiability example (`Example.lean`). -/
 
-namespace KStore
+namespace Store
 namespace Regress
 
 /-- Symbolic messages: payloads, bundles, ciphertexts under a key id,
@@ -49,5 +50,13 @@ def symKC : KCodec SM Nat Nat where
     simp only [SM.ck.injEq] at h
     obtain ⟨rfl, rfl, rfl⟩ := h; rfl
 
+/-- Close `a = b` with `Eq.refl a`, leaving the check entirely to the
+    kernel.  No axioms, no native code. -/
+elab "kernel_rfl" : tactic => do
+  let g ← Lean.Elab.Tactic.getMainGoal
+  match (← Lean.instantiateMVars (← g.getType)).eq? with
+  | some (_, a, _) => g.assign (← Lean.Meta.mkEqRefl a)
+  | none => Lean.throwError "kernel_rfl: not an equality"
+
 end Regress
-end KStore
+end Store

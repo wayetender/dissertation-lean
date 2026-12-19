@@ -1,8 +1,8 @@
-import KGames
+import Games
 
 /-! # Forged category-key entries reduce to EUF-CMA
 
-In the ideal experiment of `KGames.lean` over `pairCS ce sg`, the event
+In the ideal experiment of `Games.lean` over `pairCS ce sg`, the event
 that the store ends up with a forged category-key entry (`ctaForged`)
 is bounded by the sum, over the honest principals, of the EUF-CMA
 advantages against `sg` of explicit forgers:
@@ -14,7 +14,7 @@ advantages against `sg` of explicit forgers:
   the first entry of the final store forged under that key;
 * `forged_le_euf`: `Pr[ctaForged] ≤ Σ_i eufAdv (forger i)`. -/
 
-namespace KStore
+namespace Store
 open OP GP EUF
 
 variable {Msg Sig PKe SKe PKs SKs : Type}
@@ -33,6 +33,34 @@ theorem prob_append {α : Type} (p : α → Bool) : ∀ D1 D2 : Dist α,
       split
       · simp only [List.foldr_cons, ih, Frac.add_assoc]
       · exact ih
+
+/-- Union bound. -/
+theorem prob_or_le {α : Type} (f g : α → Bool) : ∀ d : Dist α,
+    Dist.prob d (fun a => f a || g a) ≤ Frac.add (Dist.prob d f) (Dist.prob d g)
+  | [] => Frac.le_refl _
+  | (a, w) :: d => by
+      have ih := prob_or_le f g d
+      have hl : Dist.prob d g ≤ Frac.add w (Dist.prob d g) := by
+        rw [Frac.add_comm]; exact Frac.le_add_left
+      simp only [Dist.prob_cons]
+      cases f a <;> cases g a <;> simp only [Bool.or_self, Bool.or_true, Bool.or_false, if_true,
+        Bool.false_eq_true, if_false]
+      · exact ih
+      · rw [Frac.add_comm (Dist.prob d f), Frac.add_assoc, Frac.add_comm (Dist.prob d g)]
+        exact Frac.add_le_add (Frac.le_refl _) ih
+      · rw [Frac.add_assoc]; exact Frac.add_le_add (Frac.le_refl _) ih
+      · rw [Frac.add_assoc]
+        exact Frac.add_le_add (Frac.le_refl _)
+          (Frac.le_trans ih (Frac.add_le_add (Frac.le_refl _) hl))
+
+/-- Pointwise implication of events. -/
+theorem prob_mono {α : Type} {d : Dist α} {f g : α → Bool}
+    (h : ∀ a ∈ d.map Prod.fst, f a = true → g a = true) : Dist.prob d f ≤ Dist.prob d g := by
+  rw [← Dist.prob_bind_pure, ← Dist.prob_bind_pure (q := g)]
+  refine Dist.prob_bind_le fun a ha => ?_
+  cases hf : f a with
+  | false => exact Frac.zero_le _
+  | true => rw [h a ha hf]; exact Frac.le_refl _
 
 /-- The union bound, for a finite family of continuations. -/
 theorem prob_bind_le_sum {α β ι : Type} {d : Dist α} {f : α → Dist β} (g : ι → α → Dist β)
@@ -621,10 +649,9 @@ theorem forged_le_euf (ps : List Principal) (b : Bool) (hdisj : ∀ p ∈ ps, p 
     rw [← e] at h
     exact h
 
-/-- **Theorem 5.3, first part.**  The CTA advantage over the store with
-    category keys in the store is at most the advantage in the ideal
-    experiment (no private decryption key of an honest principal is used, forged
-    entries are rejected) plus the EUF-CMA advantages of the forgers
+/-- **Theorem 5.3, first part.**  The CTA advantage is at most the
+    advantage in the ideal experiment (no private decryption key of an
+    honest principal is used, forged entries are rejected) plus the EUF-CMA advantages of the forgers
     for the honest principals, in both experiments. -/
 theorem cta_le_ideal_euf (ps : List Principal)
     (hcorr : ∀ pk sk, (pk, sk) ∈ ((pairCS ce sg).gen n).map Prod.fst → ∀ m c,
@@ -648,7 +675,7 @@ theorem cta_le_ideal_euf (ps : List Principal)
 
 end Bound
 
-end KStore
+end Store
 
-#print axioms KStore.forged_le_euf
-#print axioms KStore.cta_le_ideal_euf
+#print axioms Store.forged_le_euf
+#print axioms Store.cta_le_ideal_euf

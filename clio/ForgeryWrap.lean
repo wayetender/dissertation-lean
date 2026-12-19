@@ -1,11 +1,11 @@
-import KForgeryP
+import ForgeryP
 
-/-! # Theorem 5.4 over `KStore`: the wrap hop
+/-! # Theorem 5.4: the wrap hop
 
 The category private keys (signing half included) of protected
 categories are wrapped to `p`'s principal encryption key.  `lfWrapAdv`
 runs the ideal leveraged-forgery experiment against the LR-CCA oracles
-(`KStore.hW`): `p`'s encryption key is the challenge key and the first
+(`Store.hW`): `p`'s encryption key is the challenge key and the first
 `K` wrappings of protected category keys for `p` are left-right queries
 (the encoded category private key, or the fixed message `m0`).  It
 outputs whether the run ends with a forgery under one of the first `K`
@@ -17,8 +17,8 @@ generated category keys (`winI`).
   most `2·(K+1)` times the IND-CCA2 advantage, against `ce`, of the
   explicit adversary `cStar … (toC lfWrapAdv)`. -/
 
-namespace KForgery
-open KStore OP GP CCA
+namespace Forgery
+open Store OP GP CCA
 
 variable {Msg Sig PKe SKe PKs SKs : Type}
 
@@ -127,6 +127,6 @@ theorem lfWrap_le_cca [Inhabited Msg] (hG : Dist.totalWeight (ce.gen n) ≈ Frac
 
 end Wrap
 
-end KForgery
+end Forgery
 
-#print axioms KForgery.lfWrap_le_cca
+#print axioms Forgery.lfWrap_le_cca

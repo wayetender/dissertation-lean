@@ -1,8 +1,8 @@
-import KIdeal
+import Ideal
 
 /-! # Real runs and ideal runs agree until a forgery
 
-The first game hop of Theorem 5.3 over the store model of `KStore.lean`:
+The first game hop of Theorem 5.3 on the store model of `Store.lean`:
 a run against the real key module under the real policy and a run
 against the ideal key module (without fake wrappings) under the ideal
 policy are coupled as long as the ideal run does not freeze.
@@ -13,7 +13,7 @@ policy are coupled as long as the ideal run does not freeze.
   at most the probability that the ideal run ends with a forged
   category-key entry in the store (`hasForged`). -/
 
-namespace KStore
+namespace Store
 open OP GP
 
 variable {Msg Sig PK SK : Type}
@@ -842,4 +842,4 @@ theorem ideal_le_real (hok : HonestOK cs P0 P')
 
 end Main
 
-end KStore
+end Store

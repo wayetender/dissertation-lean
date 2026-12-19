@@ -2,10 +2,9 @@ import ClioBase
 
 /-! # EUF-CMA as a game over signing-oracle programs
 
-`CTAGame.eufExperiment` lets the adversary report its own list of
-queries, so it is not used here.  An adversary is an interaction tree
-(`SP`) that may sample, ask for the verification key (`key`) and query
-the signing oracle (`sign`); the *game* records the queries.
+An adversary is an interaction tree (`SP`) that may sample, ask for the
+verification key (`key`) and query the signing oracle (`sign`); the
+*game* records the queries.
 
 * `eufExp`, `eufAdv`: the standard game (key pair generated first; the
   output wins iff it verifies and its message was never queried).

@@ -1,263 +1,244 @@
 import ForgeryThm
+import Example
 
-/-! # Theorem 5.4: the literal statement fails; the corrected one is
-    neither vacuous nor unsatisfiable
+/-! # Theorem 5.4: examples
 
-All runs are over `pairCS symCS sg` for a symbolic, correct encryption
-scheme `symCS`, with adversary principal `a` and honest principal `p`,
-and are checked by kernel evaluation (`kernel_rfl`, no axioms beyond
-`propext`/`Quot.sound`; labels are kept small because `impDec` is
-exponential).
+For the symbolic scheme of `Sym.lean` with key pairs (`pairCS`,
+`Store.Example.pairKC`), the adversary keystore `{a}` and the honest
+principal `p`:
 
-* `literal_win`, `literal_no_signing`, `literal_no_forgery`: the literal
-  statement of the dissertation fails.
-* `forger_wins`, `forger_euf`: with a signature scheme that accepts
-  everything the corrected experiment *is* won, and the reduction's
-  EUF-CMA advantage is then 1 — `lfWin` is not vacuous.
-* `forger0_wins`, `forger0_wins_only_empty`, `forger0_euf`: the same for
-  the empty integrity clause — the win is through the `{}` category
-  only, so the second term of `lfP_le_euf` is needed.
-* `hyps_satisfiable`, `hypsP_satisfiable`,
-  `leveraged_forgery_satisfiable`: every hypothesis of `lf_le_euf` /
-  `lfP_le_euf` / `leveraged_forgery` holds for a concrete instance. -/
+* `forger_wins`: against a signature scheme that accepts everything,
+  an adversary wins the experiment with probability 1 by writing its
+  own category-key entry for `{p}` (wrapped to `p`'s public key, with a
+  made-up signature) and an entry signed with that key: the statement
+  is not vacuous.  No category key is created by the runtime, so the
+  bound for `K = 0` applies (`forger_bound`): the forger `lfF` against
+  `p`'s principal signing key and the wrap adversary account for it;
+* `literal_win`, `literal_no_forgery`: the literal statement of the
+  dissertation is false: stripping the `{a}` encryption
+  layer of a phase-1 entry yields a new valid labeled bitstring of
+  `p`-integrity, although no payload is new;
+* `hyps_satisfiable` (with `attacker_sub`, `attacker_compFree`): all
+  hypotheses of `lfK_le_euf_cca` hold together. -/
 
 namespace Forgery.Ex
-open Store OP Sim EUF Forgery
+open Store OP GP EUF CCA
+open Store.Regress (SM symCS symCodec)
+open Store.Example (pairKC P0)
 
-/-- Symbolic messages: payloads, bundles and ciphertexts under a key id. -/
-inductive SM where
-  | pay : Val × Val × Nat → SM
-  | bun : SM → List Nat → SM
-  | ct : Nat → SM → SM
-  | junk : SM
-  deriving DecidableEq
-
-/-- A symbolic, correct scheme (as `Store.Regress.symCS`): keys are ids
-    (`pk = sk`), `gen` is uniform over two of them, a ciphertext opens
-    only with its key, a signature is the signing key's id. -/
-def symCS : Cryptosystem SM SM Nat Nat Nat where
-  gen := fun _ => [((0, 0), ⟨1, 2, by decide⟩), ((1, 1), ⟨1, 2, by decide⟩)]
-  enc := fun pk m => Dist.pure (.ct pk m)
-  dec := fun sk c => match c with
-    | .ct pk m => if pk = sk then m else .junk
-    | _ => .junk
-  sign := fun sk _ => Dist.pure sk
-  verify := fun pk _ s => s == pk
-  len := fun _ => 0
-
-/-- A signature scheme that accepts everything (trivially forgeable). -/
+/-- A signature scheme that accepts everything. -/
 def trivSig : Cryptosystem SM SM Nat Nat Nat := { symCS with verify := fun _ _ _ => true }
 
-def symCodec : Codec SM Nat where
-  encode := .pay
-  decode := fun m => match m with | .pay x => some x | _ => none
-  decode_encode := fun _ => rfl
-  bundle := fun m ss => .bun m ss
-  unbundle := fun m => match m with | .bun m ss => some (m, ss) | _ => none
-  unbundle_bundle := fun _ _ => rfl
-
-def P0 : Keystore (Nat × Nat) (Nat × Nat) := [("a", ((7, 7), some (7, 7)))]
 /-- Readable by `a`, integrity `p`. -/
 def l1 : Label := ⟨[["a"]], [["p"]], [["p"]]⟩
 /-- Public, integrity `p`. -/
 def l2 : Label := ⟨[], [["p"]], [["p"]]⟩
 def kk : Val := .str "k"
 
-/-- Phase-1 term (run with `p`'s authority): store `⟨true : l1⟩` at `k`.
-    This signs `(true, k, 1)` under the `{p}` key and encrypts under the
-    `{a}` key, which the adversary holds. -/
+/-- Phase-1 term: store `⟨true : l1⟩` at `k`. -/
 def t1 : Term := .store (.val kk) (.val (.labeled (.bool true) l1))
+/-- An inert term. -/
+def idle : Term := .ret (.val .unit)
 
-/-! ## The literal statement is false
+/-! ## The experiment can be won -/
 
-In phase 2 the adversary's *strategy* strips the `{a}` encryption layer
-of the phase-1 entry and puts the inner bundle (payload and `p`'s
-signature) back under `l2 = ⟨C = true, I = p⟩`.  This is a new labeled
-bitstring of `p`-integrity in `Values_P(I')`, although phase 2 signs
-nothing and no payload is new. -/
+/-- Write a category-key entry for `{p}` with the key pair `(9, 9)`,
+    wrapped to `p`'s public encryption key, with a made-up signature;
+    then an entry at `l2` with a made-up payload and signature. -/
+def forgeS (pubs : List (Nat × Nat)) (_ : List (Principal × (Nat × Nat)))
+    (_ : Hist SM Nat (Nat × Nat)) : Dist (Hist SM Nat (Nat × Nat)) :=
+  Dist.pure (match pubs with
+    | [_, pkp] =>
+        [.putCK ["p"] (9, 9) [("p", .ct pkp.1 (.bun (.key 9) [9]))] (some 0),
+         .putBits (.bun (.pay (.bool false, kk, 9)) [0]) l2 kk]
+    | _ => [])
 
-/-- Decrypt the first stored bitstring with the adversary's first
-    category key and put the result at `l2`. -/
-def strip (keys : List (Clause × (Nat × Nat))) (h : Hist SM (Nat × Nat)) :
-    Dist (Hist SM (Nat × Nat)) :=
+def forger : LFAdversary SM Nat (Nat × Nat) (Nat × Nat) := fun pubs =>
+  Dist.pure (idle, (fun _ _ => Dist.pure []), fun _ _ => Dist.pure (idle, forgeS pubs))
+
+set_option maxHeartbeats 0 in
+/-- **Non-vacuity.**  Against a signature scheme that accepts
+    everything, `forger` wins with probability 1, without any category
+    key being created by the runtime. -/
+theorem forger_wins :
+    lfAdvK (pairCS symCS trivSig) pairKC symCodec 0 P0 forger "p" 1 1 2 0 ≈ Frac.one := by
+  show Frac.num _ * Frac.den _ = Frac.num _ * Frac.den _
+  kernel_rfl
+
+/-! ## The hypotheses -/
+
+theorem pair_corr (sg : Cryptosystem SM SM Nat Nat Nat) (n : Nat) :
+    ∀ pk sk, (pk, sk) ∈ ((pairCS symCS sg).gen n).map Prod.fst →
+    ∀ m c, c ∈ ((pairCS symCS sg).enc pk m).map Prod.fst → (pairCS symCS sg).dec sk c = m := by
+  intro pk sk hk m c hc
+  have hc' : c = .ct pk.1 m := mem_pure hc
+  subst hc'
+  simp only [pairCS] at hk
+  obtain ⟨e, he, hk⟩ := (mem_bind_fst _ _ _).mp hk
+  obtain ⟨s, -, hk⟩ := (mem_bind_fst _ _ _).mp hk
+  have hk' := mem_pure hk
+  simp only [Prod.mk.injEq] at hk'
+  obtain ⟨rfl, rfl⟩ := hk'
+  have he' : e.1 = e.2 := by
+    simp only [symCS, List.map_cons, List.map_nil, List.mem_cons, List.mem_singleton,
+      List.not_mem_nil, or_false] at he
+    rcases he with rfl | rfl <;> rfl
+  simp [pairCS, symCS, he']
+
+theorem triv_sub : CSSub (pairCS symCS trivSig) where
+  gen := fun n => Sub.of_weight (Dist.totalWeight_bind_eq_one (Store.Example.weight_gen n)
+    fun _ _ => Dist.totalWeight_bind_eq_one (Store.Example.weight_gen n) fun _ _ =>
+      Store.Example.weight_pure _)
+  enc := fun _ _ => Sub.pure _
+  sign := fun _ _ => Sub.pure _
+
+theorem p_fresh : "p" ∉ domPrins P0 := by decide
+
+theorem P0_priv : ∀ e ∈ P0, e.2.2.isSome = true := fun e he => by
+  have : e = ("a", ((7, 7), some (7, 7))) := by simpa [P0] using he
+  subst this; rfl
+
+theorem forger_sub : LFAdversary.Sub P0 forger := by
+  intro pubs a ha
+  rw [mem_pure ha]
+  refine ⟨fun _ => Sub.pure _, fun _ => Sub.pure _, fun h a' ha' h' => ?_⟩
+  rw [mem_pure ha']
+  exact Sub.pure _
+
+theorem forger_compFree : LFAdversary.CompFree P0 forger := by
+  intro pubs a ha h a' ha'
+  rw [mem_pure ha] at ha'
+  rw [mem_pure ha']; rfl
+
+/-- **The bound is not vacuous**: for `forger` against the scheme that
+    accepts everything it is at least 1.  With `K = 0` it consists of
+    the EUF-CMA advantage of the forger `lfF` against `p`'s principal
+    signing key and the IND-CCA2 term. -/
+theorem forger_bound :
+    Frac.one ≤ lfBound symCS trivSig pairKC symCodec 0 P0 .junk forger "p" 1 1 2 0 :=
+  Frac.le_trans (Frac.le_of_equiv (Frac.equiv_symm forger_wins))
+    (lfK_le_euf_cca symCS trivSig pairKC symCodec 0 P0 .junk forger "p" 1 1 2 0
+      (Store.Example.weight_gen 0) (fun _ _ => Store.Example.weight_pure _)
+      (pair_corr trivSig 0) (fun _ => rfl) p_fresh P0_priv triv_sub forger_sub forger_compFree)
+
+/-! ## The literal statement is false -/
+
+/-- The literal winning condition, with freshness tested on the label
+    only (computable; it implies `lfWinLit`). -/
+def lfWinLitL {Msg Sig PK SK : Type} (ks : KS Msg Sig PK SK) (cs : Cryptosystem Msg Msg Sig PK SK)
+    (codec : Codec Msg Sig) (D : Nat → Msg → Msg) (p : Principal) (y : Out Msg Sig PK) : Bool :=
+  y.2.1.hist.any fun
+    | .putBits c l _ => l.I.any (fun cl => cl.all (· == p)) &&
+        (openEntry ks cs codec D y.2.1.log y.2.1.hist c l).isSome &&
+        !(y.1.1.hist.any fun
+          | .putBits _ l' _ => decide (l' = l)
+          | _ => false)
+    | _ => false
+
+theorem lfWinLitL_lit {Msg Sig PK SK : Type} [DecidableEq Msg] (ks : KS Msg Sig PK SK)
+    (cs : Cryptosystem Msg Msg Sig PK SK) (codec : Codec Msg Sig) (D : Nat → Msg → Msg)
+    (p : Principal) (y : Out Msg Sig PK) (h : lfWinLitL ks cs codec D p y = true) :
+    lfWinLit ks cs codec D p y = true := by
+  simp only [lfWinLitL, List.any_eq_true] at h
+  obtain ⟨it, hit, h⟩ := h
+  refine List.any_eq_true.mpr ⟨it, hit, ?_⟩
+  cases it with
+  | skip => cases h
+  | putCK _ _ _ _ => cases h
+  | putBits c l vk =>
+      simp only [Bool.and_eq_true, Bool.not_eq_true'] at h ⊢
+      refine ⟨h.1, ?_⟩
+      cases hx : (y.1.1.hist.any fun
+          | .putBits c' l' _ => decide (c' = c ∧ l' = l)
+          | _ => false) with
+      | false => exact hx
+      | true =>
+          obtain ⟨it', hit', h'⟩ := List.any_eq_true.mp hx
+          have : (y.1.1.hist.any fun
+              | .putBits _ l' _ => decide (l' = l)
+              | _ => false) = true := List.any_eq_true.mpr ⟨it', hit', by
+            cases it' with
+            | skip => cases h'
+            | putCK _ _ _ _ => cases h'
+            | putBits c' l' vk' => simp only [decide_eq_true_eq] at h' ⊢; exact h'.2⟩
+          rw [this] at h; cases h.2
+
+/-- Unwrap the `{a}` category key from its store entry with the
+    adversary's principal key, strip the `{a}` encryption layer of the
+    first stored bitstring and put the result at `l2`. -/
+def strip (keys : List (Principal × (Nat × Nat))) (h : Hist SM Nat (Nat × Nat)) :
+    Dist (Hist SM Nat (Nat × Nat)) :=
   Dist.pure
-    (match h.findSome? (fun i => match i with | .putBits c _ _ => some c | _ => none), keys with
-     | some c, (_, sk) :: _ => [.putBits (symCS.dec sk.1 c) l2 kk]
-     | _, _ => [])
+    (match lastCK h ["a"], keys,
+        h.findSome? (fun i => match i with | .putBits c _ _ => some c | _ => none) with
+     | some (_, _, ws, _), (_, sk) :: _, some c =>
+         match ws.lookup "a" with
+         | some w =>
+             match pairKC.decSK (symCS.dec sk.1 w) with
+             | some ck => [.putBits (symCS.dec ck.1 c) l2 kk]
+             | none => []
+         | none => []
+     | _, _, _ => [])
 
 /-- Phase 1 runs `t1` and leaves the store alone; phase 2 runs an inert
     term with the strategy `strip`. -/
-def attacker : LFAdversary SM (Nat × Nat) (Nat × Nat) := fun _ =>
-  Dist.pure (t1, (fun _ _ => Dist.pure []), fun _ _ => Dist.pure (.ret (.val .unit), strip))
+def attacker : LFAdversary SM Nat (Nat × Nat) (Nat × Nat) := fun _ =>
+  Dist.pure (t1, (fun _ _ => Dist.pure []), fun _ _ => Dist.pure (idle, strip))
 
 set_option maxHeartbeats 0 in
-/-- **The literal statement of Theorem 5.4 fails**: `attacker` wins the
-    literal experiment with probability 1 ... -/
+theorem literal_winL :
+    Dist.prob (lfRun (pairCS symCS symCS) pairKC symCodec 0 P0 attacker "p" 1 1 2)
+      (fun r => lfWinLitL (ksReal (pairCS symCS symCS) pairKC (P0 ++ r.1)) (pairCS symCS symCS)
+        symCodec (fun _ m => m) "p" r.2.1) ≈ Frac.one := by
+  show Frac.num _ * Frac.den _ = Frac.num _ * Frac.den _
+  kernel_rfl
+
+/-- **The literal statement of Theorem 5.4 is false**:
+    `attacker` wins the literal experiment with probability 1 ... -/
 theorem literal_win :
-    Dist.prob (lfRun (pairCS symCS symCS) symCodec 0 P0 attacker "p" 1 1 2)
-      (lfWinLit (pairCS symCS symCS) symCodec "p") ≈ Frac.one := by
-  show Frac.num _ * Frac.den _ = Frac.num _ * Frac.den _
-  kernel_rfl
+    Frac.one ≤ Dist.prob (lfRun (pairCS symCS symCS) pairKC symCodec 0 P0 attacker "p" 1 1 2)
+      (fun r => lfWinLit (ksReal (pairCS symCS symCS) pairKC (P0 ++ r.1)) (pairCS symCS symCS)
+        symCodec (fun _ m => m) "p" r.2.1) :=
+  Frac.le_trans (Frac.le_of_equiv (Frac.equiv_symm literal_winL))
+    (prob_mono fun _ _ h => lfWinLitL_lit _ _ _ _ _ _ h)
 
 set_option maxHeartbeats 0 in
-/-- ... although phase 2 signs nothing under the `{p}` key (the ghost
-    log never grows) ... -/
-theorem literal_no_signing :
-    Dist.prob (lfRun (pairCS symCS symCS) symCodec 0 P0 attacker "p" 1 1 2)
-      (fun y => decide (y.2.2 ≠ y.1.2)) = Frac.zero := by
+/-- ... although no `p`-integrity payload is new: the winning condition
+    `lfWinP` on payloads never holds. -/
+theorem literal_no_forgery :
+    lfAdvP (pairCS symCS symCS) pairKC symCodec 0 P0 attacker "p" 1 1 2 = Frac.zero := by
   kernel_rfl
-
-set_option maxHeartbeats 0 in
-/-- ... and no `p`-integrity payload is new: the corrected winning
-    condition never holds. -/
-theorem literal_no_forgery (n : Nat) :
-    lfAdv (pairCS symCS symCS) symCodec n ["p"] P0 attacker "p" 1 1 2 = Frac.zero := by
-  kernel_rfl
-
-/-! ## The corrected experiment can be won, and then the reduction forges -/
-
-/-- Put a made-up payload with a made-up signature at `l2`. -/
-def forgeS (_ : List (Clause × (Nat × Nat))) (_ : Hist SM (Nat × Nat)) :
-    Dist (Hist SM (Nat × Nat)) :=
-  Dist.pure [.putBits (.bun (.pay (.bool false, kk, 9)) [0]) l2 kk]
-
-def forger : LFAdversary SM (Nat × Nat) (Nat × Nat) := fun _ =>
-  Dist.pure (t1, (fun _ _ => Dist.pure []), fun _ _ => Dist.pure (.ret (.val .unit), forgeS))
-
-set_option maxHeartbeats 0 in
-/-- Against a signature scheme that accepts everything, `forger` wins
-    the corrected experiment with probability 1. -/
-theorem forger_wins :
-    lfAdv (pairCS symCS trivSig) symCodec 0 ["p"] P0 forger "p" 1 1 2 ≈ Frac.one := by
-  show Frac.num _ * Frac.den _ = Frac.num _ * Frac.den _
-  kernel_rfl
-
-theorem P0_fresh : ∀ q ∈ ["p"], q ∉ domPrins P0 := by decide
-
-/-- Hence (by `lf_le_euf`) the reduction `lfB` wins the EUF-CMA game
-    against that scheme with probability 1. -/
-theorem forger_euf :
-    Frac.one ≤ eufAdv trivSig 0 (lfB symCS trivSig symCodec 0 ["p"] P0 forger "p" 1 1 2) :=
-  Frac.le_trans (Frac.le_of_equiv (Frac.equiv_symm forger_wins))
-    (lf_le_euf symCS trivSig symCodec 0 ["p"] P0 forger "p" 1 1 2 P0_fresh
-      (fun _ a ha _ _ a' ha' => by
-        have := mem_pure ha; subst this
-        have := mem_pure ha'; subst this; rfl))
-
-/-! ## The empty integrity clause
-
-The `{}` category key exists once some entry names the empty clause; a
-store at confidentiality `False` creates it (legitimately: nobody can
-read the entry).  Nothing is ever signed under it, yet with a forgeable
-signature scheme an entry of integrity `False` is "valid". -/
-
-/-- Unreadable (confidentiality `False`), integrity `p`. -/
-def l0 : Label := ⟨[[]], [["p"]], [["p"]]⟩
-/-- Public, integrity `False` (the empty clause). -/
-def lF : Label := ⟨[], [[]], [[]]⟩
-
-/-- Phase-1 term: store at `l0`; this creates the `{}` category key. -/
-def t0 : Term := .store (.val kk) (.val (.labeled (.bool true) l0))
-
-/-- Put a made-up payload with a made-up signature at `lF`. -/
-def forgeS0 (_ : List (Clause × (Nat × Nat))) (_ : Hist SM (Nat × Nat)) :
-    Dist (Hist SM (Nat × Nat)) :=
-  Dist.pure [.putBits (.bun (.pay (.bool false, kk, 9)) [0]) lF kk]
-
-def forger0 : LFAdversary SM (Nat × Nat) (Nat × Nat) := fun _ =>
-  Dist.pure (t0, (fun _ _ => Dist.pure []), fun _ _ => Dist.pure (.ret (.val .unit), forgeS0))
-
-set_option maxHeartbeats 0 in
-/-- Against a signature scheme that accepts everything, `forger0` wins
-    the full experiment with probability 1 ... -/
-theorem forger0_wins :
-    lfAdvP (pairCS symCS trivSig) symCodec 0 P0 forger0 "p" 1 1 2 ≈ Frac.one := by
-  show Frac.num _ * Frac.den _ = Frac.num _ * Frac.den _
-  kernel_rfl
-
-set_option maxHeartbeats 0 in
-/-- ... but never the `{p}` experiment: the win is through the empty
-    clause alone. -/
-theorem forger0_wins_only_empty :
-    lfAdv (pairCS symCS trivSig) symCodec 0 ["p"] P0 forger0 "p" 1 1 2 = Frac.zero := by
-  kernel_rfl
-
-theorem forger0_ok : ∀ pubs a, a ∈ (forger0 pubs).map Prod.fst → ∀ keys h a',
-    a' ∈ (a.2.2 keys h).map Prod.fst → compTriples a'.1 = [] := by
-  intro _ a ha _ _ a' ha'
-  have := mem_pure ha; subst this
-  have := mem_pure ha'; subst this; rfl
-
-set_option maxHeartbeats 0 in
-/-- Hence the forger for the `{}` category wins the EUF-CMA game: the
-    one for `{p}` never does, and `lfP_le_euf` bounds the sum. -/
-theorem forger0_euf :
-    Frac.one ≤ eufAdv trivSig 0 (lfB symCS trivSig symCodec 0 [] P0 forger0 "p" 1 1 2) := by
-  have h := Frac.le_trans (Frac.le_of_equiv (Frac.equiv_symm forger0_wins))
-    (lfP_le_euf symCS trivSig symCodec 0 P0 forger0 "p" 1 1 2 (by decide) forger0_ok)
-  have z : eufAdv trivSig 0 (lfB symCS trivSig symCodec 0 ["p"] P0 forger0 "p" 1 1 2) =
-      Frac.zero := by kernel_rfl
-  rwa [z, Frac.zero_add] at h
 
 /-! ## The hypotheses are satisfiable -/
 
-theorem attacker_ok : ∀ pubs a, a ∈ (attacker pubs).map Prod.fst → ∀ keys h a',
-    a' ∈ (a.2.2 keys h).map Prod.fst → compTriples a'.1 = [] := by
-  intro _ a ha _ _ a' ha'
-  have := mem_pure ha; subst this
-  have := mem_pure ha'; subst this; rfl
+theorem attacker_sub : LFAdversary.Sub P0 attacker := by
+  intro pubs a ha
+  rw [mem_pure ha]
+  refine ⟨fun _ => Sub.pure _, fun _ => Sub.pure _, fun h a' ha' h' => ?_⟩
+  rw [mem_pure ha']
+  exact Sub.pure _
 
-/-- **All hypotheses of `lf_le_euf` hold together** for `attacker`. -/
-theorem hyps_satisfiable (n : Nat) :
-    lfAdv (pairCS symCS symCS) symCodec n ["p"] P0 attacker "p" 1 1 2 ≤
-      eufAdv symCS n (lfB symCS symCS symCodec n ["p"] P0 attacker "p" 1 1 2) :=
-  lf_le_euf symCS symCS symCodec n ["p"] P0 attacker "p" 1 1 2 P0_fresh attacker_ok
+theorem attacker_compFree : LFAdversary.CompFree P0 attacker := by
+  intro pubs a ha h a' ha'
+  rw [mem_pure ha] at ha'
+  rw [mem_pure ha']; rfl
 
-set_option maxHeartbeats 0 in
-/-- The reduction built from `attacker` never forges. -/
-theorem attacker_euf_zero (n : Nat) :
-    eufAdv symCS n (lfB symCS symCS symCodec n ["p"] P0 attacker "p" 1 1 2) = Frac.zero := by
-  kernel_rfl
-
-set_option maxHeartbeats 0 in
-/-- Nor does the reduction for the empty category. -/
-theorem attacker_euf0_zero (n : Nat) :
-    eufAdv symCS n (lfB symCS symCS symCodec n [] P0 attacker "p" 1 1 2) = Frac.zero := by
-  kernel_rfl
-
-/-- **All hypotheses of `lfP_le_euf` hold together** for `attacker`. -/
-theorem hypsP_satisfiable (n : Nat) :
-    lfAdvP (pairCS symCS symCS) symCodec n P0 attacker "p" 1 1 2 ≤
-      Frac.add (eufAdv symCS n (lfB symCS symCS symCodec n ["p"] P0 attacker "p" 1 1 2))
-        (eufAdv symCS n (lfB symCS symCS symCodec n [] P0 attacker "p" 1 1 2)) :=
-  lfP_le_euf symCS symCS symCodec n P0 attacker "p" 1 1 2 (by decide) attacker_ok
-
-/-- **All hypotheses of `leveraged_forgery` hold together**, including
-    EUF-CMA security for a class containing the two reductions (here
-    the class of those two families). -/
-theorem leveraged_forgery_satisfiable :
-    Negligible fun n => lfAdvP (pairCS symCS symCS) symCodec n P0 attacker "p" 1 1 2 :=
-  leveraged_forgery symCS symCS symCodec
-    (fun B => (B = fun n => lfB symCS symCS symCodec n ["p"] P0 attacker "p" 1 1 2) ∨
-      B = fun n => lfB symCS symCS symCodec n [] P0 attacker "p" 1 1 2)
-    (fun B hB => by
-      rcases hB with rfl | rfl
-      · simp only [attacker_euf_zero]; exact negligible_zero
-      · simp only [attacker_euf0_zero]; exact negligible_zero)
-    P0 (fun _ => attacker) "p" (fun _ => 1) (fun _ => 1) (fun _ => 2) (by decide)
-    (fun _ => attacker_ok) (Or.inl rfl) (Or.inr rfl)
+/-- **All hypotheses of `lfK_le_euf_cca` hold together**, for every
+    adversary whose strategies are sub-probabilities and whose phase-2
+    terms are `comp`-free (such as `attacker`: `attacker_sub`,
+    `attacker_compFree`). -/
+theorem hyps_satisfiable (A : LFAdversary SM Nat (Nat × Nat) (Nat × Nat)) (hA : A.Sub P0)
+    (hA2 : LFAdversary.CompFree P0 A) (K j j' fuel n : Nat) :
+    lfAdvK (pairCS symCS symCS) pairKC symCodec n P0 A "p" j j' fuel K ≤
+      lfBound symCS symCS pairKC symCodec n P0 .junk A "p" j j' fuel K :=
+  lfK_le_euf_cca symCS symCS pairKC symCodec n P0 .junk A "p" j j' fuel K
+    (Store.Example.weight_gen n) (fun _ _ => Store.Example.weight_pure _)
+    (pair_corr symCS n) (fun _ => rfl) p_fresh P0_priv Store.Example.sym_sub hA hA2
 
 end Forgery.Ex
 
-#print axioms Forgery.Ex.literal_win
-#print axioms Forgery.Ex.literal_no_signing
-#print axioms Forgery.Ex.literal_no_forgery
 #print axioms Forgery.Ex.forger_wins
-#print axioms Forgery.Ex.forger_euf
-#print axioms Forgery.Ex.forger0_wins
-#print axioms Forgery.Ex.forger0_wins_only_empty
-#print axioms Forgery.Ex.forger0_euf
+#print axioms Forgery.Ex.forger_bound
+#print axioms Forgery.Ex.literal_win
+#print axioms Forgery.Ex.literal_no_forgery
 #print axioms Forgery.Ex.hyps_satisfiable
-#print axioms Forgery.Ex.hypsP_satisfiable
-#print axioms Forgery.Ex.attacker_euf_zero
-#print axioms Forgery.Ex.leveraged_forgery_satisfiable

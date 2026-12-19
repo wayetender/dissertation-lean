@@ -1,6 +1,7 @@
-import KForgeryWrap
+import ForgeryWrap
+import Good
 
-/-! # Theorem 5.4 over `KStore`: what the ideal run signs and wraps
+/-! # Theorem 5.4: what the ideal run signs and wraps
 
 Tree-level facts about the leveraged-forgery run against the ideal key
 module with `K` fake wrappings, for a fixed handle `is < K`, stated as
@@ -15,8 +16,7 @@ postcondition) for a monitored key module `hM`:
   the `K` fake wrappings is left then), and every recorded message is
   the encoding of a payload of the ghost log, under a clause of the
   key's category; the ghost log of phase 2 only has clauses with a
-  member in `P0` (`GoodI`, as in `ForgeryThm.lean`), for phase-2 terms
-  without `comp` nodes. -/
+  member in `P0` (`GoodI`), for phase-2 terms without `comp` nodes. -/
 
 namespace GP
 
@@ -57,12 +57,50 @@ theorem Tri.mono {h : Handler Q R σ} {t : GP Q R α} {s : σ} {P1 Post : α →
 
 end GP
 
-namespace KForgery
-open KStore OP GP Forgery
+namespace Forgery
+open Store OP GP
 
 variable {Msg Sig PK SK : Type}
 
 /-! ## The integrity invariant of phase 2 -/
+
+/-- The integrity invariant of phase 2. -/
+def GoodI (v : Principal → Bool) (c : LIOCfg) : Prop :=
+  evalCNF v c.lcur.I = true ∧ ∀ x ∈ compTriples c.term, evalCNF v x.1.I = true
+
+theorem triples_plug_sub (P : Label × Label × Label → Prop) (E : ECtx) (t : Term)
+    (h : ∀ x ∈ compTriples (plug E t), P x) : ∀ x ∈ compTriples t, P x := by
+  induction E <;> simp_all [plug, compTriples, List.mem_append, or_imp, forall_and]
+
+theorem triples_plug_repl (P : Label × Label × Label → Prop) (E : ECtx) (t t' : Term)
+    (h : ∀ x ∈ compTriples (plug E t), P x) (h' : ∀ x ∈ compTriples t', P x) :
+    ∀ x ∈ compTriples (plug E t'), P x := by
+  induction E <;> simp_all [plug, compTriples, List.mem_append, or_imp, forall_and]
+
+theorem pureStep_good {v : Principal → Bool} {ell : Label} {c c' : LIOCfg} {r : Term} {α : Event}
+    (hl : evalCNF v c.lcur.I = true) (hr : ∀ x ∈ compTriples r, evalCNF v x.1.I = true)
+    (h : pureStep ell c r = some (c', α)) :
+    evalCNF v c'.lcur.I = true ∧ ∀ x ∈ compTriples c'.term, evalCNF v x.1.I = true := by
+  unfold pureStep at h
+  split at h <;> (try split at h) <;> cases h <;>
+    simp_all [compTriples, List.mem_append, or_imp, forall_and]
+
+  · intro x hx
+    rcases compTriples_subst_mem _ _ _ x hx with h | h
+    · exact hr.1 x h
+    · exact hr.2 x h
+  · intro x hx
+    rcases compTriples_subst_mem _ _ _ x hx with h | h
+    · exact hr x h
+    · exact hr x (by simpa [compTriples] using h)
+  · exact imp_or_left _ _ v hl
+
+/-- `Start(P0)` satisfies the invariant for the valuation "is a
+    principal of `P0`", for a term without `comp` nodes. -/
+theorem start_good (P0 : Keystore PK SK) (lclr : Label) {t : Term} (ht : compTriples t = []) :
+    GoodI (fun q => decide (q ∈ domPrins P0)) ⟨startLabel P0, lclr, t⟩ := by
+  refine ⟨?_, by simp [ht]⟩
+  exact (Sim.evalCNF_max P0 _).mpr fun q hq => by simpa using Sim.privPrins_sub_dom P0 hq
 
 /-- Every clause of the ghost log is true under `v`. -/
 def Unp (v : Principal → Bool) (L : GLog) : Prop := ∀ e ∈ L, evalClause v e.1 = true
@@ -255,10 +293,10 @@ theorem hM_chk_mem {h : Hist Msg Sig PK} {ms : MS Msg PK SK} {y : Bool × MS Msg
 /-! ## The invariants -/
 
 /-- Logged entries point to table entries of their category. -/
-def LogT (kc : KCodec Msg PK SK) (log : KStore.Log Msg) (T : Tbl PK SK) : Prop :=
+def LogT (kc : KCodec Msg PK SK) (log : Store.Log Msg) (T : Tbl PK SK) : Prop :=
   ∀ e ∈ log, ∃ c pk ws te, e.1 = kc.encCK (c, pk, ws) ∧ T[e.2]? = some te ∧ te.1 = c
 
-theorem LogT.mono {log : KStore.Log Msg} {T : Tbl PK SK} (h : LogT kc log T) (T2 : Tbl PK SK) :
+theorem LogT.mono {log : Store.Log Msg} {T : Tbl PK SK} (h : LogT kc log T) (T2 : Tbl PK SK) :
     LogT kc log (T ++ T2) := fun e he => by
   obtain ⟨c, pk, ws, te, h1, h2, h3⟩ := h e he
   exact ⟨c, pk, ws, te, h1, getElem?_append_some h2, h3⟩
@@ -266,7 +304,7 @@ theorem LogT.mono {log : KStore.Log Msg} {T : Tbl PK SK} (h : LogT kc log T) (T2
 /-- The state invariant: the log points into the table, `bad` is not
     set, and a fake wrapping is left for every key still to be created
     among the first `K`. -/
-@[reducible] def SInv (kc : KCodec Msg PK SK) (K : Nat) (log : KStore.Log Msg) (ms : MS Msg PK SK) : Prop :=
+@[reducible] def SInv (kc : KCodec Msg PK SK) (K : Nat) (log : Store.Log Msg) (ms : MS Msg PK SK) : Prop :=
   LogT kc log ms.1.1 ∧ ms.2.2 = false ∧ K ≤ ms.1.2.2 + ms.1.1.length
 
 /-- The messages recorded since `C0` are encodings of payloads of the
@@ -401,7 +439,7 @@ def TokOK (is : Nat) (cls : List Clause) (T : Tbl PK SK) (t : Tok PK SK) : Prop 
   t.2 = .inr is → ∃ cl ∈ cls, ∃ te, T[is]? = some te ∧ catEq cl te.1 = true
 
 theorem initCK_tri (hp : p ∉ domPrins P0) (hK : is < K) (ms : MS Msg PK SK)
-    (log : KStore.Log Msg) (h : Hist Msg Sig PK) (hI : SInv kc K log ms) (cl : Clause) :
+    (log : Store.Log Msg) (h : Hist Msg Sig PK) (hI : SInv kc K log ms) (cl : Clause) :
     Tri hMon (initCK ksI kc pv1 log h cl) ms (fun r ms' => SInv kc K r.2.1 ms' ∧
       (∃ T2, ms'.1.1 = ms.1.1 ++ T2) ∧ ms'.2.1 = ms.2.1 ∧ TokOK is [cl] ms'.1.1 r.1) := by
   unfold initCK
@@ -441,7 +479,7 @@ theorem TokOK.mono {cls cls' : List Clause} {T : Tbl PK SK} {t : Tok PK SK}
   exact ⟨cl, hs cl hcl, te, getElem?_append_some h1, h2⟩
 
 theorem initCKs_tri (hp : p ∉ domPrins P0) (hK : is < K) : ∀ (cls : List Clause)
-    (ms : MS Msg PK SK) (log : KStore.Log Msg) (h : Hist Msg Sig PK), SInv kc K log ms →
+    (ms : MS Msg PK SK) (log : Store.Log Msg) (h : Hist Msg Sig PK), SInv kc K log ms →
     Tri hMon (initCKs ksI kc pv1 log h cls) ms (fun r ms' => SInv kc K r.2.1 ms' ∧
       (∃ T2, ms'.1.1 = ms.1.1 ++ T2) ∧ ms'.2.1 = ms.2.1 ∧ ∀ t ∈ r.1, TokOK is cls ms'.1.1 t)
   | [], _, _, _, hI => Tri.ret ⟨hI, ⟨[], by simp⟩, rfl, fun _ ht => by cases ht⟩
@@ -497,12 +535,12 @@ theorem encT_tri : ∀ (ts : List (Tok PK SK)) (m : Msg) (ms : MS Msg PK SK),
   | _ :: rest, _, ms => Tri.samp fun c _ => encT_tri rest c ms
 
 theorem serialize_tri (hp : p ∉ domPrins P0) (hK : is < K) (ms : MS Msg PK SK)
-    (log : KStore.Log Msg) (h : Hist Msg Sig PK) (hI : SInv kc K log ms) (l : Label)
+    (log : Store.Log Msg) (h : Hist Msg Sig PK) (hI : SInv kc K log ms) (l : Label)
     (x : Val × Val × Nat) :
-    Tri hMon (KStore.serialize ksI cs kc codec pv1 log h l x) ms (fun r ms' => SInv kc K r.2.1 ms' ∧
+    Tri hMon (Store.serialize ksI cs kc codec pv1 log h l x) ms (fun r ms' => SInv kc K r.2.1 ms' ∧
       (∃ T2, ms'.1.1 = ms.1.1 ++ T2) ∧
       Link codec is ms'.1.1 ms.2.1 ms'.2.1 (l.I.map fun cl => (cl, x))) := by
-  unfold KStore.serialize
+  unfold Store.serialize
   refine Tri.bind (initCKs_tri hp hK l.I ms log h hI) fun r1 ms1 h1 =>
     Tri.bind (signT_tri (codec.encode x) r1.1 ms1) fun sigs ms2 h2 =>
     Tri.bind (initCKs_tri hp hK l.C ms2 r1.2.1 _ (by unfold SInv; rw [h2.1, h2.2.1]; exact h1.1 : SInv kc K r1.2.1 ms2))
@@ -552,7 +590,7 @@ theorem runUntilLow_tri (hp : p ∉ domPrins P0) (hK : is < K) (ell : Label) : �
       ∀ v, GoodI v rc.cfg → GoodI v rc'.cfg)
   | 0, _, _, hI => Tri.ret ⟨hI, ⟨[], by simp⟩, fun _ h => h, fun _ h => h⟩
   | fuel + 1, rc, ms, hI => by
-      unfold KStore.runUntilLow
+      unfold Store.runUntilLow
       split
       · exact Tri.ret ⟨hI, ⟨[], by simp⟩, fun _ h => h, fun _ h => h⟩
       · rename_i hlow
@@ -656,7 +694,7 @@ theorem lfTree_tri (hp : p ∉ domPrins P0) (hK : is < K) (a : LFChoice Msg Sig 
     Tri hMon (lfTree ksI cs kc codec pv1 P0 [(p, pe)] a j j' fuel) (([], [], b), [], false)
       (LFPost codec P0 is) := by
   unfold lfTree
-  have h0 : SInv kc K ([] : KStore.Log Msg) ((([], [], b), [], false) : MS Msg PK SK) :=
+  have h0 : SInv kc K ([] : Store.Log Msg) ((([], [], b), [], false) : MS Msg PK SK) :=
     ⟨fun _ h => (by cases h), rfl, by simpa using hb⟩
   exact Tri.bind (stepJL_tri codec hp hK _ _ fuel j _ _ h0 (fun _ h => by cases h))
     fun y1 ms1 h1 => lfPhase2_tri codec hp hK a j' fuel hA y1 ms1 h1.1 h1.2.1
@@ -687,6 +725,6 @@ theorem sig_logged {y : Out Msg Sig PK} {ms : MS Msg PK SK} (h : LFPost codec P0
 
 end Triples
 
-end KForgery
+end Forgery
 
-#print axioms KForgery.lfTree_tri
+#print axioms Forgery.lfTree_tri

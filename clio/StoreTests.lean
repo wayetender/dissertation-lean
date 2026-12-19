@@ -1,19 +1,23 @@
-import KSym
-import Lean.Elab.Tactic
+import Sym
 
 /-! # Regression checks for the store model (kernel evaluation)
 
-The `Leak.lean` attack (advantage 1 against the old `lioModel`) has
-advantage 0 against `KStore.ctaExp`, the run is not vacuous, and an
-honest round trip works — all with category keys living in the store:
-the adversary opens the entry at `k2` by unwrapping the category key of
-`{a ∨ p}` from its store entry with the private key of its principal `a`.
+The *relabelling attack* runs `Regress.prog`: store a secret at `{p}`,
+fetch it back with a default labeled `{p ∨ a}`, unlabel, relabel at
+`{a ∨ p}` and store the result at `k2`, where the adversary can read
+it.  A store whose fetch returned the stored value at the default's
+label, without FetchValid's check `l ⊑ ld` on the stored label, would
+leak the secret with probability 1.  Against `Store.ctaExp` the attack
+has advantage 0, the run is not vacuous, and an honest round trip
+works: the adversary opens the entry at `k2` by unwrapping the category
+key of `{a ∨ p}` from its store entry with the private key of its
+principal `a`.
 
 The theorems are checked by kernel evaluation (`kernel_rfl`); labels are
 kept small on purpose (`impDec` enumerates assignments over all
 principal occurrences). -/
 
-namespace KStore
+namespace Store
 namespace Regress
 
 def P0 : Keystore Nat Nat := [("a", (7, some 7))]
@@ -47,7 +51,7 @@ def reached (keys : List (Principal × Nat)) (R : Hist SM Nat Nat) : Dist Bool :
   | some (_, vk, _) => Dist.pure (vk == k2)
   | none => Dist.pure false
 
-/-- The `Leak.lean` attacker: secret inputs `false`/`true` at `lh`,
+/-- The relabelling attacker: secret inputs `false`/`true` at `lh`,
     fetch-back at the low label `ld`, no store interference. -/
 def attacker (G : List (Principal × Nat) → Hist SM Nat Nat → Dist Bool) :
     Adversary SM Nat Nat Nat :=
@@ -57,30 +61,21 @@ def attacker (G : List (Principal × Nat) → Hist SM Nat Nat → Dist Bool) :
 def honest : Adversary SM Nat Nat Nat :=
   fun _ => Dist.pure (prog ld, (.bool true, ld), (.bool true, ld), fun _ _ => Dist.pure [], guess)
 
-/-- Close `a = b` with `Eq.refl a`, leaving the check entirely to the
-    kernel.  No axioms, no native code. -/
-elab "kernel_rfl" : tactic => do
-  let g ← Lean.Elab.Tactic.getMainGoal
-  match (← Lean.instantiateMVars (← g.getType)).eq? with
-  | some (_, a, _) => g.assign (← Lean.Meta.mkEqRefl a)
-  | none => Lean.throwError "kernel_rfl: not an equality"
-
 set_option maxHeartbeats 0 in
-/-- World 0 of the `Leak.lean` attack: the guess is never `true`. -/
+/-- World 0 of the relabelling attack: the guess is never `true`. -/
 theorem leak_b0 :
     Dist.prob (ctaExp symCS symKC symCodec P0 (attacker guess) ["p"] 18 4 0 false) id
       = Frac.zero := by
   kernel_rfl
 
 set_option maxHeartbeats 0 in
-/-- World 1 (secret `true`): the guess is never `true` either.  In
-    `lioModel` this probability is 1 (`leak_b1` of `Leak.lean`). -/
+/-- World 1 (secret `true`): the guess is never `true` either. -/
 theorem leak_b1 :
     Dist.prob (ctaExp symCS symKC symCodec P0 (attacker guess) ["p"] 18 4 0 true) id
       = Frac.zero := by
   kernel_rfl
 
-/-- **Regression.**  The `Leak.lean` attack guesses `true` with the same
+/-- **Regression.**  The relabelling attack guesses `true` with the same
     probability in both worlds: the fetch at `{p ∨ a}` of an entry
     stored at `{p}` fails FetchValid's `l ⊑ ld`, so only the default
     reaches `k2`. -/
@@ -119,4 +114,4 @@ theorem honest_roundtrip :
 #print axioms honest_roundtrip
 
 end Regress
-end KStore
+end Store

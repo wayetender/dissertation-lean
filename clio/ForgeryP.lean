@@ -1,8 +1,8 @@
-import KForgery
+import Forgery
 
-/-! # Theorem 5.4 over `KStore`: forged category-key entries
+/-! # Theorem 5.4: forged category-key entries
 
-The second term of the first hop (`KForgery.lf_le_ideal`): the ideal
+The second term of the first hop (`Forgery.lf_le_ideal`): the ideal
 run of the leveraged-forgery experiment ends with a *forged
 category-key entry* in the store, i.e. an entry for a protected
 category whose signature verifies under the key of the honest principal
@@ -13,13 +13,13 @@ category whose signature verifies under the key of the honest principal
 * `lfF`: the explicit forger against `p`'s **principal signing key**.
   It generates `p`'s encryption key pair, embeds the challenge
   verification key as `p`'s, runs the ideal experiment (the same tree,
-  `GP.toSP`) against `KStore.hF` (the ideal key module with `p`'s
+  `GP.toSP`) against `Store.hF` (the ideal key module with `p`'s
   signatures taken from the signing oracle), and outputs the first
   entry of the final store forged under `p`'s key.
 * `forged_le_lfF`: `Pr[forged entry] ≤ eufAdv sg (lfF …)`. -/
 
-namespace KForgery
-open KStore OP GP EUF
+namespace Forgery
+open Store OP GP EUF
 
 variable {Msg Sig PKe SKe PKs SKs : Type}
 
@@ -224,6 +224,6 @@ theorem forged_le_lfF (hp0 : p ∉ domPrins P0) :
 
 end PForger
 
-end KForgery
+end Forgery
 
-#print axioms KForgery.forged_le_lfF
+#print axioms Forgery.forged_le_lfF

@@ -1,6 +1,6 @@
-import KForgeryInv
+import ForgeryInv
 
-/-! # Theorem 5.4 over `KStore`: forgeries under category keys
+/-! # Theorem 5.4: forgeries under category keys
 
 In the ideal leveraged-forgery experiment with `K` fake wrappings, a
 forgery under the `is`-th generated category key (`winAt`, `is < K`)
@@ -20,8 +20,8 @@ reduces to EUF-CMA against `sg`:
 * `winAt_le_catF`: `Pr[winAt is] ≤ eufAdv sg (catF is)`, and
   `winI_le_catF`: the union bound over `is < K`. -/
 
-namespace KForgery
-open KStore OP GP EUF
+namespace Forgery
+open Store OP GP EUF
 
 /-! ## Generic lemmas -/
 
@@ -654,7 +654,7 @@ theorem winI_le_catF (K : Nat) (hp : p ∉ domPrins P0) (hA : LFAdversary.CompFr
 
 end Bound
 
-end KForgery
+end Forgery
 
-#print axioms KForgery.winAt_le_catF
-#print axioms KForgery.winI_le_catF
+#print axioms Forgery.winAt_le_catF
+#print axioms Forgery.winI_le_catF
